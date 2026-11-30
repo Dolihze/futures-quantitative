@@ -37,6 +37,7 @@ POLL_SECONDS = 1.0          # 监控线程轮询最新价的间隔
 ADD_FAIL_LIMIT = 3
 # 两次加仓尝试之间的最小间隔（秒）：失败后不要每秒重试
 ADD_RETRY_SECONDS = 5.0
+SIGNAL_MAX_AGE = 60.0       # 开新轮的信号时限（秒，从对方成交算起）：超过则视为历史回放 / 过期信号，不开轮
 ORDER_WAIT_SECONDS = 5.0    # 等待一笔单子成交的最长时间（市价单应当立刻成交）
 CANCEL_WAIT_SECONDS = 5.0   # 超时撤单后，等委托真正结束（不再活跃）的最长时间
 
@@ -259,6 +260,13 @@ class AntiGrid:
             r = self.rounds.get(key)
             if r and r.phase != PHASE_DONE:
                 return                      # 该合约该方向已有一轮在跑，对方后续加仓不理会
+        # 信号时限：对方成交时刻（没有就用收到回报的时刻）距今太久，多半是登录 / 重连后回放的历史成交，不能当新信号开轮
+        ref_ts = sig.get("trade_ts") or sig.get("recv")
+        if ref_ts:
+            delay = time.time() - ref_ts
+            if delay > SIGNAL_MAX_AGE:
+                self._skip(sig, sign, f"信号延迟 {delay:.1f}s 超过时限 {SIGNAL_MAX_AGE:g}s，已丢弃")
+                return
         self._open_round(sig, sign, key)
 
     def _open_round(self, sig, sign, key):

@@ -29,6 +29,7 @@ class FakeCtp:
     def __init__(self):
         self.monitor_ok = True
         self.trade_ok = True
+        self.data_ready = True           # 监控账号权益 / 合约 / 当日历史成交是否加载完
         self.my_bal = 100000.0
         self.src_bal = 100000.0
         self.contract = FakeContract()
@@ -42,6 +43,11 @@ class FakeCtp:
     # 连接状态
     def monitor_connected(self): return self.monitor_ok
     def is_connected(self): return self.trade_ok
+    def monitor_ready(self):
+        if not self.monitor_ok:
+            return False, "请先登录被监控账号"
+        return (True, "") if self.data_ready else (False, "被监控账号权益尚未加载完成，请稍候再试")
+    def my_ready(self): return (True, "") if self.trade_ok else (False, "当前交易账号未连接，无法跟单")
     def my_balance(self): return self.my_bal
     def monitor_balance(self): return self.src_bal
     def my_contract(self, vt): return self.contract
@@ -79,7 +85,7 @@ def _isolate_config_dir(monkeypatch, tmp_path):
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeCtp()
-    for name in ("monitor_connected", "is_connected", "my_balance", "monitor_balance", "my_contract",
+    for name in ("monitor_connected", "is_connected", "monitor_ready", "my_ready", "my_balance", "monitor_balance", "my_contract",
                  "my_position_volume", "my_available_close", "follow_price",
                  "send_limit_order", "my_order", "my_cancel"):
         monkeypatch.setattr(ct.ctp_service, name, getattr(f, name))
@@ -245,6 +251,23 @@ def test_start_requires_monitor_login(fake):
 def test_start_requires_trade_account(fake):
     fake.trade_ok = False
     assert not ct.CopyEngine().start({})["success"]
+
+
+def test_start_refused_until_monitor_data_loaded(fake):
+    """监控账号权益 / 合约 / 当日成交没加载完时不能启动；加载完后同一个引擎可以正常启动。"""
+    fake.data_ready = False
+    e = ct.CopyEngine()
+    cfg = {"strategies": {"reverse": {"size_mode": "multiple", "multiplier": 1}}}
+    res = e.start(cfg)
+    assert not res["success"] and "尚未加载完成" in res["message"]
+    assert not e.running
+    st = e.status()
+    assert st["start_ready"] is False and "尚未加载完成" in st["start_block_reason"]
+
+    fake.data_ready = True
+    assert e.status()["start_ready"] is True
+    assert e.start(cfg)["success"]
+    e.stop()
 
 
 # ----------------------------------------------------------------------------

@@ -160,10 +160,11 @@
 
           <template v-if="!running">
             <el-button type="success" size="large" style="width: 100%"
-                       :disabled="!monitorOn || !anyStrategyOn" :loading="busy" @click="handleStart">
+                       :disabled="!monitorOn || !anyStrategyOn || !startReady" :loading="busy" @click="handleStart">
               启动跟单
             </el-button>
             <p v-if="!monitorOn" class="hint">请先登录被监控账号。</p>
+            <p v-else-if="!startReady" class="hint warn-text">{{ status?.start_block_reason || '账号数据加载中，请稍候…' }}</p>
           </template>
           <template v-else>
             <el-button v-if="status?.paused_reason" type="warning" size="large" style="width: 100%; margin-top: 10px"
@@ -326,6 +327,8 @@ const rememberAccount = ref(true)   // 记住账号密码：登录成功后由�
 const loggingIn = ref(false)
 const account = ref(null)
 const monitorOn = computed(() => !!status.value?.monitor_connected)
+// 监控账号权益 / 合约 / 当日成交、交易账号合约都加载完才允许启动（后端 start 也会再校验一次）
+const startReady = computed(() => !!status.value?.start_ready)
 
 // ---- 策略配置（结构与后端 copy_trading.DEFAULT_CONFIG 一致：每个策略一份独立配置，互不共用）----
 // 新增策略：1) 在 STRATEGY_DEFS 登记；2) 在 defaultStrategies() 给出该策略的默认配置（含 enabled）；
@@ -584,6 +587,11 @@ const handleMonitorLogin = async () => {
 }
 
 const handleMonitorLogout = async () => {
+  try {
+    await ElMessageBox.confirm(
+      '确认断开监控账号？断开后将停止接收对方的成交，重新登录后需等待数据加载完成才能再次启动跟单。',
+      '断开监控账号', { type: 'warning', confirmButtonText: '确认断开', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' })
+  } catch { return }
   await monitorLogout()
   account.value = null
   await refresh()

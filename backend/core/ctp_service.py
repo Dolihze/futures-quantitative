@@ -169,6 +169,7 @@ class _Session:
         self.error = ""                 # 交易端失败原因
         self.logs = []                  # 最近日志（仅用于排障，不含密码）
         self.contracts_ready = False    # 合约信息已查询完成（登录后异步查询，下单 / 订阅前必须就绪）
+        self.history_ready = False      # 当日历史委托 / 成交已回放完毕（回放完成前开始跟单，历史成交会被当成新信号）
         self.subscribed = set()         # 已订阅行情的 vt_symbol
         self.order_errors = {}          # vt_orderid -> 柜台拒单 / 撤单失败原因
         self.last_error = ("", 0.0)     # (最近一条委托 / 撤单错误日志, 时间戳)
@@ -192,6 +193,9 @@ class _Session:
             self.done.set()
         elif "合约信息查询成功" in msg:
             self.contracts_ready = True
+            self.history_ready = False      # 重连后会重新查询并回放历史，回放完成前不算就绪
+        elif "当日委托 / 成交加载完成" in msg:
+            self.history_ready = True
         elif msg.startswith(("交易委托失败", "交易撤单失败", "委托请求发送失败", "请选择开平方向")) \
                 or ("委托 " in msg and "状态更新" in msg):
             # 柜台拒单：详细原因只通过日志返回，记下来，下单接口 / 委托列表可以回显给用户
@@ -320,6 +324,8 @@ def _build_gateway_class():
                     f"成交 {len(trades)} 笔{'' if ok_t else '（查询未完成）'}")
             except Exception as e:  # noqa: BLE001
                 _safe_print(f"[CTP] 加载当日委托 / 成交出错：{type(e).__name__}: {e}")
+                if gen == self._q_gen:
+                    self.gateway.write_log("当日委托 / 成交加载完成：加载出错，已跳过")
 
         def onRspQryOrder(self, data, error, reqid, last):
             if data and reqid == self._hist_rid.get("order"):
@@ -701,6 +707,32 @@ def monitor_balance():
     snap = monitor_snapshot()
     acc = snap and snap.get("account")
     return acc["balance"] if acc else None
+
+
+def monitor_ready():
+    """监控账号数据是否已加载完：权益已到、合约已就绪、当日历史委托 / 成交已回放完。
+
+    返回 (ready, reason)。开始跟单前必须就绪，否则登录后回放的当日历史成交会被当作启动之后的新信号。"""
+    s = _monitor_session
+    if not s or s.closed or not monitor_connected():
+        return False, "请先登录被监控账号"
+    if not s.engine.get_all_accounts():
+        return False, "被监控账号权益尚未加载完成，请稍候再试"
+    if not s.contracts_ready:
+        return False, "被监控账号合约信息加载中，请稍候再试"
+    if not s.history_ready:
+        return False, "被监控账号当日成交记录加载中，请稍候再试"
+    return True, ""
+
+
+def my_ready():
+    """当前交易账号的合约信息是否已就绪（跟单下单前提）。返回 (ready, reason)。"""
+    s = _session
+    if not s or s.closed or not is_connected():
+        return False, "当前交易账号未连接，无法跟单"
+    if not s.contracts_ready:
+        return False, "当前交易账号合约信息加载中，请稍候再试"
+    return True, ""
 
 
 def monitor_contract(vt_symbol):

@@ -45,6 +45,8 @@ class FakeCtp:
 
     def monitor_connected(self): return self.monitor_ok
     def is_connected(self): return self.trade_ok
+    def monitor_ready(self): return (True, "") if self.monitor_ok else (False, "请先登录被监控账号")
+    def my_ready(self): return (True, "") if self.trade_ok else (False, "当前交易账号未连接，无法跟单")
     def my_balance(self): return 1e5
     def monitor_balance(self): return 1e5
     def my_contract(self, vt): return self.contract
@@ -96,7 +98,7 @@ def _isolate(monkeypatch, tmp_path):
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeCtp()
-    for name in ("monitor_connected", "is_connected", "my_balance", "monitor_balance", "my_contract",
+    for name in ("monitor_connected", "is_connected", "monitor_ready", "my_ready", "my_balance", "monitor_balance", "my_contract",
                  "my_position_volume", "my_available_close", "follow_price", "last_price",
                  "send_limit_order", "my_order", "my_cancel", "my_fill_avg"):
         monkeypatch.setattr(ct.ctp_service, name, getattr(f, name), raising=False)
@@ -123,6 +125,20 @@ def sig(tid="T1", symbol="rb2610", offset="开", direction="多", volume=2, pric
     return {"tid": tid, "vt_symbol": f"{symbol}.SHFE", "symbol": symbol, "offset": offset,
             "direction": direction, "price": price, "volume": volume,
             "recv": time.time(), "trade_ts": time.time()}
+
+
+def test_stale_open_signal_is_dropped_by_anti_grid(fake):
+    """登录后回放的历史成交（成交时间很早）不能开反网格轮次；新鲜信号照常开。"""
+    g, logs, recs = make_grid(fake)
+    old = sig(tid="OLD")
+    old["trade_ts"] = time.time() - 3600
+    g.on_signal(old, "open_long")
+    assert fake.sent == []
+    assert g.status() == []
+    assert any("超过时限" in r.get("message", "") for r in recs)
+
+    g.on_signal(sig(tid="NEW"), "open_long")
+    assert len(fake.sent) == 1
 
 
 def make_grid(fake):

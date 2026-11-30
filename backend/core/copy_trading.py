@@ -378,6 +378,17 @@ class CopyEngine:
             return rec
 
     # ------------------------------------------------------------------ 启停
+    @staticmethod
+    def _start_precheck():
+        """启动前置：监控账号数据（权益 / 合约 / 当日历史成交）与交易账号合约都已就绪。返回 (ok, 原因)。"""
+        try:
+            ok, why = ctp_service.monitor_ready()
+            if not ok:
+                return False, why
+            return ctp_service.my_ready()
+        except Exception:  # noqa: BLE001
+            return False, "账号数据状态获取失败"
+
     def start(self, config):
         cfg, err = validate_config(config)
         if err:
@@ -388,6 +399,10 @@ class CopyEngine:
             return {"success": False, "message": "当前交易账号未连接，无法跟单"}
         if not any(enabled_strategies(cfg).values()):
             return {"success": False, "message": "请至少开启一个策略"}
+        # 数据未加载完不能开始：权益 / 合约 / 当日历史成交回放没完成时启动，回放的历史成交会被当成新信号
+        ok, why = self._start_precheck()
+        if not ok:
+            return {"success": False, "message": why}
         with self._lock:
             if self.running:
                 return {"success": False, "message": "跟单已在运行"}
@@ -786,9 +801,13 @@ class CopyEngine:
             return None
 
     def status(self):
+        # 启动前置条件（权益 / 合约 / 当日历史成交是否加载完），前端据此禁用启动按钮并提示原因
+        start_ready, start_block = self._start_precheck()
         with self._lock:
             cfg = {"strategies": {sid: dict(s) for sid, s in self.config["strategies"].items()}}
             return {
+                "start_ready": start_ready,
+                "start_block_reason": start_block,
                 "running": self.running,
                 "paused_reason": self.paused_reason,
                 "started_at": self.started_at,
