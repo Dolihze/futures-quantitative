@@ -15,26 +15,102 @@
       </div>
     </nav>
 
-    <div class="main-container">
-      <!-- 左侧：已导入的合约，点击切换 -->
+    <!-- 页面顶部：自选 / 所有合约切换 + 搜索 + 刷新，两个视图共用 -->
+    <div class="scope-bar">
+      <el-radio-group v-model="scope" size="small">
+        <el-radio-button value="watch">自选合约</el-radio-button>
+        <el-radio-button value="all">所有合约</el-radio-button>
+      </el-radio-group>
+      <el-input
+        v-model="keyword"
+        size="small"
+        clearable
+        placeholder="搜索合约代码 / 名称"
+        class="all-search"
+      />
+      <span class="all-count">
+        <template v-if="scope === 'all'">共 {{ filteredContracts.length }} 个合约，自选 {{ watchCount }}/{{ MAX_WATCH }} 个</template>
+        <template v-else>自选 {{ watchCount }}/{{ MAX_WATCH }} 个合约</template>
+      </span>
+      <a class="saved-files-refresh" :class="{ disabled: contractsLoading }" @click="loadContracts">刷新</a>
+      <router-link to="/database" class="manage-link inline">管理 / 导入数据 →</router-link>
+    </div>
+
+    <!-- 所有合约：一张大表，列出全部已导入合约；不展示深度行情，选合约加入自选后进入自选查看 -->
+    <div v-if="scope === 'all'" class="all-container">
+      <div v-if="errorMsg" class="depth-error"><span>{{ errorMsg }}</span></div>
+
+      <el-table
+        :data="pagedContracts"
+        v-loading="contractsLoading"
+        class="all-table"
+        height="100%"
+        stripe
+        row-key="symbol"
+        empty-text="还没有历史数据，请先到「数据库管理」导入 tick 数据"
+        @sort-change="onSortChange"
+      >
+        <el-table-column prop="symbol" label="合约" min-width="120" sortable="custom">
+          <template #default="{ row }">
+            <span class="contract-symbol">{{ row.symbol }}</span>
+            <el-tag v-if="isWatched(row.symbol)" size="small" type="warning" class="watch-tag">自选</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip />
+        <el-table-column label="数据范围" min-width="180">
+          <template #default="{ row }">{{ rangeText(row) }}</template>
+        </el-table-column>
+        <el-table-column prop="dayCount" label="交易日" width="90" align="right" sortable="custom" />
+        <el-table-column prop="tickCount" label="Tick 数" width="110" align="right" sortable="custom">
+          <template #default="{ row }">{{ compactNum(row.tickCount) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="200" align="center" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" link @click="enterWatch(row.symbol)">进入自选</el-button>
+            <el-button
+              v-if="isWatched(row.symbol)"
+              size="small"
+              link
+              @click="removeWatch(row.symbol)"
+            >移出自选</el-button>
+            <el-button v-else size="small" link @click="addWatch(row.symbol)">加入自选</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="all-pager">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="PAGE_SIZES"
+          :total="filteredContracts.length"
+          layout="total, sizes, prev, pager, next, jumper"
+          background
+          size="small"
+        />
+      </div>
+    </div>
+
+    <div v-else class="main-container">
+      <!-- 左侧：自选合约，点击切换 -->
       <aside class="sidebar">
         <div class="control-panel">
-          <div class="panel-head">
-            <h3>📈 合约</h3>
-            <a class="saved-files-refresh" :class="{ disabled: contractsLoading }" @click="loadContracts">刷新</a>
-          </div>
-
-          <div v-if="!contracts.length" class="contract-empty">
+          <div v-if="!filteredWatchContracts.length" class="contract-empty">
             <template v-if="contractsLoading">加载中...</template>
-            <template v-else>
+            <template v-else-if="!contracts.length">
               还没有历史数据。
               <router-link to="/database" class="empty-link">去「数据库管理」导入 tick 数据 →</router-link>
+            </template>
+            <template v-else-if="watchContracts.length">没有匹配的自选合约</template>
+            <template v-else>
+              还没有自选合约。
+              <a class="empty-link" @click="scope = 'all'">去「所有合约」里选择 →</a>
             </template>
           </div>
 
           <ul v-else class="contract-list">
             <li
-              v-for="c in contracts"
+              v-for="c in filteredWatchContracts"
               :key="c.symbol"
               class="contract-item"
               :class="{ active: c.symbol === currentSymbol, disabled: loading }"
@@ -44,14 +120,13 @@
               <div class="contract-main">
                 <span class="contract-symbol">{{ c.symbol }}</span>
                 <span v-if="c.name" class="contract-name">{{ c.name }}</span>
+                <a class="contract-remove" title="移出自选" @click.stop="removeWatch(c.symbol)">✕</a>
               </div>
               <div class="contract-meta">
                 {{ rangeText(c) }} · {{ c.dayCount }} 个交易日 · {{ compactNum(c.tickCount) }} 笔
               </div>
             </li>
           </ul>
-
-          <router-link v-if="contracts.length" to="/database" class="manage-link">管理 / 导入数据 →</router-link>
 
           <div v-if="errorMsg" class="depth-error"><span>{{ errorMsg }}</span></div>
           <div v-for="(w, i) in warnings" :key="i" class="depth-warning">⚠ {{ w }}</div>
@@ -163,6 +238,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import {
   getDepthContracts, openDepthContract,
   getDepthKline, getDepthFootprint, getDepthTicks
@@ -211,11 +287,13 @@ const bigOrder = ref(loadBigOrder())
 // 没有打开任何合约时图区的提示：加载中 / 没有数据（引导去数据库管理）/ 有数据但还没选
 const emptyTitle = computed(() => {
   if (loading.value || contractsLoading.value) return '正在加载...'
-  return contracts.value.length ? '请选择合约' : '还没有历史数据'
+  if (!contracts.value.length) return '还没有历史数据'
+  return watchContracts.value.length ? '请选择合约' : '还没有自选合约'
 })
 const emptyDesc = computed(() => {
   if (loading.value || contractsLoading.value) return ''
-  return contracts.value.length ? '从左侧点击一个合约查看行情' : '请先到「数据库管理」导入历史 tick 数据，导入后会出现在左侧合约列表里'
+  if (!contracts.value.length) return '请先到「数据库管理」导入历史 tick 数据，导入后可在「所有合约」里加入自选'
+  return watchContracts.value.length ? '从左侧点击一个自选合约查看行情' : '请先到「所有合约」里选择合约加入自选'
 })
 
 // 从 axios 错误里取后端给的可读提示（silent 请求不会弹全局提示）
@@ -289,18 +367,130 @@ async function openContract(symbol) {
   }
 }
 
-// 进入页面：优先 URL 里的 ?symbol=（从数据库管理点「查看」过来），其次上次看的合约，最后是最近导入的那个
-async function autoOpen() {
-  const list = await loadContracts()
+// ---------- 自选合约 / 所有合约 ----------
+// scope：watch = 自选合约（默认，深度行情页面）；all = 所有合约（只有一张大表，不展示深度行情）
+const scope = ref('watch')
+const keyword = ref('')
+const WATCH_KEY = 'depth.watchlist'   // 自选合约代码列表（localStorage）
+
+function loadWatch() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(WATCH_KEY) || '[]')
+    return Array.isArray(arr) ? arr.filter((s) => typeof s === 'string') : []
+  } catch {
+    return []
+  }
+}
+const watchlist = ref(loadWatch())
+watch(watchlist, (v) => localStorage.setItem(WATCH_KEY, JSON.stringify(v)), { deep: true })
+
+const isWatched = (symbol) => watchlist.value.includes(symbol)
+// 只展示台账里仍存在的自选合约（合约被删除后自动不显示，但保留在列表里，重新导入后恢复），顺序按加入先后
+const watchContracts = computed(() => {
+  const map = new Map(contracts.value.map((c) => [c.symbol, c]))
+  return watchlist.value.map((s) => map.get(s)).filter(Boolean)
+})
+const watchCount = computed(() => watchContracts.value.length)
+// 搜索框两个视图共用：按合约代码 / 名称过滤
+const matchKeyword = (c) => {
+  const k = keyword.value.trim().toLowerCase()
+  return !k || c.symbol.toLowerCase().includes(k) || (c.name || '').toLowerCase().includes(k)
+}
+const filteredWatchContracts = computed(() => watchContracts.value.filter(matchKeyword))
+
+// 所有合约大表：前端排序 + 分页（排序作用于全量过滤结果，再切页）
+const PAGE_SIZES = [20, 50, 100]
+const page = ref(1)
+const pageSize = ref(20)
+const sortState = ref({ prop: '', order: '' })   // order: 'ascending' | 'descending' | ''
+function onSortChange({ prop, order }) {
+  sortState.value = { prop: order ? prop : '', order: order || '' }
+}
+// 已加入自选的合约始终置顶；自选内部、非自选内部各自保持当前排序（Array.sort 稳定）
+const filteredContracts = computed(() => {
+  let list = contracts.value.filter(matchKeyword)
+  const { prop, order } = sortState.value
+  if (prop && order) {
+    const dir = order === 'ascending' ? 1 : -1
+    list = [...list].sort((a, b) => {
+      const x = a[prop]
+      const y = b[prop]
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))) * dir
+    })
+  }
+  const watched = new Set(watchlist.value)
+  return [...list.filter((c) => watched.has(c.symbol)), ...list.filter((c) => !watched.has(c.symbol))]
+})
+const pagedContracts = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return filteredContracts.value.slice(start, start + pageSize.value)
+})
+// 搜索、每页条数、排序变化后回到第一页；数据变少导致当前页越界时收回到最后一页
+watch([keyword, pageSize, sortState], () => { page.value = 1 })
+watch(filteredContracts, (list) => {
+  const maxPage = Math.max(1, Math.ceil(list.length / pageSize.value))
+  if (page.value > maxPage) page.value = maxPage
+})
+
+// 自选上限：10 个。只统计库里仍存在的合约；已被删除的残留项在新增时顺手清掉
+const MAX_WATCH = 10
+function addWatch(symbol) {
+  if (isWatched(symbol)) return true
+  const alive = new Set(contracts.value.map((c) => c.symbol))
+  const kept = watchlist.value.filter((s) => alive.has(s))
+  if (kept.length >= MAX_WATCH) {
+    ElMessage.warning(`自选合约最多 ${MAX_WATCH} 个，请先移出不需要的合约`)
+    return false
+  }
+  watchlist.value = [...kept, symbol]
+  return true
+}
+function removeWatch(symbol) {
+  watchlist.value = watchlist.value.filter((s) => s !== symbol)
+  // 移出的正是当前打开的合约：切到下一个自选合约，没有则清空图区
+  if (symbol === currentSymbol.value) {
+    stopPlay()
+    const next = watchContracts.value[0]
+    fileInfo.value = null
+    bars.value = []
+    resetCursor()
+    if (next) openContract(next.symbol)
+  }
+}
+// 从大表进入自选：加入自选（如未加入），切回自选界面并打开该合约
+function enterWatch(symbol) {
+  if (!addWatch(symbol)) return
+  scope.value = 'watch'
+  openContract(symbol)
+}
+
+// 离开自选界面（切到所有合约）时停掉回放，避免后台继续请求
+watch(scope, (v) => {
+  if (v === 'all') stopPlay()
+  else if (!fileInfo.value) openDefault()
+})
+
+// 默认打开：URL 的 ?symbol= > 上次看的合约 > 第一个自选合约；只在自选合约范围内选，没有自选则留空图区
+function openDefault() {
+  const list = watchContracts.value
   if (!list.length) return
   const want = [route.query.symbol, localStorage.getItem(LAST_SYMBOL_KEY)]
     .find((sym) => sym && list.some((c) => c.symbol === sym))
-  await openContract(want || list[0].symbol)
+  return openContract(want || list[0].symbol)
+}
+
+// 进入页面：默认展示自选合约。从数据库管理点「查看」带 ?symbol= 过来时，该合约自动加入自选
+async function autoOpen() {
+  const list = await loadContracts()
+  if (!list.length) return
+  const q = route.query.symbol
+  if (q && list.some((c) => c.symbol === q)) addWatch(String(q))
+  await openDefault()
 }
 
 // 从数据库管理跳回来时 query 可能变化（同一个组件实例复用），跟着切换
 watch(() => route.query.symbol, (sym) => {
-  if (sym && contracts.value.some((c) => c.symbol === sym)) openContract(String(sym))
+  if (sym && contracts.value.some((c) => c.symbol === sym)) enterWatch(String(sym))
 })
 
 const compactNum = (n) => (n >= 10000 ? `${(n / 10000).toFixed(n >= 100000 ? 0 : 1)} 万` : String(n))

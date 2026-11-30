@@ -2,7 +2,9 @@
    布局和配色沿用 Backtest.css：左侧控制面板 + 右侧图表，红涨绿跌。 */
 
 .depth-container {
-  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
   background: var(--bg-page-alt);
 }
 
@@ -61,23 +63,31 @@
 /* 主体 */
 .main-container {
   display: flex;
-  height: calc(100vh - 56px);
+  flex: 1;
+  min-height: 0;
 }
 
 .sidebar {
   width: 320px;
   flex-shrink: 0;
-  background: var(--bg-chart);
+  background: var(--bg-page-alt);
   padding: 20px;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border-right: 1px solid var(--border-panel);
 }
 
+/* 色块与页面其他色块（K 线 / 盘口）同色，外部留边距；内部的合约条目撑满色块宽度 */
 .control-panel {
-  background: var(--bg-panel);
-  border-radius: 10px;
-  padding: 20px;
-  margin-bottom: 20px;
+  background: var(--bg-chart);
+  border-radius: 4px;
+  overflow: hidden;
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .control-panel h3 {
@@ -110,7 +120,7 @@
 }
 
 .contract-empty {
-  padding: 18px 4px;
+  padding: 24px 16px;
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.8;
@@ -144,26 +154,28 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  max-height: 46vh;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
 }
 
 .contract-item {
-  padding: 10px 12px;
-  margin-bottom: 6px;
-  background: var(--bg-chart);
-  border: 1px solid transparent;
-  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 0;
+  background: transparent;
+  border-bottom: 1px solid var(--border-panel);
+  border-left: 3px solid transparent;
+  border-radius: 0;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background 0.15s;
 }
 
 .contract-item:hover {
-  border-color: rgba(var(--primary-rgb), 0.45);
+  background: rgba(var(--primary-rgb), 0.06);
 }
 
 .contract-item.active {
-  border-color: var(--primary);
+  border-left-color: var(--primary);
   background: rgba(var(--primary-rgb), 0.12);
 }
 
@@ -184,6 +196,77 @@
   font-weight: 700;
 }
 
+.contract-remove {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.contract-item:hover .contract-remove {
+  opacity: 1;
+}
+
+.contract-remove:hover {
+  color: var(--up);
+}
+
+/* 页面顶部：自选 / 所有合约切换 + 搜索 + 刷新（两个视图共用） */
+.scope-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  flex-shrink: 0;
+  padding: 14px 20px;
+  background: var(--bg-page-alt);
+  border-bottom: 1px solid var(--border-panel);
+}
+
+/* 所有合约：一张大表 */
+.all-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 20px;
+  background: var(--bg-page-alt);
+  box-sizing: border-box;
+}
+
+.all-search {
+  width: 240px;
+}
+
+.all-count {
+  color: var(--text-muted2);
+  font-size: 12px;
+}
+
+.manage-link.inline {
+  display: inline;
+  margin-top: 0;
+  margin-left: auto;
+}
+
+.all-table {
+  flex: 1;
+  min-height: 0;
+}
+
+.all-pager {
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  padding-top: 12px;
+}
+
+.watch-tag {
+  margin-left: 8px;
+}
+
 .contract-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -201,11 +284,16 @@
 
 .depth-error,
 .depth-warning {
-  margin-top: 12px;
+  margin: 0 0 12px;
   padding: 8px 10px;
   border-radius: 6px;
   font-size: 12px;
   line-height: 1.6;
+}
+
+.control-panel .depth-error,
+.control-panel .depth-warning {
+  margin: 12px 16px 0;
 }
 
 .depth-error {
@@ -225,7 +313,6 @@
   flex-direction: column;
   padding: 20px;
   background: var(--bg-page-alt);
-  height: calc(100vh - 56px);
   min-width: 0;
   min-height: 0;
   overflow: hidden;

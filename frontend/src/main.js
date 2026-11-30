@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
 import './styles/theme.css'
@@ -23,7 +24,7 @@ function mount() {
 
   app.use(pinia)
   app.use(router)
-  app.use(ElementPlus, { size: 'default', zIndex: 3000 })
+  app.use(ElementPlus, { size: 'default', zIndex: 3000, locale: zhCn })
 
   // 初始化主题（读取本地偏好并应用到 <html>）
   useThemeStore()
