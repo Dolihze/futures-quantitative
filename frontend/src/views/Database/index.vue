@@ -165,12 +165,35 @@
                        filterable allow-create default-first-option clearable
                        placeholder="可多选，也可输入品种代码，如 fu" style="width: 320px" :disabled="imp.busy"
                        popper-class="db-product-popper">
-              <el-option v-for="p in FUTURES_PRODUCTS" :key="p.value" :value="p.value" :label="`${p.label}（${p.value}）`">
-                <!-- 点击由 el-option 处理，checkbox 只负责显示勾选状态 -->
-                <el-checkbox :model-value="imp.products.includes(p.value)" tabindex="-1" class="db-product-check">
-                  {{ p.label }}（{{ p.value }}）
-                </el-checkbox>
-              </el-option>
+              <!-- 已选标签自己渲染：手敲 fu 回车创建的临时选项和预设「燃料油（fu）」value 相同，
+                   Element 的选项缓存按 value 取，会拿到临时选项的 label（fu），所以这里统一按 value 查全称 -->
+              <template #label="{ value }">{{ productLabel(value) }}</template>
+              <!-- 有最近记录：「最近使用」（最多 5 个，最新在最上）+「全部品种」；没有记录时直接平铺。
+                   最近使用里的品种不在「全部品种」里重复出现：同一个 value 出现两次会让选中态 / 键盘导航错乱 -->
+              <template v-if="recentProductOptions.length">
+                <el-option-group label="最近使用">
+                  <el-option v-for="p in recentProductOptions" :key="p.value" :value="p.value" :label="`${p.label}（${p.value}）`">
+                    <!-- 点击由 el-option 处理，checkbox 只负责显示勾选状态 -->
+                    <el-checkbox :model-value="imp.products.includes(p.value)" tabindex="-1" class="db-product-check">
+                      {{ p.label }}（{{ p.value }}）
+                    </el-checkbox>
+                  </el-option>
+                </el-option-group>
+                <el-option-group label="全部品种">
+                  <el-option v-for="p in otherProductOptions" :key="p.value" :value="p.value" :label="`${p.label}（${p.value}）`">
+                    <el-checkbox :model-value="imp.products.includes(p.value)" tabindex="-1" class="db-product-check">
+                      {{ p.label }}（{{ p.value }}）
+                    </el-checkbox>
+                  </el-option>
+                </el-option-group>
+              </template>
+              <template v-else>
+                <el-option v-for="p in FUTURES_PRODUCTS" :key="p.value" :value="p.value" :label="`${p.label}（${p.value}）`">
+                  <el-checkbox :model-value="imp.products.includes(p.value)" tabindex="-1" class="db-product-check">
+                    {{ p.label }}（{{ p.value }}）
+                  </el-checkbox>
+                </el-option>
+              </template>
             </el-select>
             <el-checkbox v-model="imp.overwrite" :disabled="imp.busy">已存在的同名文件直接覆盖（默认跳过）</el-checkbox>
             <el-upload
@@ -654,6 +677,39 @@ const bulkProducts = computed(() => {
 })
 const bulkFails = computed(() => (imp.result?.items || []).filter((i) => i.status === 'failed'))
 
+// 已选品种标签：常量表里有的显示「名称（代码）」，没有的（手敲创建）显示原样
+function productLabel(value) {
+  const code = String(value || '').trim().toLowerCase()
+  return PRODUCT_NAMES[code] ? `${PRODUCT_NAMES[code]}（${code}）` : String(value ?? '')
+}
+
+// 最近使用的品种（最新在前，最多 5 个，存 localStorage）：每次开始批量导入时记录，下拉框顶部据此置顶
+const RECENT_PRODUCTS_KEY = 'database.recentProducts'
+const RECENT_PRODUCTS_MAX = 5
+function loadRecentProducts() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(RECENT_PRODUCTS_KEY) || '[]')
+    return Array.isArray(arr) ? arr.filter((s) => typeof s === 'string').slice(0, RECENT_PRODUCTS_MAX) : []
+  } catch {
+    return []
+  }
+}
+const recentProducts = ref(loadRecentProducts())
+// 一次导入选了多个品种：按所选顺序整体提到最前，原有的顺延，去重后截断
+function recordRecentProducts(list) {
+  recentProducts.value = [...list, ...recentProducts.value.filter((p) => !list.includes(p))]
+    .slice(0, RECENT_PRODUCTS_MAX)
+  localStorage.setItem(RECENT_PRODUCTS_KEY, JSON.stringify(recentProducts.value))
+}
+// 常量表里没有的品种（用户手敲创建的）也能进最近使用，名称显示代码本身
+const recentProductOptions = computed(() =>
+  recentProducts.value.map((v) => ({ value: v, label: PRODUCT_NAMES[v] || v.toUpperCase() }))
+)
+const otherProductOptions = computed(() => {
+  const recent = new Set(recentProducts.value)
+  return FUTURES_PRODUCTS.filter((p) => !recent.has(p.value))
+})
+
 async function handleBulkFileChange(uploadFile) {
   const file = uploadFile.raw
   if (!file || imp.busy) return
@@ -670,6 +726,7 @@ async function handleBulkFileChange(uploadFile) {
     return
   }
   imp.products = bulkProducts.value   // 提交规范化后的品种列表
+  recordRecentProducts(bulkProducts.value)
   imp.start(file)                     // 不 await：任务在 store 里跑，离开页面也不受影响
 }
 
