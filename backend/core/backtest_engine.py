@@ -563,9 +563,12 @@ def _gw_stop_price(entries: list[float], tick_size: float, sign: int) -> float:
     return avg - sign * GW_STOP_TICKS * tick_size
 
 
-def _anti_grid(bars: list[dict], ctx: StrategyContext, side: str, label: str) -> list[dict]:
+def _anti_grid(bars: list[dict], ctx: StrategyContext, side, label: str) -> list[dict]:
     """反网格的共用实现。side='long' 每一笔都开多，side='short' 每一笔都开空，其余逻辑完全一致
     （空头是多头的镜像：有利方向 = 价格下跌，不利方向 = 价格上涨，用 sign 统一表达）。
+
+    side 也可以是函数 side(bars, i) -> 'long' | 'short' | None：每一轮在开仓时点（下标 i）才决定方向，
+    返回 None 表示本轮不开仓（「带判断的网格策略」用它按前 5 分钟走势定方向）。
 
     按跳计算（1 跳 = ctx.tick_size）：
       加仓价 = 首单价 + sign × 30 跳 × 下一级（累计，第 k 次加仓在首单价 ± 30×k 跳）；
@@ -579,25 +582,24 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side: str, label: str) ->
     同一根 K 线内无法判断涨跌先后，保守地先止损、再加仓；止损后本轮结束，不再重开。
     收盘时点之前数据就结束（缺数据 / 取的区间到此为止）则按最后一根收盘价强平。
     """
-    sign = 1 if side == "long" else -1
     fills: list[dict] = []
     n = len(bars)
     tick = ctx.tick_size
     close_of = dict(GW_ROUNDS)
 
-    def hit_stop(b, stop):
+    def hit_stop(b, stop, sign):
         # 不利方向的极值：多头看最低价，空头看最高价
         return b["low"] <= stop if sign > 0 else b["high"] >= stop
 
-    def stop_fill(b, stop):
+    def stop_fill(b, stop, sign):
         # 开盘就已跳空越过止损价：按开盘价成交（对自己更不利的一边）
         return min(stop, b["open"]) if sign > 0 else max(stop, b["open"])
 
-    def reached(b, trigger):
+    def reached(b, trigger, sign):
         # 有利方向的极值：多头看最高价，空头看最低价
         return b["high"] >= trigger if sign > 0 else b["low"] <= trigger
 
-    def add_fill(b, trigger):
+    def add_fill(b, trigger, sign):
         # 开盘已跳空越过加仓价：按开盘价成交（对自己更不利的一边）
         return max(trigger, b["open"]) if sign > 0 else min(trigger, b["open"])
 
@@ -609,26 +611,31 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side: str, label: str) ->
             i += 1
             continue
         close_hhmm = close_of[open_hhmm]
+        round_side = side(bars, i) if callable(side) else side
+        if round_side is None:   # 本轮不开仓
+            i += 1
+            continue
+        sign = 1 if round_side == "long" else -1
 
         entries: list[tuple[int, float]] = [(i, base)]   # (K 线下标, 成交价)，每笔 1 手
         exit_idx, exit_price, exit_reason = n - 1, bars[n - 1]["close"], "强制平仓"   # 默认：数据结束强平
         for j in range(i + 1, n):
             b = bars[j]
             stop = _gw_stop_price([p for _, p in entries], tick, sign)
-            if hit_stop(b, stop):
-                exit_idx, exit_price, exit_reason = j, stop_fill(b, stop), "止损"
+            if hit_stop(b, stop, sign):
+                exit_idx, exit_price, exit_reason = j, stop_fill(b, stop, sign), "止损"
                 break
             at_close = _hhmm(b["time"]) == close_hhmm
             stopped = False
             while not at_close:   # 收盘那根 K 线只平仓，不再加仓（否则会在收盘价上加一手又立刻平掉）
                 # 已有 k 手时下一级在首单价有利方向 30×k 跳
                 trigger = base + sign * GW_STEP_TICKS * tick * len(entries)
-                if not reached(b, trigger):
+                if not reached(b, trigger, sign):
                     break
-                entries.append((j, _snap(add_fill(b, trigger), tick)))
+                entries.append((j, _snap(add_fill(b, trigger, sign), tick)))
                 stop = _gw_stop_price([p for _, p in entries], tick, sign)
-                if hit_stop(b, stop):
-                    exit_idx, exit_price, exit_reason = j, stop_fill(b, stop), "止损"
+                if hit_stop(b, stop, sign):
+                    exit_idx, exit_price, exit_reason = j, stop_fill(b, stop, sign), "止损"
                     stopped = True
                     break
             if stopped:
@@ -641,10 +648,10 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side: str, label: str) ->
         exit_price = _snap(exit_price, tick)
         for k, (idx, price) in enumerate(entries):
             fills.append({
-                "side": side, "entryIndex": idx, "entryPrice": price,
+                "side": round_side, "entryIndex": idx, "entryPrice": price,
                 "exitIndex": exit_idx, "exitPrice": exit_price, "lots": 1,
                 "reason": exit_reason,
-                "signal": f"{label}·首单" if k == 0 else f"{label}·第{k}次加仓",
+                "signal": (f"{label}{'多' if sign > 0 else '空'}" if callable(side) else label) + ("·首单" if k == 0 else f"·第{k}次加仓"),
                 "takeProfit": None, "stopLoss": final_stop,
             })
         i = exit_idx + 1   # 本轮结束后才找下一轮（各轮的时段互不重叠）
@@ -703,6 +710,62 @@ def strategy_anti_grid_short(bars: list[dict], ctx: StrategyContext, lots: int =
 def strategy_anti_grid_long(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
     """反网格策略（多）：每一笔都开多。lots 参数不参与（每次固定 1 手）。"""
     return _anti_grid(bars, ctx, "long", "反网格多")
+
+
+# 带判断的网格：每轮开仓时点 -> 该轮第一根 K 线（开盘后第 1 分钟，K 线时间是结束时间）
+JG_FIRST_BAR = {"09:05": "09:01", "13:35": "13:31", "21:05": "21:01"}
+
+
+def _judged_side(bars: list[dict], i: int) -> Optional[str]:
+    """按开盘后前 5 分钟自身的走势定方向：开仓时点那根 K 线的收盘价 对比 该轮第一根 K 线的开盘价
+    （1 分钟线：09:01 这根的开盘价 = 开盘价，09:05 这根的收盘价 = 开盘后 5 分钟末的价格）。
+    上涨 -> 'short'（做空），下跌 -> 'long'（做多），持平 / 找不到第一根 K 线 -> None（本轮不开仓）。
+    """
+    first_hhmm = JG_FIRST_BAR.get(_hhmm(bars[i]["time"]))
+    if first_hhmm is None:
+        return None
+    day = bars[i]["time"][:10]
+    first = None
+    for k in range(i, max(i - 5, -1), -1):   # 第一根就在开仓 K 线之前的 4 根以内
+        if bars[k]["time"][:10] == day and _hhmm(bars[k]["time"]) == first_hhmm:
+            first = bars[k]
+            break
+    if first is None or not first["open"] or first["open"] <= 0:
+        return None
+    last = bars[i]["close"]
+    if last > first["open"]:
+        return "short"
+    if last < first["open"]:
+        return "long"
+    return None
+
+
+@register(
+    id="judged_grid",
+    created="2026-11-30 10:40",
+    name="带判断的网格策略",
+    description=(
+        "每天 09:05、13:35、21:05 各开一轮：先看开盘后前 5 分钟的走势（该轮第一根 1 分钟线开盘价 → 09:05 / 13:35 / 21:05 收盘价）："
+        "上涨则做空，下跌则做多，持平则本轮不开仓；开仓后加仓 / 止损 / 收盘平仓规则与「反网格策略」完全一致——"
+        f"首单 1 手，价格相对首单价每朝有利方向走 {GW_STEP_TICKS} 跳加 1 手；持仓均价朝不利方向 {GW_STOP_TICKS} 跳全部止损；"
+        "未止损则分别在 11:30、15:00、23:00 收盘全部平仓。每轮只做一次，止损后本时段不再开仓；每笔加仓单独记一笔成交。"
+    ),
+    category="加仓",
+    period="1",
+    params={
+        "开仓时点": "09:05 / 13:35 / 21:05，各开 1 手首单，每轮仅一次",
+        "方向判断": "开盘后前 5 分钟上涨（第 5 分钟收盘价 > 第 1 根开盘价）做空；下跌做多；持平不开仓",
+        "加仓规则": f"价格相对首单价每朝有利方向走 {GW_STEP_TICKS} 跳加 1 手（累计）",
+        "止损": f"持仓均价朝不利方向走 {GW_STOP_TICKS} 跳，全部平仓（加仓后止损价随均价移动）",
+        "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
+        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "手数": "首单及每次加仓固定 1 手（不使用页面的「每笔手数」）",
+    },
+    managed=True,
+)
+def strategy_judged_grid(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """带判断的网格策略：方向按每轮前 5 分钟走势定，其余同反网格。lots 参数不参与（每次固定 1 手）。"""
+    return _anti_grid(bars, ctx, _judged_side, "判断网格")
 
 
 def _snap(price: float, tick: float) -> float:

@@ -630,7 +630,7 @@ def test_anti_grid_parameters_are_ticks_not_percent():
 
 def test_strategies_sorted_by_created_newest_first():
     ids = [s["id"] for s in be.list_strategies()]
-    assert ids[:2] == ["anti_grid_short", "anti_martingale"]               # 最新的两个在最前，新的在更前
+    assert ids[:3] == ["judged_grid", "anti_grid_short", "anti_martingale"]   # 最新的三个在最前，新的在更前
     assert ids.index("trend_swing") < ids.index("reversal")                # 趋势跟随(11-15) 比 反转信号(11-13) 新
     created = [s["created"] for s in be.list_strategies()]
     assert created == sorted(created, reverse=True) and all(created)
@@ -802,6 +802,92 @@ def test_anti_grid_no_longer_depends_on_margin_rate():
         rb = [(x["entryPrice"], x["exitPrice"], x["reason"]) for x in run(bars, "RB2610")["trades"]]
         fu = [(x["entryPrice"], x["exitPrice"], x["reason"]) for x in run(bars, "FU2611")["trades"]]
         assert rb == fu
+
+
+# ----------------------------- 带判断的网格策略：前 5 分钟涨 -> 空，跌 -> 多 -----------------------------
+
+def jg_run(bars, symbol="FU2611"):
+    return be.run_backtest(bars, "judged_grid", symbol, lots=5)
+
+
+def test_judged_grid_registered_as_managed_one_minute_strategy():
+    sdef = be.STRATEGIES["judged_grid"]
+    assert sdef.period == "1" and sdef.managed and sdef.name == "带判断的网格策略"
+    assert "judged_grid" in [s["id"] for s in be.list_strategies()]
+    text = sdef.description + "".join(f"{k}{v}" for k, v in sdef.params.items())
+    assert "30 跳" in text and "50 跳" in text and "11:30" in text
+
+
+def test_judged_grid_rise_in_first_5_minutes_goes_short_and_grid_works():
+    bars = [
+        bar("2026-10-20 09:01:00", 1000, 1002, 999, 1001),    # 第一根：开盘价 1000
+        flat("2026-10-20 09:02:00", 1003),
+        flat("2026-10-20 09:03:00", 1004),
+        flat("2026-10-20 09:04:00", 1004),
+        flat("2026-10-20 09:05:00", 1005),                    # 收盘 1005 > 1000：上涨 -> 做空，首单 1005
+        bar("2026-10-20 09:06:00", 1005, 1005, 974, 974),     # 触及 975（-30 跳）-> 加第 2 手 @975
+        bar("2026-10-20 11:30:00", 974, 975, 970, 970),       # 收盘平仓 970
+    ]
+    t = jg_run(bars)["trades"]
+    assert [(x["side"], x["entryPrice"], x["exitPrice"], x["reason"]) for x in t] == [
+        ("short", 1005, 970, "收盘平仓"), ("short", 975, 970, "收盘平仓")]
+    assert [x["signal"] for x in t] == ["判断网格空·首单", "判断网格空·第1次加仓"]
+
+
+def test_judged_grid_fall_in_first_5_minutes_goes_long_and_stops_out():
+    bars = [
+        bar("2026-10-20 09:01:00", 1000, 1001, 995, 996),
+        flat("2026-10-20 09:05:00", 990),                     # 收盘 990 < 开盘 1000：下跌 -> 做多，首单 990
+        bar("2026-10-20 09:06:00", 990, 990, 939, 940),       # 低点 939 <= 止损 940（-50 跳）-> 止损
+    ]
+    t = jg_run(bars)["trades"]
+    assert [(x["side"], x["entryPrice"], x["exitPrice"], x["reason"], x["signal"]) for x in t] == [
+        ("long", 990, 940, "止损", "判断网格多·首单")]
+    assert t[0]["profit"] == -500.0
+
+
+def test_judged_grid_flat_first_5_minutes_skips_round_but_other_rounds_still_trade():
+    bars = [
+        bar("2026-10-20 09:01:00", 1000, 1000, 1000, 1000),
+        flat("2026-10-20 09:05:00", 1000),                    # 持平：本轮不开仓
+        flat("2026-10-20 11:30:00", 1000),
+        bar("2026-10-20 13:31:00", 1000, 1000, 999, 999),
+        flat("2026-10-20 13:35:00", 990),                     # 下跌 -> 做多
+        flat("2026-10-20 15:00:00", 995),
+    ]
+    t = jg_run(bars)["trades"]
+    assert len(t) == 1 and t[0]["side"] == "long" and t[0]["entryTime"][11:16] == "13:35"
+    assert (t[0]["exitPrice"], t[0]["reason"]) == (995, "收盘平仓")
+
+
+def test_judged_grid_direction_decided_per_round_and_night_round_works():
+    bars = [
+        bar("2026-10-20 09:01:00", 1000, 1000, 1000, 1000),
+        flat("2026-10-20 09:05:00", 1010),                    # 日盘上涨 -> 空
+        flat("2026-10-20 11:30:00", 1000),                    # 空头盈利 10 价位
+        bar("2026-10-20 13:31:00", 1000, 1000, 1000, 1000),
+        flat("2026-10-20 13:35:00", 990),                     # 下午下跌 -> 多
+        flat("2026-10-20 15:00:00", 1000),                    # 多头盈利 10 价位
+        bar("2026-10-20 21:01:00", 1000, 1000, 1000, 1000),
+        flat("2026-10-20 21:05:00", 1020),                    # 夜盘上涨 -> 空
+        flat("2026-10-20 23:00:00", 1010),
+    ]
+    t = jg_run(bars)["trades"]
+    assert [(x["side"], x["entryTime"][11:16], x["exitTime"][11:16]) for x in t] == [
+        ("short", "09:05", "11:30"), ("long", "13:35", "15:00"), ("short", "21:05", "23:00")]
+    assert [x["profit"] for x in t] == [100.0, 100.0, 100.0]
+
+
+def test_judged_grid_missing_first_bar_skips_round():
+    bars = [flat("2026-10-20 09:05:00", 1010), flat("2026-10-20 11:30:00", 1000)]   # 没有 09:01 那根
+    assert jg_run(bars)["trades"] == []
+
+
+def test_anti_grid_refactor_keeps_fixed_side_behavior():
+    # 带判断网格复用 _anti_grid 后，固定方向的反网格多 / 空行为不变（信号名仍是「反网格多/空」）
+    bars = [flat("2026-10-20 09:05:00", 1000), flat("2026-10-20 11:30:00", 1010)]
+    assert [(x["side"], x["signal"]) for x in am_run(bars)["trades"]] == [("long", "反网格多·首单")]
+    assert [(x["side"], x["signal"]) for x in gs_run(bars)["trades"]] == [("short", "反网格空·首单")]
 
 
 # ----------------------------- 反网格策略（空）：多的镜像 -----------------------------
