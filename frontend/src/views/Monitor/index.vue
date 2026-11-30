@@ -608,10 +608,18 @@ const handleStart = async () => {
   }
 }
 
+// 停止跟单只是不再开新轮；反网格已有的持仓仍由止损 / 收盘规则（11:30、15:00、23:00）管理，直至平仓
+const gridHoldingRounds = () => (status.value?.anti_grid_rounds || []).filter((r) => r.volume > 0)
+
 const handleStop = async () => {
+  const held = gridHoldingRounds()
+  const tip = held.length
+    ? `确认停止跟单？停止后不再开新轮，反网格已有的 ${held.length} 笔持仓（${held.map((r) => `${r.symbol}${r.side}${r.volume}手`).join('、')}）`
+      + '仍会按止损 / 收盘规则继续管理，直至平仓。'
+    : '确认停止跟单？'
   try {
     await ElMessageBox.confirm(
-      '确认停止跟单？',
+      tip,
       '跟单确认', { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' })
   } catch { return }
 

@@ -419,6 +419,7 @@ class CopyEngine:
         return {"success": True, "message": "跟单已启动"}
 
     def stop(self, reason="用户停止"):
+        """停止跟单：只停止开新轮；反网格已有持仓仍由止损 / 收盘规则管理，直至平仓。"""
         with self._lock:
             was = self.running
             self.running = False

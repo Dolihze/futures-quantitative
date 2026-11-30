@@ -132,6 +132,7 @@ def monitor_start():
 
 @bp.route('/api/monitor/stop', methods=['POST'])
 def monitor_stop():
+    """停止跟单：只停止开新轮，反网格已有持仓仍由止损 / 收盘规则管理，直至平仓。"""
     return jsonify(copy_trading.engine.stop())
 
 

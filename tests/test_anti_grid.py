@@ -102,7 +102,21 @@ def fake(monkeypatch):
         monkeypatch.setattr(ct.ctp_service, name, getattr(f, name), raising=False)
     monkeypatch.setattr(ag, "ORDER_WAIT_SECONDS", 0.3)
     monkeypatch.setattr(ag, "CANCEL_WAIT_SECONDS", 0.3)
-    return f
+    # 记录本用例里创建的 AntiGrid，收尾时停掉它们的监控线程：停止跟单后线程会为持仓继续运行（产品设计），
+    # 不停掉的话会泄漏到后面的用例里，继续向别的用例的假柜台下单、污染它们的断言
+    created = []
+    orig_init = ag.AntiGrid.__init__
+
+    def tracking_init(self, *a, **kw):
+        orig_init(self, *a, **kw)
+        created.append(self)
+
+    monkeypatch.setattr(ag.AntiGrid, "__init__", tracking_init)
+    yield f
+    for g in created:
+        g._stop_evt.set()
+        if g._thread and g._thread.is_alive():
+            g._thread.join(3)
 
 
 def sig(tid="T1", symbol="rb2610", offset="开", direction="多", volume=2, price=4000.0):
@@ -676,3 +690,69 @@ def test_status_exposes_strategies(fake):
     assert {s["id"]: s["enabled"] for s in st["strategies"]} == {"reverse": False, "anti_grid": True}
     assert "volume" in st["config"]["strategies"]["anti_grid"]
     e.stop()
+
+# ----------------------------------------------------------------------------
+# 资金不足：限次重试后暂停加仓 / 停止跟单只停开新轮、持仓继续由止损 / 收盘管理
+# ----------------------------------------------------------------------------
+
+
+def test_add_failures_pause_adding_after_limit(fake, monkeypatch):
+    """加仓连续失败（如资金不足被拒）达到上限后，本轮不再发加仓单，只记一条日志；止损仍可用。"""
+    monkeypatch.setattr(ag, "ADD_RETRY_SECONDS", 0)          # 测试里不等退避间隔
+    g, logs, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    sent_before = len(fake.sent)
+    fake.fill = False                                         # 之后的加仓单都不成交（等同被拒 / 撤单）
+    fake.last = 4000 + 30                                     # 到达第 1 次加仓触发价
+    for _ in range(ag.ADD_FAIL_LIMIT + 5):
+        g._tick()
+    adds = [s for s in fake.sent[sent_before:] if s[1] == "open_long"]
+    assert len(adds) == ag.ADD_FAIL_LIMIT                     # 只尝试了上限次数，之后不再发单
+    assert sum("已暂停本轮后续加仓" in m for _, m in logs) == 1
+    assert g.status()[0]["add_paused"] is True
+    fake.fill = True
+    fake.last = 3900                                          # 暂停加仓不影响止损
+    g._tick()
+    assert fake.sent[-1][1] == "close_long"
+
+
+def test_add_retry_is_backed_off(fake, monkeypatch):
+    """失败后在退避间隔内不重复发单（避免每秒刷一笔必败委托）。"""
+    monkeypatch.setattr(ag, "ADD_RETRY_SECONDS", 60)
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    sent_before = len(fake.sent)
+    fake.fill = False
+    fake.last = 4030
+    for _ in range(5):
+        g._tick()
+    assert len([s for s in fake.sent[sent_before:] if s[1] == "open_long"]) == 1
+
+
+def test_stop_only_stops_new_rounds_and_keeps_managing(fake):
+    """停止跟单：不再开新轮、也不平仓；已有持仓仍按止损管理，平仓后监控线程自行退出。"""
+    g, _, _ = make_grid(fake)
+    g.start(g.params)
+    g.on_signal(sig(), "open_long")
+    sent = len(fake.sent)
+    g.stop()
+    assert len(fake.sent) == sent                       # 停止本身不下任何单（不平仓）
+    assert len(g.status()) == 1 and g.status()[0]["volume"] > 0
+    assert not g._stop_evt.is_set()                     # 监控线程继续运行
+    g.on_signal(sig(tid="N"), "open_long")              # 停止后的新信号不再开轮
+    assert len(fake.sent) == sent
+    fake.last = 3900                                    # 触及止损：照常平仓，轮次结束
+    g._tick()
+    assert fake.sent[-1][1] == "close_long"
+    assert g.status() == []
+    g._stop_evt.set()
+
+
+def test_stop_route_needs_no_password(fake, monkeypatch):
+    """停止接口不再要求密码，直接调用引擎的普通停止。"""
+    from backend.app import app
+    calls = []
+    monkeypatch.setattr(ct.engine, "stop", lambda reason="用户停止":
+                        calls.append(reason) or {"success": True, "message": "跟单已停止"})
+    r = app.test_client().post("/api/monitor/stop", json={}).get_json()
+    assert r["success"] is True and calls == ["用户停止"]

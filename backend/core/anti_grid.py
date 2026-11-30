@@ -31,6 +31,12 @@ STOP_TICKS_MIN, STOP_TICKS_MAX = 1, 1000
 VOLUME_MIN, VOLUME_MAX = 1, 10000
 
 POLL_SECONDS = 1.0          # 监控线程轮询最新价的间隔
+# 同一轮连续加仓失败（资金不足 / 柜台拒单 / 未成交）多少次后，暂停本轮后续加仓。
+# 不暂停的话价格停在触发价之上时每个轮询周期都会再发一次必败的委托（刷屏、刷柜台风控）；
+# 暂停只影响加仓，止损和收盘平仓不受影响
+ADD_FAIL_LIMIT = 3
+# 两次加仓尝试之间的最小间隔（秒）：失败后不要每秒重试
+ADD_RETRY_SECONDS = 5.0
 ORDER_WAIT_SECONDS = 5.0    # 等待一笔单子成交的最长时间（市价单应当立刻成交）
 CANCEL_WAIT_SECONDS = 5.0   # 超时撤单后，等委托真正结束（不再活跃）的最长时间
 
@@ -127,6 +133,9 @@ class Round:
         self.entries = []                 # [(价格, 手数)]，仅含我方已成交的部分
         self.level = 0                    # 已加仓次数（不含首单）
         self.closing = False              # 正在平仓，避免重复发单
+        self.add_fails = 0                # 连续加仓失败次数（成功一次清零）
+        self.add_paused = False           # 连续失败达上限：本轮不再加仓（止损 / 收盘照常）
+        self.last_add_try = 0.0           # 上次尝试加仓的时间，用于失败后退避
         self.created = time.time()
         self.close_deadline = next_close_deadline(self.created)   # 到这一刻仍未止损就全部平仓
 
@@ -234,7 +243,7 @@ class AntiGrid:
             return [{
                 "symbol": r.symbol, "side": r.side_text, "phase": r.phase,
                 "volume": r.held(), "base": r.base, "avg": r.avg(), "stop": r.stop(),
-                "level": r.level,
+                "level": r.level, "add_paused": r.add_paused,
             } for r in self.rounds.values() if r.phase != PHASE_DONE]
 
     # ------------------------------------------------------------------ 信号入口
@@ -465,6 +474,16 @@ class AntiGrid:
             if not paused:
                 self._maybe_add(r, last)
 
+    def _add_failed(self, r):
+        """加仓失败（资金不足 / 拒单 / 未成交）：累计次数，达到上限就暂停本轮加仓，只记一条日志。"""
+        with self._lock:
+            r.add_fails += 1
+            if r.add_fails < ADD_FAIL_LIMIT or r.add_paused:
+                return
+            r.add_paused = True
+        self.log(f"{r.symbol} 反网格连续 {ADD_FAIL_LIMIT} 次加仓失败，已暂停本轮后续加仓"
+                 f"（当前持仓 {r.held()} 手仍按止损 / 收盘规则管理，如因资金不足请补充资金后手动处理）", "error")
+
     def _last_price(self, vt_symbol):
         price, _ = self.ctp.last_price(vt_symbol)
         if price is None or not math.isfinite(price) or price <= 0:
@@ -476,17 +495,23 @@ class AntiGrid:
         while True:
             trigger = add_trigger(r.base, r.tick, r.sign, r.step_ticks, r.level + 1)
             reached = last >= trigger if r.sign > 0 else last <= trigger
-            if not reached or r.phase != PHASE_LIVE or r.closing:
+            if not reached or r.phase != PHASE_LIVE or r.closing or r.add_paused:
+                return
+            # 上一次尝试失败后退避：价格停在触发价之上时，不能每个轮询周期都再发一笔必败的委托
+            if r.add_fails and time.time() - r.last_add_try < ADD_RETRY_SECONDS:
                 return
             price, perr = self.ctp.follow_price(r.vt_symbol, r.open_action, "counter")
             if price is None:
                 self.log(f"{r.symbol} 反网格加仓取不到价格：{perr}，下个周期再试", "warn")
                 return
             before = r.level
+            r.last_add_try = time.time()
             if not self._place_open(r, price, r.volume, first=False):
+                self._add_failed(r)
                 return                       # 没成交就不再连加，下个周期按最新价重新判断
             if r.level == before:
                 return
+            r.add_fails = 0
             # 加仓后均价移动、止损价随之移动：立刻按最新价复核是否已经触及新的止损价
             stop = r.stop()
             if stop is not None and ((r.sign > 0 and last <= stop) or (r.sign < 0 and last >= stop)):
