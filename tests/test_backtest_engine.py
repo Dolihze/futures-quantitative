@@ -438,145 +438,6 @@ def test_no_new_signal_while_order_pending():
 
 
 # ----------------------------------------------------------------------------
-# ZigZag 与三波段趋势策略
-# ----------------------------------------------------------------------------
-
-SESSION_BREAK = "BREAK"   # path_bars 里的标记：此处插入一个时段间隔（模拟午休 / 日夜盘切换，价格可以跳空）
-
-
-def path_bars(points, start="2026-10-20 09:00:00"):
-    """用一串价格拐点生成逐根 1 分钟 K 线：每两个拐点之间每根走 1 个价位（open/close 连续）。
-    points 里的 SESSION_BREAK 后面的下一个价格直接跳空到该价位，并让时间间隔 2 小时（新时段）。"""
-    from datetime import datetime, timedelta
-
-    t = datetime.strptime(start, "%Y-%m-%d %H:%M:%S")
-    out = []
-
-    def add(o, h, l, c):
-        out.append(bar(t.strftime("%Y-%m-%d %H:%M:%S"), o, h, l, c))
-
-    prev = None
-    jump = False
-    for p in points:
-        if p == SESSION_BREAK:
-            jump = True
-            continue
-        if prev is None or jump:
-            if prev is not None:
-                t += timedelta(hours=2)
-            add(p, p, p, p)
-            prev, jump = p, False
-            continue
-        step = 1 if p > prev else -1
-        while prev != p:
-            t += timedelta(minutes=1)
-            nxt = prev + step
-            add(prev, max(prev, nxt), min(prev, nxt), nxt)
-            prev = nxt
-    return out
-
-
-# 上升趋势（阈值 15 跳）：L1=100 H1=130 L2=110 H2=150 L3=125 H3=170，之后回落 170->150 确认 H3（回落 20 >= 15）
-# 建仓 = L3 + (H3-L3)/3 = 125 + 15 = 140，止损 L3 = 125
-UP3 = [100, 130, 110, 150, 125, 170, 150]
-# 下降趋势（镜像）：H1=200 L1=170 H2=190 L2=150 H3=175 L3=130，之后反弹 130->150 确认 L3
-# 建仓 = H3 - (H3-L3)/3 = 175 - 15 = 160，止损 H3 = 175
-DOWN3 = [200, 170, 190, 150, 175, 130, 150]
-
-
-def test_zigzag_confirms_pivots_with_threshold():
-    # 100 -> 130 -> 110 -> 150 -> 125：阈值 15
-    bars = path_bars([100, 130, 110, 150, 125])
-    pv = be.zigzag_pivots(bars, 15)
-    assert [(p["kind"], p["price"]) for p in pv] == [("low", 100), ("high", 130), ("low", 110), ("high", 150)]
-    # 确认发生在极值之后（不是极值当根），不使用未来数据
-    assert all(p["confirm"] > p["index"] for p in pv)
-    # 高低交替
-    assert [p["kind"] for p in pv] == ["low", "high", "low", "high"]
-
-
-def test_zigzag_ignores_moves_below_threshold():
-    bars = path_bars([100, 110, 103, 112, 101])    # 全部波动都小于 15
-    assert be.zigzag_pivots(bars, 15) == []
-
-
-def test_trend_swing_long_places_limit_at_one_third_above_low_and_stops_at_low():
-    # 3 级抬高后，回踩到 140 成交，随后跌破止损 125
-    bars = path_bars(UP3 + [140, 160, 124])
-    t = be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"]
-    assert len(t) == 1
-    assert t[0]["side"] == "long" and t[0]["entryPrice"] == 140
-    assert t[0]["stopLoss"] == 125 and t[0]["takeProfit"] is None
-    assert t[0]["reason"] == "止损" and t[0]["exitPrice"] == 125
-    assert t[0]["profit"] == (125 - 140) * 10      # 亏 15 个价位 × 乘数 10 × 1 手
-
-
-def test_trend_swing_needs_three_levels_not_two():
-    # 只有 2 级抬高（L1 H1 L2 H2）：不够，不挂单。这正是之前把“大跌后的小反弹”误当趋势的情形
-    bars = path_bars([100, 130, 110, 150, 125, 140, 100])
-    assert be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"] == []
-
-
-def test_trend_swing_requires_every_low_and_high_to_rise():
-    # L3(105) 低于 L2(110)：低点没有逐级抬高，不是上升趋势
-    bars = path_bars([100, 130, 110, 150, 105, 170, 150, 140, 120])
-    assert be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"] == []
-    # H3(145) 低于 H2(150)：高点没有逐级抬高
-    bars = path_bars([100, 130, 110, 150, 125, 145, 125, 130, 100])
-    assert be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"] == []
-
-
-def test_trend_swing_short_mirrors_long():
-    # 3 级降低后，反弹到 160 成交，随后涨破止损 175
-    bars = path_bars(DOWN3 + [160, 140, 176])
-    t = be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"]
-    assert len(t) == 1
-    assert t[0]["side"] == "short" and t[0]["entryPrice"] == 160
-    assert t[0]["stopLoss"] == 175 and t[0]["takeProfit"] is None
-    assert t[0]["reason"] == "止损" and t[0]["profit"] == (160 - 175) * 10
-
-
-def test_trend_swing_keeps_winning_trade_open_without_take_profit():
-    # 建仓后一路上涨，没有止盈，直到数据结束才强平
-    bars = path_bars(UP3 + [140, 200])
-    t = be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"]
-    assert len(t) == 1 and t[0]["reason"] == "强制平仓" and t[0]["exitPrice"] == 200
-    assert t[0]["profit"] == (200 - 140) * 10
-
-
-def test_trend_swing_big_drop_then_small_bounce_is_not_an_uptrend():
-    """复现实测问题：大跌之后的小反弹只有 2 级抬高（L1 H1 L2 H2），旧逻辑会把它当上升趋势做多。
-    现在要求 3 级，这种小反弹不开仓。"""
-    # 大跌 300->200，然后反弹：L1=200 H1=230 L2=210 H2=250（2 级抬高），回落 250->230 确认 H2
-    bars = path_bars([300, 200, 230, 210, 250, 230, 240, 200])
-    assert be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"] == []
-
-
-def test_split_sessions_by_time_gap():
-    bars = path_bars([100, 103, SESSION_BREAK, 90, 93])
-    spans = be.split_sessions(bars)
-    assert len(spans) == 2
-    assert bars[spans[0][1]]["close"] == 103 and bars[spans[1][0]]["open"] == 90
-
-
-def test_trend_swing_does_not_connect_pivots_across_sessions():
-    # 前 2 级结构在时段 1，第 3 级在时段 2（中间有跳空）：不能跨时段拼成 3 级
-    bars = path_bars([100, 130, 110, 150, SESSION_BREAK, 125, 170, 150, 140, 124])
-    assert be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"] == []
-
-
-def test_trend_swing_pending_order_does_not_survive_session_end():
-    # 信号后本时段还剩几根就收盘，挂单随时段结束撤销；下一时段价格触及 140 也不会成交
-    bars = path_bars(UP3 + [SESSION_BREAK, 160, 140, 124])
-    assert be.run_backtest(bars, "trend_swing", "FU0", lots=1)["trades"] == []
-
-
-def test_trend_swing_registered_as_one_minute_strategy():
-    sdef = be.STRATEGIES["trend_swing"]
-    assert sdef.period == "1" and sdef.category == "趋势"
-
-
-# ----------------------------------------------------------------------------
 # 反网格策略（多 / 空），按「跳」计算（FU：tickSize=1，multiplier=10，1 跳 = 1 点 = 每手 10 元）：
 #   加仓：价格相对首单价每朝有利方向走 30 跳加 1 手（累计 30、60、90 跳）
 #   止损：持仓均价朝不利方向走 50 跳，全部平仓
@@ -630,8 +491,9 @@ def test_anti_grid_parameters_are_ticks_not_percent():
 
 def test_strategies_sorted_by_created_newest_first():
     ids = [s["id"] for s in be.list_strategies()]
-    assert ids[:3] == ["judged_grid", "anti_grid_short", "anti_martingale"]   # 最新的三个在最前，新的在更前
-    assert ids.index("trend_swing") < ids.index("reversal")                # 趋势跟随(11-15) 比 反转信号(11-13) 新
+    assert ids[:4] == ["judged_grid_mr", "judged_grid", "anti_grid_short", "anti_martingale"]   # 最新的在最前
+    assert "trend_swing" not in ids and "trend_swing" not in be.STRATEGIES  # 三波段趋势跟随已移除
+    assert ids[-1] == "reversal"                                           # 反转信号(11-13) 现在是最旧的
     created = [s["created"] for s in be.list_strategies()]
     assert created == sorted(created, reverse=True) and all(created)
     assert [s.id for s in be.sorted_strategies()] == ids
@@ -804,7 +666,7 @@ def test_anti_grid_no_longer_depends_on_margin_rate():
         assert rb == fu
 
 
-# ----------------------------- 带判断的网格策略：前 5 分钟涨 -> 空，跌 -> 多 -----------------------------
+# ----------------------------- 带判断的反网格策略：前 5 分钟涨 -> 空，跌 -> 多 -----------------------------
 
 def jg_run(bars, symbol="FU2611"):
     return be.run_backtest(bars, "judged_grid", symbol, lots=5)
@@ -812,7 +674,7 @@ def jg_run(bars, symbol="FU2611"):
 
 def test_judged_grid_registered_as_managed_one_minute_strategy():
     sdef = be.STRATEGIES["judged_grid"]
-    assert sdef.period == "1" and sdef.managed and sdef.name == "带判断的网格策略"
+    assert sdef.period == "1" and sdef.managed and sdef.name == "带判断的反网格策略"
     assert "judged_grid" in [s["id"] for s in be.list_strategies()]
     text = sdef.description + "".join(f"{k}{v}" for k, v in sdef.params.items())
     assert "30 跳" in text and "50 跳" in text and "11:30" in text
@@ -881,6 +743,127 @@ def test_judged_grid_direction_decided_per_round_and_night_round_works():
 def test_judged_grid_missing_first_bar_skips_round():
     bars = [flat("2026-10-20 09:05:00", 1010), flat("2026-10-20 11:30:00", 1000)]   # 没有 09:01 那根
     assert jg_run(bars)["trades"] == []
+
+
+# ------------ 网格策略（id judged_grid_mr）：往不利方向每 30 跳加 1 手，均价有利 30 跳止盈，无止损 ------------
+# FU：tickSize=1，multiplier=10。做空首单 1005：加仓价 1035、1065 …；做多首单 990：加仓价 960、930 …
+
+def mr_run(bars, symbol="FU2611"):
+    return be.run_backtest(bars, "judged_grid_mr", symbol, lots=5)
+
+
+def _up_open(day="2026-10-20", first="09:01", at="09:05", close=1005):
+    """前 5 分钟上涨（开盘 1000 -> 收盘 close）的开盘两根 K 线 -> 做空。"""
+    return [bar(f"{day} {first}:00", 1000, 1000, 1000, 1000), flat(f"{day} {at}:00", close)]
+
+
+def _down_open(day="2026-10-20", first="09:01", at="09:05", close=990):
+    return [bar(f"{day} {first}:00", 1000, 1000, 1000, 1000), flat(f"{day} {at}:00", close)]
+
+
+def test_judged_grid_mr_registered_as_managed_one_minute_strategy():
+    sdef = be.STRATEGIES["judged_grid_mr"]
+    assert sdef.period == "1" and sdef.managed and sdef.name == "网格策略"
+    assert "带判断的网格策略（逆势加仓）" not in [s.name for s in be.STRATEGIES.values()]   # 旧名字不再出现
+    assert (be.JM_STEP_TICKS, be.JM_TP_TICKS) == (30, 30)
+    text = sdef.description + "".join(f"{k}{v}" for k, v in sdef.params.items())
+    assert "30 跳" in text and "不设止损" in text and "11:30" in text
+
+
+def test_judged_grid_mr_short_adds_against_and_takes_profit_on_average():
+    bars = _up_open() + [
+        bar("2026-10-20 09:06:00", 1005, 1035, 1005, 1030),   # 涨到 1035（+30 跳）-> 加第 2 手空 @1035；均价 1020，止盈价 990
+        bar("2026-10-20 09:07:00", 1030, 1030, 989, 995),     # 低点 989 <= 990 -> 全部止盈 @990
+    ]
+    t = mr_run(bars)["trades"]
+    assert [(x["side"], x["entryPrice"], x["exitPrice"], x["reason"]) for x in t] == [
+        ("short", 1005, 990, "止盈"), ("short", 1035, 990, "止盈")]
+    assert [x["profit"] for x in t] == [150.0, 450.0]           # 空头：(开仓价 - 平仓价) × 10 × 1 手；均价 1020 -> 990 止盈
+    assert [x["signal"] for x in t] == ["逆势网格空·首单", "逆势网格空·第1次加仓"]
+    assert all(x["stopLoss"] is None for x in t) and t[0]["takeProfit"] == 990
+
+
+def test_judged_grid_mr_long_adds_down_and_takes_profit_without_adding():
+    bars = _down_open() + [
+        bar("2026-10-20 09:06:00", 990, 1000, 989, 1000),     # 首单 990，止盈价 1020；没跌到 960，也没到 1020
+        bar("2026-10-20 09:07:00", 1000, 1021, 1000, 1020),   # 高点 1021 >= 1020 -> 止盈 @1020
+    ]
+    t = mr_run(bars)["trades"]
+    assert [(x["side"], x["entryPrice"], x["exitPrice"], x["reason"], x["profit"]) for x in t] == [
+        ("long", 990, 1020, "止盈", 300.0)]
+
+
+def test_judged_grid_mr_does_not_add_before_30_ticks_against():
+    bars = _up_open() + [
+        bar("2026-10-20 09:06:00", 1005, 1034, 1005, 1034),   # 只涨 29 跳：不加仓
+        flat("2026-10-20 11:30:00", 1034),                    # 收盘平仓
+    ]
+    t = mr_run(bars)["trades"]
+    assert [(x["entryPrice"], x["exitPrice"], x["reason"]) for x in t] == [(1005, 1034, "收盘平仓")]
+    assert t[0]["profit"] == -290.0
+
+
+def test_judged_grid_mr_no_stop_loss_keeps_adding_until_close_flat_at_close_price():
+    bars = _down_open() + [                                    # 做多首单 990
+        bar("2026-10-20 09:06:00", 990, 990, 960, 960),        # 960 -> 第 2 手
+        bar("2026-10-20 09:07:00", 960, 960, 930, 930),        # 930 -> 第 3 手
+        bar("2026-10-20 09:08:00", 930, 930, 800, 800),        # 暴跌：没有止损，一路加仓
+        bar("2026-10-20 11:30:00", 800, 800, 800, 800),        # 收盘平仓 800（这根只平仓、不再加仓）
+    ]
+    t = mr_run(bars)["trades"]
+    # 首单 990；加仓价 990-30k：960、930、900、870、840、810，收盘 800 全平
+    assert [x["entryPrice"] for x in t] == [990, 960, 930, 900, 870, 840, 810]
+    assert {x["reason"] for x in t} == {"收盘平仓"} and {x["exitPrice"] for x in t} == {800}
+    assert all(x["side"] == "long" and x["lots"] == 1 for x in t)
+
+
+def test_judged_grid_mr_same_bar_takes_profit_before_adding():
+    # 首单 1005（空），止盈价 975。同一根 K 线既触及 975（止盈）又触及 1035（加仓）：保守先止盈，不加仓
+    bars = _up_open() + [bar("2026-10-20 09:06:00", 1005, 1040, 970, 1000)]
+    t = mr_run(bars)["trades"]
+    assert [(x["entryPrice"], x["exitPrice"], x["reason"]) for x in t] == [(1005, 975, "止盈")]
+
+
+def test_judged_grid_mr_add_does_not_take_profit_on_the_same_bar():
+    # 这根 K 线触及 1035 加仓后均价变为 1020、止盈价 990；本根低点 980 虽然低于 990，但先后顺序未知，
+    # 刚加的仓不参与本根的止盈判断（原止盈价 975 也没够到）-> 本根不止盈，下一根再判
+    bars = _up_open() + [
+        bar("2026-10-20 09:06:00", 1005, 1040, 980, 1000),
+        bar("2026-10-20 09:07:00", 1000, 1000, 989, 995),      # 低点 989 <= 990 -> 止盈 @990
+    ]
+    t = mr_run(bars)["trades"]
+    assert [(x["entryPrice"], x["exitTime"][11:16], x["exitPrice"], x["reason"]) for x in t] == [
+        (1005, "09:07", 990, "止盈"), (1035, "09:07", 990, "止盈")]
+
+
+def test_judged_grid_mr_gap_through_take_profit_fills_at_open_and_gap_add_at_open():
+    # 开盘跳空越过止盈价：按开盘价止盈（对自己更有利）
+    t = mr_run(_down_open() + [bar("2026-10-20 09:06:00", 1030, 1031, 1029, 1030)])["trades"]
+    assert (t[0]["entryPrice"], t[0]["exitPrice"], t[0]["reason"]) == (990, 1030, "止盈")
+    # 开盘跳空越过加仓价：按开盘价加仓（对自己更不利）
+    t = mr_run(_up_open() + [bar("2026-10-20 09:06:00", 1050, 1051, 1049, 1050),
+                             flat("2026-10-20 11:30:00", 1050)])["trades"]
+    assert [x["entryPrice"] for x in t] == [1005, 1050]
+
+
+def test_judged_grid_mr_one_round_per_slot_three_rounds_and_flat_skips():
+    bars = (_up_open() + [bar("2026-10-20 09:10:00", 1005, 1005, 974, 975),   # 日盘空：止盈 975
+                          flat("2026-10-20 09:20:00", 1100),                  # 同一轮止盈后不再开仓、也不会被后面的价格牵动
+                          flat("2026-10-20 11:30:00", 1100)]
+            + [bar("2026-10-20 13:31:00", 1000, 1000, 1000, 1000), flat("2026-10-20 13:35:00", 1000),  # 持平：不开仓
+               flat("2026-10-20 15:00:00", 1000)]
+            + _down_open(first="21:01", at="21:05")                           # 夜盘多
+            + [flat("2026-10-20 23:00:00", 1000)])                            # 收盘平仓 1000
+    t = mr_run(bars)["trades"]
+    assert [(x["side"], x["entryTime"][11:16], x["reason"]) for x in t] == [
+        ("short", "09:05", "止盈"), ("long", "21:05", "收盘平仓")]
+    assert t[0]["exitPrice"] == 975 and t[1]["profit"] == 100.0
+
+
+def test_judged_grid_mr_force_close_when_data_ends_before_close_and_missing_first_bar_skips():
+    t = mr_run(_up_open() + [flat("2026-10-20 09:30:00", 1010)])["trades"]
+    assert [(x["exitPrice"], x["reason"]) for x in t] == [(1010, "强制平仓")]
+    assert mr_run([flat("2026-10-20 09:05:00", 1010), flat("2026-10-20 11:30:00", 1000)])["trades"] == []
 
 
 def test_anti_grid_refactor_keeps_fixed_side_behavior():

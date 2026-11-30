@@ -388,157 +388,6 @@ def strategy_reversal(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> 
 
 
 # ---------------------------------------------------------------------------
-# 趋势跟随：三波段回踩建仓
-# ---------------------------------------------------------------------------
-TREND_SWING_TICKS = 15  # ZigZag 阈值（跳）：价格从极值反向运动超过它才确认一个转折点
-TREND_ENTRY_RATIO = 1 / 3  # 建仓位置 = 前一波段低点 + 波段高度 × 此比例（从低点往上量）
-TREND_PENDING_BARS = 30  # 挂单有效根数；超过未成交就撤单
-TREND_LEVELS = 3  # 趋势确认级数：连续 N 个低点 + N 个高点逐级抬高（做空相反）才算趋势
-
-
-def zigzag_pivots(bars: list[dict], threshold: float) -> list[dict]:
-    """ZigZag 转折点，逐根确认、不使用未来数据。
-
-    价格从当前极值反向运动 >= threshold 时，才确认该极值是一个转折点。
-    返回按确认时间升序的列表，每项：
-      {"kind": "high"|"low", "price", "index": 极值所在 K 线, "confirm": 确认它的那根 K 线}
-    相邻转折点一定高低交替；最后一个还在延伸中的极值没有被确认，不在列表里。
-    """
-    pivots: list[dict] = []
-    if not bars:
-        return pivots
-    # 先观察方向：第一根的高 / 低作为双向候选极值，哪边先运动够 threshold 就定方向
-    hi_p, hi_i = bars[0]["high"], 0
-    lo_p, lo_i = bars[0]["low"], 0
-    direction = 0  # 0 未定；1 = 正在找高点（向上段）；-1 = 正在找低点（向下段）
-    for i in range(1, len(bars)):
-        h, l = bars[i]["high"], bars[i]["low"]
-        if direction == 0:
-            if h > hi_p:
-                hi_p, hi_i = h, i
-            if l < lo_p:
-                lo_p, lo_i = l, i
-            up, down = hi_p - lo_p >= threshold and hi_i > lo_i, hi_p - lo_p >= threshold and lo_i > hi_i
-            if up:
-                pivots.append({"kind": "low", "price": lo_p, "index": lo_i, "confirm": i})
-                direction = 1
-            elif down:
-                pivots.append({"kind": "high", "price": hi_p, "index": hi_i, "confirm": i})
-                direction = -1
-            continue
-        if direction == 1:  # 向上段：跟踪高点，回落够 threshold 就确认高点
-            if h > hi_p:
-                hi_p, hi_i = h, i
-            elif hi_p - l >= threshold:
-                pivots.append({"kind": "high", "price": hi_p, "index": hi_i, "confirm": i})
-                direction = -1
-                lo_p, lo_i = l, i
-        else:  # 向下段：跟踪低点，反弹够 threshold 就确认低点
-            if l < lo_p:
-                lo_p, lo_i = l, i
-            elif h - lo_p >= threshold:
-                pivots.append({"kind": "low", "price": lo_p, "index": lo_i, "confirm": i})
-                direction = 1
-                hi_p, hi_i = h, i
-    return pivots
-
-
-def split_sessions(bars: list[dict], gap_minutes: float = 5) -> list[tuple[int, int]]:
-    """按时间缺口切分交易时段，返回 [(起始下标, 结束下标含)]。
-
-    1 分钟线里连续交易时 K 线间隔是 1 分钟；相邻两根间隔超过 gap_minutes 就说明跨了时段
-    （午间休市、10:15 小歇、日盘→夜盘、夜盘→次日日盘、周末）。时段之间有跳空，波段不能跨时段连。"""
-    from datetime import datetime
-
-    if not bars:
-        return []
-    spans: list[tuple[int, int]] = []
-    start = 0
-    prev = datetime.strptime(bars[0]["time"], "%Y-%m-%d %H:%M:%S")
-    for i in range(1, len(bars)):
-        cur = datetime.strptime(bars[i]["time"], "%Y-%m-%d %H:%M:%S")
-        if (cur - prev).total_seconds() > gap_minutes * 60:
-            spans.append((start, i - 1))
-            start = i
-        prev = cur
-    spans.append((start, len(bars) - 1))
-    return spans
-
-
-def _strictly(seq: list[float], rising: bool) -> bool:
-    return all((b > a) if rising else (b < a) for a, b in zip(seq, seq[1:]))
-
-
-@register(
-    id="trend_swing",
-    created="2026-11-15 16:11",
-    name="三波段趋势跟随",
-    description=(
-        f"1 分钟线 ZigZag 在同一交易时段内，连续 {TREND_LEVELS} 个低点和 {TREND_LEVELS} 个高点逐级抬高（上升趋势）后，"
-        "在前一个波段（低点→高点）从低点往上 1/3 处挂限价单顺势建仓，止损放在该波段底部，不设止盈，只靠止损出局。"
-        "做空规则镜像（高点、低点逐级降低）。每个交易时段独立识别，不跨时段连接波段。"
-    ),
-    category="趋势",
-    period="1",
-    params={
-        "波段识别": f"ZigZag，反向 {TREND_SWING_TICKS} 跳确认；每个交易时段独立",
-        "趋势确认": f"连续 {TREND_LEVELS} 个低点 + {TREND_LEVELS} 个高点逐级抬高（做空相反）",
-        "建仓位置": "前一波段低点 + 1/3 波段高度（做空为高点 - 1/3）",
-        "止损": "前一波段底部（做空为顶部）",
-        "止盈": "不设",
-        "挂单有效": f"{TREND_PENDING_BARS} 根 K 线，且不跨时段",
-    },
-)
-def strategy_trend_swing(bars: list[dict], ctx: StrategyContext) -> list:
-    """做多（做空镜像）：同一交易时段内确认的转折点序列 L1 H1 L2 H2 ... Ln Hn，
-    低点 L1<L2<...<Ln 且高点 H1<H2<...<Hn（n = TREND_LEVELS）才算上升趋势。
-    Hn 被确认（价格从 Hn 回落超过阈值）的那根 K 线收盘后，在 Ln + (Hn-Ln)/3 挂限价买单，止损 Ln。
-
-    只用确认时已知的转折点，没有未来函数。ZigZag 逐个交易时段单独计算：时段之间有跳空，
-    跨时段的转折点会把已经作废的旧结构当成趋势；挂单也不跨时段（时段末撤单）。
-    同一个转折点序列只挂一次单，止损后要等新的转折点出现才会再有信号。
-    """
-    threshold = ctx.tick_size * TREND_SWING_TICKS
-    need = TREND_LEVELS * 2
-    signals: list = [None] * len(bars)
-    for lo_idx, hi_idx in split_sessions(bars):
-        sub = bars[lo_idx : hi_idx + 1]
-        pivots = zigzag_pivots(sub, threshold)
-        for k in range(need - 1, len(pivots)):
-            window = pivots[k - need + 1 : k + 1]
-            last = window[-1]
-            i = lo_idx + last["confirm"]
-            if signals[i] is not None:
-                continue
-            lows = [p["price"] for p in window if p["kind"] == "low"]
-            highs = [p["price"] for p in window if p["kind"] == "high"]
-            # 本时段剩余的 K 线数：挂单不跨时段，最多只等到时段末
-            left = hi_idx - i
-            expire = min(TREND_PENDING_BARS, left)
-            if expire <= 0:
-                continue
-            if window[0]["kind"] == "low":  # 低 高 低 高 ...：上升趋势
-                if not (_strictly(lows, True) and _strictly(highs, True)):
-                    continue
-                lo_n, hi_n = lows[-1], highs[-1]
-                entry = _snap(lo_n + (hi_n - lo_n) * TREND_ENTRY_RATIO, ctx.tick_size)
-                if entry <= lo_n:
-                    continue
-                signals[i] = Signal("long", None, entry - lo_n, "三波段趋势·做多", entry_price=entry,
-                                    stop_price=lo_n, expire_bars=expire)
-            else:  # 高 低 高 低 ...：下降趋势
-                if not (_strictly(lows, False) and _strictly(highs, False)):
-                    continue
-                lo_n, hi_n = lows[-1], highs[-1]
-                entry = _snap(hi_n - (hi_n - lo_n) * TREND_ENTRY_RATIO, ctx.tick_size)
-                if entry >= hi_n:
-                    continue
-                signals[i] = Signal("short", None, hi_n - entry, "三波段趋势·做空", entry_price=entry,
-                                    stop_price=hi_n, expire_bars=expire)
-    return signals
-
-
-# ---------------------------------------------------------------------------
 # 反网格：顺势加仓（多 / 空两个方向共用同一套逻辑）
 # ---------------------------------------------------------------------------
 # (开仓时点, 收盘平仓时点)：K 线时间是结束时间，09:05 即 09:04~09:05 这根 1 分钟线，用它的收盘价开首单
@@ -568,7 +417,7 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side, label: str) -> list
     （空头是多头的镜像：有利方向 = 价格下跌，不利方向 = 价格上涨，用 sign 统一表达）。
 
     side 也可以是函数 side(bars, i) -> 'long' | 'short' | None：每一轮在开仓时点（下标 i）才决定方向，
-    返回 None 表示本轮不开仓（「带判断的网格策略」用它按前 5 分钟走势定方向）。
+    返回 None 表示本轮不开仓（「带判断的反网格策略」用它按前 5 分钟走势定方向）。
 
     按跳计算（1 跳 = ctx.tick_size）：
       加仓价 = 首单价 + sign × 30 跳 × 下一级（累计，第 k 次加仓在首单价 ± 30×k 跳）；
@@ -743,7 +592,7 @@ def _judged_side(bars: list[dict], i: int) -> Optional[str]:
 @register(
     id="judged_grid",
     created="2026-11-30 10:40",
-    name="带判断的网格策略",
+    name="带判断的反网格策略",
     description=(
         "每天 09:05、13:35、21:05 各开一轮：先看开盘后前 5 分钟的走势（该轮第一根 1 分钟线开盘价 → 09:05 / 13:35 / 21:05 收盘价）："
         "上涨则做空，下跌则做多，持平则本轮不开仓；开仓后加仓 / 止损 / 收盘平仓规则与「反网格策略」完全一致——"
@@ -764,8 +613,121 @@ def _judged_side(bars: list[dict], i: int) -> Optional[str]:
     managed=True,
 )
 def strategy_judged_grid(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
-    """带判断的网格策略：方向按每轮前 5 分钟走势定，其余同反网格。lots 参数不参与（每次固定 1 手）。"""
+    """带判断的反网格策略：方向按每轮前 5 分钟走势定，其余同反网格。lots 参数不参与（每次固定 1 手）。"""
     return _anti_grid(bars, ctx, _judged_side, "判断网格")
+
+
+# ---------------------------------------------------------------------------
+# 网格策略（逆势加仓）：方向同上，但往不利方向加仓、均价朝有利方向止盈
+# ---------------------------------------------------------------------------
+JM_STEP_TICKS = 30   # 价格相对首单价每朝不利方向走 30 跳加 1 手（累计：30、60、90 跳 …）
+JM_TP_TICKS = 30     # 持仓均价朝有利方向走 30 跳，全部止盈
+
+
+def _grid_mean_revert(bars: list[dict], ctx: StrategyContext, side, label: str) -> list[dict]:
+    """逆势网格的实现（和 _anti_grid 的加仓方向相反，且没有止损）。
+
+    每一轮独立，从开仓时点那根 K 线（收盘价开首单 1 手）开始，逐根往后。sign：多 +1，空 -1：
+      加仓价 = 首单价 - sign × 30 跳 × 下一级（朝不利方向，累计：第 k 次加仓在首单价 ∓ 30×k 跳）；
+      止盈价 = 持仓均价 + sign × 30 跳（朝有利方向），每次加仓后均价向不利方向移动，止盈价随之移动。
+      1. 止盈：先判。多头 high / 空头 low 触及止盈价，就按止盈价全部平仓（开盘已跳空越过则按开盘价）。
+      2. 加仓：多头 low / 空头 high 触及加仓价就以该价加 1 手（开盘已跳空越过则按开盘价）；
+         一根 K 线走过多级就连续加到位。
+      3. 收盘：走到该轮的收盘时点（11:30 / 15:00 / 23:00）那根 K 线，以收盘价全部平仓。
+    同一根 K 线内无法判断涨跌先后，保守地先止盈、再加仓：止盈只按「这根 K 线开始时」的均价判，
+    本根 K 线上刚加的仓不参与本根的止盈判断（要等下一根，不假设价格加完仓又立刻回到新均价的止盈位）。
+    没有止损：收盘前不利方向走多远都继续加仓、持有到止盈或收盘。数据在收盘时点之前结束则按最后一根收盘价强平。
+    side 与 _anti_grid 相同：固定方向，或函数 side(bars, i) -> 'long' | 'short' | None（None = 本轮不开仓）。
+    """
+    fills: list[dict] = []
+    n = len(bars)
+    tick = ctx.tick_size
+    close_of = dict(GW_ROUNDS)
+    i = 0
+    while i < n:
+        open_hhmm = _hhmm(bars[i]["time"])
+        base = bars[i]["close"]
+        if open_hhmm not in close_of or not base or base <= 0:
+            i += 1
+            continue
+        close_hhmm = close_of[open_hhmm]
+        round_side = side(bars, i) if callable(side) else side
+        if round_side is None:
+            i += 1
+            continue
+        sign = 1 if round_side == "long" else -1
+
+        def tp_price(entries):
+            return sum(p for _, p in entries) / len(entries) + sign * JM_TP_TICKS * tick
+
+        def tp_hit(b, tp):
+            return b["high"] >= tp if sign > 0 else b["low"] <= tp
+
+        def tp_fill(b, tp):   # 开盘就已跳空越过止盈价：按开盘价成交（对自己更有利）
+            return max(tp, b["open"]) if sign > 0 else min(tp, b["open"])
+
+        entries: list[tuple[int, float]] = [(i, base)]
+        exit_idx, exit_price, exit_reason = n - 1, bars[n - 1]["close"], "强制平仓"
+        for j in range(i + 1, n):
+            b = bars[j]
+            tp = tp_price(entries)
+            if tp_hit(b, tp):
+                exit_idx, exit_price, exit_reason = j, tp_fill(b, tp), "止盈"
+                break
+            at_close = _hhmm(b["time"]) == close_hhmm
+            while not at_close:   # 收盘那根 K 线只平仓，不再加仓
+                trigger = base - sign * JM_STEP_TICKS * tick * len(entries)
+                adverse = b["low"] <= trigger if sign > 0 else b["high"] >= trigger
+                if not adverse:
+                    break
+                fill = min(trigger, b["open"]) if sign > 0 else max(trigger, b["open"])   # 跳空越过按开盘价
+                entries.append((j, _snap(fill, tick)))
+                # 加仓后不在本根 K 线再判止盈：K 线内先后顺序未知，不能假设价格加完仓又立刻回到新均价的止盈位
+            if at_close:
+                exit_idx, exit_price, exit_reason = j, b["close"], "收盘平仓"
+                break
+
+        final_tp = _snap(tp_price(entries), tick)
+        exit_price = _snap(exit_price, tick)
+        for k, (idx, price) in enumerate(entries):
+            fills.append({
+                "side": round_side, "entryIndex": idx, "entryPrice": price,
+                "exitIndex": exit_idx, "exitPrice": exit_price, "lots": 1,
+                "reason": exit_reason,
+                "signal": f"{label}{'多' if sign > 0 else '空'}" + ("·首单" if k == 0 else f"·第{k}次加仓"),
+                "takeProfit": final_tp, "stopLoss": None,
+            })
+        i = exit_idx + 1   # 本轮结束后才找下一轮（各轮的时段互不重叠）
+    return fills
+
+
+@register(
+    id="judged_grid_mr",
+    created="2026-11-30 12:25",
+    name="网格策略",
+    description=(
+        "每天 09:05、13:35、21:05 各开一轮且仅一轮：先看开盘后前 5 分钟的走势（该轮第一根 1 分钟线开盘价 → 09:05 / 13:35 / 21:05 收盘价）："
+        "上涨则做空，下跌则做多，持平则本轮不开仓。首单 1 手；价格相对首单价每朝不利方向走 "
+        f"{JM_STEP_TICKS} 跳加 1 手（累计，不设上限）；持仓均价朝有利方向走 {JM_TP_TICKS} 跳全部止盈；"
+        "未止盈则分别在 11:30、15:00、23:00 收盘全部平仓。没有止损；每笔加仓单独记一笔成交。"
+    ),
+    category="加仓",
+    period="1",
+    params={
+        "开仓时点": "09:05 / 13:35 / 21:05，各开 1 手首单，每轮仅一次",
+        "方向判断": "开盘后前 5 分钟上涨（第 5 分钟收盘价 > 第 1 根开盘价）做空；下跌做多；持平不开仓",
+        "加仓规则": f"价格相对首单价每朝不利方向走 {JM_STEP_TICKS} 跳加 1 手（累计，不设上限）",
+        "止盈": f"持仓均价朝有利方向走 {JM_TP_TICKS} 跳，全部平仓（加仓后均价下移 / 上移，止盈价随之移动）",
+        "止损": "不设止损",
+        "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
+        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "手数": "首单及每次加仓固定 1 手（不使用页面的「每笔手数」）",
+    },
+    managed=True,
+)
+def strategy_judged_grid_mr(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """网格策略：方向按每轮前 5 分钟走势定，逆势加仓、均价止盈。lots 参数不参与（每次固定 1 手）。"""
+    return _grid_mean_revert(bars, ctx, _judged_side, "逆势网格")
 
 
 def _snap(price: float, tick: float) -> float:
