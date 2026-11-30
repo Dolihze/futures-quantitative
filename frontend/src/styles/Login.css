@@ -316,6 +316,26 @@
   box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.15);
 }
 
+/* 校验失败：只显示红色边框。
+ * Element Plus 的错误态用 box-shadow 画红框，而上面为了统一外观改用了 border 画常态 / 聚焦 / 悬停的蓝框，
+ * 两者叠在一起就会同时出现红蓝两层。这里把错误态的 border 也换成红色，并且覆盖聚焦 / 悬停态
+ * （选择器权重要高于上面的 .is-focus / :hover），聚焦时的外发光也改成红色，保持只有一种颜色。 */
+:deep(.el-form-item.is-error .el-input__wrapper),
+:deep(.el-form-item.is-error .el-input__wrapper:hover),
+:deep(.el-form-item.is-error .el-input__wrapper.is-focus),
+:deep(.el-form-item.is-error .custom-broker-select .el-select__wrapper),
+:deep(.el-form-item.is-error .custom-broker-select .el-select__wrapper:hover),
+:deep(.el-form-item.is-error .custom-broker-select .el-select__wrapper.is-hovering:not(.is-focused)),
+:deep(.el-form-item.is-error .custom-broker-select .el-select__wrapper.is-focused) {
+  border-color: var(--el-color-danger);
+  box-shadow: none;
+}
+
+:deep(.el-form-item.is-error .el-input__wrapper.is-focus),
+:deep(.el-form-item.is-error .custom-broker-select .el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 3px rgba(var(--el-color-danger-rgb), 0.15);
+}
+
 :deep(.el-input__inner) {
   color: var(--text-body);
   font-size: 14px;

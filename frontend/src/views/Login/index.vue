@@ -99,11 +99,15 @@
                 :trigger-on-focus="true"
                 :debounce="0"
                 :fit-input-width="true"
-                value-key="username"
-                placeholder="请输入交易账号"
+                 ref="accountInputRef"
+                 value-key="username"
+                 placeholder="请输入交易账号"
                 class="custom-input account-autocomplete"
-                popper-class="account-select-popper"
-                @select="handleAccountSelect"
+                 popper-class="account-select-popper"
+                 @focus="onAccountFocus"
+                 @input="onAccountInput"
+                 @click="onAccountClick"
+                 @select="handleAccountSelect"
               >
                 <template #default="{ item }">
                   <div class="account-option">
@@ -287,13 +291,32 @@ watch(() => loginForm.broker, (broker) => {
 })
 
 // 账号输入框的候选：当前期货公司下已保存的账号。
-// 聚焦时给全部；手输时按前缀 / 包含过滤，没有匹配就不弹窗，方便输入新账号
+// el-autocomplete 在「聚焦」和「用户输入」时都会调用本函数，且聚焦时传入的是输入框当前值
+// （选好期货公司后会自动填入最近的账号，此时按它过滤就只剩自己一项，列表等于没弹）。
+// 所以用 accountJustFocused 区分来源：聚焦（没有主动输入）给该公司下全部账号；
+// 用户手输时才按输入内容过滤，没有匹配就不弹窗，方便输入新账号。
+// 同一次聚焦里只有第一次查询算「聚焦」，用户一旦输入（@input）标志就清掉。
+let accountJustFocused = false
+const accountInputRef = ref(null)
+const onAccountFocus = () => { accountJustFocused = true }
+const onAccountInput = () => { accountJustFocused = false }
+// 输入框已经处于聚焦状态时再点击（如选完期货公司后焦点还在框里、或选完账号 / 按 Esc 后），
+// el-autocomplete 只会把下拉置为激活而不会重新取数，候选已被清空就弹不出来，所以点击时主动取一次
+const onAccountClick = () => {
+  if (!accountInputRef.value?.suggestions?.length) {
+    accountJustFocused = true
+    accountInputRef.value?.getData?.(loginForm.username)
+  }
+}
 const queryAccounts = (text, cb) => {
   const list = accountsOfBroker(loginForm.broker)
+  if (accountJustFocused) {
+    accountJustFocused = false
+    cb(list)
+    return
+  }
   const kw = (text || '').trim()
-  const matched = kw ? list.filter((a) => a.username.includes(kw)) : list
-  // 输入框里已经是完整的某个账号时，不再弹出只含它自己的单项列表
-  cb(matched.length === 1 && matched[0].username === kw ? [] : matched)
+  cb(kw ? list.filter((a) => a.username.includes(kw)) : list)
 }
 
 // 选中候选账号：密码切换成该账号对应的密码

@@ -61,7 +61,23 @@
   color: var(--orange);
 }
 
-/* ---- 交易账号下拉（el-autocomplete 的 popper-class）：已登录过的账号，右侧 × 删除 ---- */
+/* ---- 交易账号下拉（el-autocomplete 的 popper-class）：已登录过的账号，右侧 × 删除 ----
+ * 外观与期货公司下拉（.broker-select-popper）保持一致：条目 36px 高、内边距 12px、圆角 4px。
+ *
+ * 注意：期货公司下拉面板的外壳（背景 / 边框 / 圆角 / 阴影）并不是 Login.css 里写的
+ * `.el-select-dropdown { border-radius: 12px ... }`——那条规则是 scoped :deep，而面板被 teleport 到 <body>，
+ * 根本命中不了。真正生效的是 Element Plus 外层 .el-popper 的默认样式（实测：圆角 4px、
+ * 灰色边框 1px rgba(113,113,122,.3)、背景 var(--bg-dropdown)）。所以这里不要照抄那条无效规则，
+ * 面板外壳直接沿用 Element Plus 对 .el-popper 的默认样式，只补背景色（el-autocomplete 的
+ * 默认背景取 --el-bg-color-overlay，与 --bg-dropdown 一致，无需覆盖）。 */
+
+/* 默认 .el-autocomplete-suggestion__wrap 自带 padding: 10px 0，再叠加 list 的内边距就会
+ * 上下留出一大圈空白；这里只保留 list 的 6px（与 .broker-select-popper 的 list 一致） */
+.account-select-popper .el-autocomplete-suggestion__wrap {
+  padding: 0;
+  max-height: 274px;
+}
+
 .account-select-popper .el-autocomplete-suggestion__list {
   padding: 6px;
 }
