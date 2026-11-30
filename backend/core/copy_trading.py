@@ -776,6 +776,14 @@ class CopyEngine:
                 self._pause("当前交易账号连接已断开")
 
     # ------------------------------------------------------------------ 状态
+    @staticmethod
+    def _safe_call(func):
+        """取权益这类会进入 CTP 会话的调用：会话正在退出 / 重登时可能抛异常，状态接口不能因此 500。"""
+        try:
+            return func()
+        except Exception:  # noqa: BLE001
+            return None
+
     def status(self):
         with self._lock:
             cfg = {"strategies": {sid: dict(s) for sid, s in self.config["strategies"].items()}}
@@ -790,8 +798,8 @@ class CopyEngine:
                 "anti_grid_rounds": self.anti_grid.status(),
                 "monitor_connected": ctp_service.monitor_connected(),
                 "trade_connected": ctp_service.is_connected(),
-                "my_balance": ctp_service.my_balance(),
-                "src_balance": ctp_service.monitor_balance(),
+                "my_balance": self._safe_call(ctp_service.my_balance),
+                "src_balance": self._safe_call(ctp_service.monitor_balance),
             }
 
     def get_records(self):

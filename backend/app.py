@@ -146,8 +146,37 @@ def _protect_stdio():
             setattr(sys, name, _SafeStream(stream))
 
 
+_crash_log_file = None   # faulthandler 要求文件对象在进程生命周期内一直打开
+
+
+def _enable_crash_log():
+    """开启原生崩溃取证：CTP 接口是 C++ 库，访问违例会让整个进程瞬间消失，没有任何 Python 报错。
+
+    faulthandler 在致命信号 / Windows 访问违例时把所有线程的 Python 栈写进日志文件，
+    之后才能知道崩在哪条调用上。日志放在 %LOCALAPPDATA%\\futures-quantitative\\backend_crash.log
+    （不在项目目录里，不会被提交）。写不了文件时退回 stderr，不影响服务启动。"""
+    global _crash_log_file
+    import faulthandler
+    import time
+    try:
+        base = os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), '.local', 'share')
+        folder = os.path.join(base, 'futures-quantitative')
+        os.makedirs(folder, exist_ok=True)
+        _crash_log_file = open(os.path.join(folder, 'backend_crash.log'), 'a', encoding='utf-8')
+        _crash_log_file.write(f"\n===== 后端启动 {time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} =====\n")
+        _crash_log_file.flush()
+        faulthandler.enable(file=_crash_log_file, all_threads=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Backend] 无法开启崩溃日志：{e}")
+        try:
+            faulthandler.enable(all_threads=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main():
     _protect_stdio()           # 必须在第一次 print 之前（init_runtime 里就会打印）
+    _enable_crash_log()
     port = config.get_port()   # 先校验端口，配置错误时尽早退出
     init_runtime()
     print("[Backend] Flask 后端启动中...")

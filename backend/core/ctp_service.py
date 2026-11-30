@@ -174,6 +174,7 @@ class _Session:
         self.last_error = ("", 0.0)     # (最近一条委托 / 撤单错误日志, 时间戳)
         self.reverse_tasks = {}         # task_id -> 反手任务（先平仓，平仓全部成交后再反向开仓）
         self.reverse_lock = threading.Lock()   # 事件线程与 HTTP 线程都会改任务状态
+        self.closed = False             # 已开始关闭：之后不能再调用任何会进入 C++ 接口的方法（订阅 / 查询）
 
     def on_log(self, event):
         msg = str(getattr(event.data, "msg", "") or "")
@@ -241,6 +242,15 @@ def _build_gateway_class():
 
         # ---- 收尾 ----
 
+        def invalidate_queries(self):
+            """作废所有进行中的查询线程（合约 / 历史委托 / 成交）。
+
+            关闭会话前必须调用：线程只靠 _q_gen 判断「批次是否作废」，不递增的话，
+            它们会在 C++ 的 TdApi 被 exit() 释放之后继续调用 reqQryInstrument / reqQryOrder / reqQryTrade，
+            访问已销毁的对象，整个后端进程会被原生崩溃带走（表现为 ECONNREFUSED）。"""
+            with self._q_lock:
+                self._q_gen += 1
+
         def _finish_instruments(self):
             """合约加载收尾（只执行一次）：置位 + 回放登录期间缓存的委托、成交。"""
             with self._q_lock:
@@ -269,15 +279,17 @@ def _build_gateway_class():
             """发一条历史查询（委托或成交），等柜台应答完（last）；流控（非 0）时间隔重试。
             应答数据按到达顺序放进 store。返回 False 表示批次已作废 / 一直没发出去。"""
             for _ in range(_HISTORY_QUERY_TRIES):
-                if gen != self._q_gen:
-                    return False
+                # 「检查批次 + 发请求」必须在同一把锁里：invalidate_queries 也拿这把锁，
+                # 它返回之后不会再有新的 reqQry* 发进（可能已释放的）C++ 接口
                 with self._q_lock:
+                    if gen != self._q_gen:
+                        return False
                     self.reqid += 1
                     rid = self.reqid
                     self._hist_done[name] = False
                     self._hist_rid[name] = rid
                     store.clear()
-                n = req({"BrokerID": self.brokerid, "InvestorID": self.userid}, rid)
+                    n = req({"BrokerID": self.brokerid, "InvestorID": self.userid}, rid)
                 if n == 0:
                     deadline = time.time() + _HISTORY_QUERY_WAIT
                     while time.time() < deadline and not self._hist_done[name]:
@@ -377,17 +389,18 @@ def _build_gateway_class():
             """发一条合约查询，遇到流控（非 0）等待后重试。返回 False 表示批次已作废 / 超时。"""
             deadline = time.time() + _QUERY_SEND_TIMEOUT
             while time.time() < deadline:
-                if gen != self._q_gen:
-                    return False
+                # 检查批次与发请求在同一把锁里，原因同 _query_history
                 with self._q_lock:
+                    if gen != self._q_gen:
+                        return False
                     self.reqid += 1
                     rid = self.reqid
                     self._q_pending[rid] = params
-                n = self.reqQryInstrument(params, rid)
+                    n = self.reqQryInstrument(params, rid)
+                    if n != 0:
+                        self._q_pending.pop(rid, None)
                 if n == 0:
                     return True
-                with self._q_lock:
-                    self._q_pending.pop(rid, None)
                 time.sleep(_QUERY_RETRY_INTERVAL)
             return False
 
@@ -463,6 +476,16 @@ def _import_vnpy():
 def _close_session(session):
     if not session:
         return
+    session.closed = True   # 先标记：监控页每 2 秒轮询会调 _subscribe，不能在释放过程中再进 C++
+    # 先作废后台查询线程，再释放 C++ 接口。作废与发请求共用同一把锁：
+    # 这里返回时，正在执行的 reqQry* 已经返回，之后的线程检查批次就会退出，不会再碰被释放的对象
+    try:
+        gw = session.engine.get_gateway(GATEWAY_NAME)
+        td = getattr(gw, "td_api", None)
+        if td is not None and hasattr(td, "invalidate_queries"):
+            td.invalidate_queries()
+    except Exception as e:  # noqa: BLE001
+        print(f"[CTP] 作废后台查询时出错: {e}")
     try:
         session.engine.close()
     except Exception as e:  # noqa: BLE001
@@ -630,7 +653,7 @@ def monitor_logout():
 
 def monitor_connected():
     s = _monitor_session
-    if not s:
+    if not s or s.closed:
         return False
     try:
         return bool(s.engine.get_gateway(GATEWAY_NAME).td_api.login_status)
@@ -646,7 +669,7 @@ def monitor_user():
 def monitor_snapshot():
     """监控账号的权益与持仓快照（只读）；未连接返回 None。"""
     s = _monitor_session
-    if not s or not monitor_connected():
+    if not s or s.closed or not monitor_connected():
         return None
     accounts = s.engine.get_all_accounts()
     account = None
@@ -696,7 +719,7 @@ def logout():
 
 def is_connected():
     s = _session
-    if not s:
+    if not s or s.closed:
         return False
     try:
         return bool(s.engine.get_gateway(GATEWAY_NAME).td_api.login_status)
@@ -816,8 +839,8 @@ def list_contracts():
 
 
 def _subscribe(s, contract):
-    """订阅行情（同一合约只订阅一次）。"""
-    if contract.vt_symbol in s.subscribed:
+    """订阅行情（同一合约只订阅一次）。会话已在关闭时直接跳过，避免调用已释放的 C++ 接口。"""
+    if s.closed or contract.vt_symbol in s.subscribed:
         return
     from vnpy.trader.object import SubscribeRequest
     s.engine.subscribe(SubscribeRequest(symbol=contract.symbol, exchange=contract.exchange), GATEWAY_NAME)
@@ -1403,7 +1426,7 @@ def cancel_order(vt_orderid):
 def my_balance():
     """主账号权益；拿不到返回 None。"""
     s = _session
-    if not s or not is_connected():
+    if not s or s.closed or not is_connected():
         return None
     accounts = s.engine.get_all_accounts()
     return accounts[0].balance if accounts else None
