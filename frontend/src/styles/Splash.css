@@ -1,0 +1,163 @@
+/* 启动画面：后端 sidecar 就绪前显示（见 utils/splash.js）。
+ * 纯 DOM + CSS，不依赖 Vue / Element Plus —— 这些在后端就绪、应用挂载之前还没有加载。
+ * 颜色全部取主题变量，深灰 / 深蓝 / 白色三套主题下都协调。 */
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  background: var(--bg-page);
+  color: var(--text-secondary);
+  transition: opacity 0.35s ease;
+}
+
+.splash.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* K 线跳动：5 根蜡烛依次起伏，呼应期货行情主题 */
+.splash-candles {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 64px;
+}
+
+.splash-candle {
+  position: relative;
+  width: 10px;
+  height: 36px;
+  border-radius: 2px;
+  background: var(--primary);
+  transform-origin: center;
+  animation: splash-bounce 1.2s ease-in-out infinite;
+}
+
+/* 影线 */
+.splash-candle::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -10px;
+  bottom: -10px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: inherit;
+  opacity: 0.7;
+}
+
+.splash-candle:nth-child(1) { height: 28px; animation-delay: 0s; }
+.splash-candle:nth-child(2) { height: 44px; animation-delay: 0.12s; background: var(--primary-light); }
+.splash-candle:nth-child(3) { height: 34px; animation-delay: 0.24s; }
+.splash-candle:nth-child(4) { height: 48px; animation-delay: 0.36s; background: var(--primary-light); }
+.splash-candle:nth-child(5) { height: 30px; animation-delay: 0.48s; }
+
+@keyframes splash-bounce {
+  0%, 100% { transform: scaleY(0.55); opacity: 0.55; }
+  50% { transform: scaleY(1.15); opacity: 1; }
+}
+
+.splash-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 2px;
+  color: var(--text-primary);
+}
+
+.splash-text {
+  margin-top: -16px;
+  font-size: 13px;
+  letter-spacing: 1px;
+  color: var(--text-secondary);
+}
+
+/* 提示文字后面的省略号点：依次闪烁 */
+.splash-dots span {
+  animation: splash-dot 1.4s infinite both;
+}
+
+.splash-dots span:nth-child(2) { animation-delay: 0.2s; }
+.splash-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes splash-dot {
+  0%, 80%, 100% { opacity: 0.2; }
+  40% { opacity: 1; }
+}
+
+/* 底部细进度条：不定长往复滑动（后端启动时间不确定，不假装有进度） */
+.splash-bar {
+  position: relative;
+  width: 160px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(var(--primary-rgb), 0.15);
+}
+
+.splash-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+  animation: splash-slide 1.4s ease-in-out infinite;
+}
+
+@keyframes splash-slide {
+  0% { left: -40%; }
+  100% { left: 100%; }
+}
+
+/* 启动超时：停止动画，显示错误态 */
+.splash.is-error .splash-candle,
+.splash.is-error .splash-bar::after,
+.splash.is-error .splash-dots span {
+  animation: none;
+}
+
+.splash.is-error .splash-candle {
+  background: var(--text-muted);
+  opacity: 0.5;
+  transform: scaleY(0.7);
+}
+
+.splash.is-error .splash-bar {
+  display: none;
+}
+
+.splash-retry {
+  margin-top: -8px;
+  padding: 6px 18px;
+  font-size: 13px;
+  color: var(--primary-light);
+  background: transparent;
+  border: 1px solid rgba(var(--primary-rgb), 0.5);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.splash-retry:hover {
+  background: rgba(var(--primary-rgb), 0.12);
+}
+
+/* 系统开启「减少动态效果」时：只保留静态内容 */
+@media (prefers-reduced-motion: reduce) {
+  .splash-candle,
+  .splash-bar::after,
+  .splash-dots span {
+    animation: none;
+  }
+
+  .splash-bar::after {
+    left: 30%;
+  }
+}

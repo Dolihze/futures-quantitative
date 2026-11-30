@@ -9,9 +9,10 @@ import './styles/base.css'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router'
-import { useThemeStore } from './stores/theme'
+import { useThemeStore, THEMES } from './stores/theme'
 import { setBackendBase } from './utils/request'
 import { resolveBackendBase, waitBackendReady } from './utils/backend'
+import { showSplash, hideSplash, failSplash } from './utils/splash'
 
 function mount() {
   const app = createApp(App)
@@ -32,18 +33,36 @@ function mount() {
   app.mount('#app')
 }
 
+const SPLASH_MIN_MS = 600   // 启动画面最短展示时间
+
+// 启动画面出现在 Pinia 之前：先按本地偏好把主题写到 <html>，启动画面才会用对颜色（不闪默认主题）
+function applyStoredThemeEarly() {
+  try {
+    const v = localStorage.getItem('app-theme')
+    const theme = THEMES.some((t) => t.value === v) ? v : 'gray'
+    document.documentElement.setAttribute('data-theme', theme)
+    document.documentElement.classList.toggle('dark', theme !== 'light')
+  } catch (e) {
+    // 读取失败就用 CSS 里的默认主题
+  }
+}
+
 async function bootstrap() {
-  const root = document.getElementById('app')
+  applyStoredThemeEarly()
   // Tauri 打包后后端端口是运行时随机选的：先取地址，再等后端就绪，避免首屏请求 ECONNREFUSED
-  if (root) root.textContent = '正在启动后端服务…'
+  showSplash()
+  const shownAt = Date.now()
   setBackendBase(await resolveBackendBase())
   const ready = await waitBackendReady()
-  if (!ready && root) {
-    root.textContent = '后端服务启动超时，请重启应用或查看日志'
+  if (!ready) {
+    failSplash('后端服务启动超时，请重新加载或查看日志')
     return
   }
-  if (root) root.textContent = ''
+  // 后端很快就绪时（如已在运行）画面会一闪而过：至少展示一小会儿，动画才看得清
+  const rest = SPLASH_MIN_MS - (Date.now() - shownAt)
+  if (rest > 0) await new Promise((r) => setTimeout(r, rest))
   mount()
+  hideSplash()
 }
 
 bootstrap()
