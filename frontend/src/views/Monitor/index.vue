@@ -31,10 +31,10 @@
                   <el-option v-for="b in brokerOptions" :key="b.value" :label="b.name" :value="b.value" />
                 </el-select>
               </el-form-item>
-              <el-form-item label="账号">
+              <el-form-item label="交易账号">
                 <el-input v-model="form.username" placeholder="被监控的交易账号" autocomplete="off" />
               </el-form-item>
-              <el-form-item label="密码">
+              <el-form-item label="交易密码">
                 <el-input v-model="form.password" type="password" show-password placeholder="交易密码"
                           autocomplete="new-password" @keyup.enter="handleMonitorLogin" />
               </el-form-item>
@@ -60,38 +60,62 @@
           </div>
         </section>
 
-        <!-- 步骤 2：跟单配置 -->
-        <section class="control-panel copy-config-panel">
-          <h3>跟单配置</h3>
-          <el-form label-position="top" size="small" @submit.prevent>
+        <!-- 步骤 2：策略开关。每个策略一行：名称 + 齿轮（打开该策略自己的配置弹窗）+ 开关。
+             以后新增策略：在 STRATEGY_DEFS 登记，并在下方配置弹窗里加一个对应的 <template v-if> 表单即可 -->
+        <section class="control-panel strategy-panel">
+          <h3>策略开关</h3>
+          <div v-for="s in STRATEGY_DEFS" :key="s.id" class="strategy-item">
+            <div class="strategy-head">
+              <span class="strategy-name" :title="s.label">{{ s.label }}</span>
+              <div class="strategy-actions">
+                <el-tag v-if="running && cfg.strategies[s.id].enabled" size="small" type="success" effect="plain">运行中</el-tag>
+                <el-button class="gear-btn" text circle size="small" :title="`${s.label}配置`" @click="openConfig(s.id)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
+                </el-button>
+                <el-switch v-model="cfg.strategies[s.id].enabled" size="small" :disabled="running" />
+              </div>
+            </div>
+            <p class="hint">{{ s.desc }}</p>
+          </div>
+          <p v-if="!anyStrategyOn" class="hint warn-text">至少开启一个策略才能启动跟单。</p>
+        </section>
+
+        <!-- 策略配置弹窗：每个策略只显示、只修改自己的那份配置（互不共用，包括品种白名单）。
+             运行中只能查看：改配置会影响已在管理的仓位，需先停止跟单 -->
+        <el-dialog v-model="configVisible" :title="`${currentDef?.label || ''}配置`" width="420px"
+                   append-to-body align-center class="strategy-dialog" destroy-on-close>
+          <el-alert v-if="running" type="info" :closable="false" show-icon class="dialog-alert"
+                    title="跟单运行中，配置只读。停止跟单后可修改。" />
+
+          <!-- 反向跟单 -->
+          <el-form v-if="configId === 'reverse'" label-position="top" size="small" @submit.prevent>
             <el-form-item label="手数模式" class="inline-field">
-              <el-select v-model="cfg.size_mode" :disabled="running">
+              <el-select v-model="cfg.strategies.reverse.size_mode" :disabled="running">
                 <el-option label="固定倍数" value="multiple" />
                 <el-option label="固定手数" value="fixed" />
               </el-select>
             </el-form-item>
-
-            <el-form-item v-if="cfg.size_mode !== 'fixed'" label="倍数" class="inline-field">
-              <el-input-number v-model="cfg.multiplier" :min="0.01" :max="100" :step="0.1" :precision="2"
+            <el-form-item v-if="cfg.strategies.reverse.size_mode !== 'fixed'" label="倍数" class="inline-field">
+              <el-input-number v-model="cfg.strategies.reverse.multiplier" :min="0.01" :max="100" :step="0.1" :precision="2"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
             <el-form-item v-else label="每笔固定手数" class="inline-field">
-              <el-input-number v-model="cfg.fixed_volume" :min="1" :max="10000" :step="1" :precision="0"
+              <el-input-number v-model="cfg.strategies.reverse.fixed_volume" :min="1" :max="10000" :step="1" :precision="0"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
-
             <el-form-item label="开仓偏移（跳）" class="inline-field">
-              <el-input-number v-model="cfg.price_offset_ticks" :min="0" :max="100" :step="1" :precision="0"
+              <el-input-number v-model="cfg.strategies.reverse.price_offset_ticks" :min="0" :max="100" :step="1" :precision="0"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
-
             <el-form-item label="开仓时限（秒）" class="inline-field">
-              <el-input-number v-model="cfg.follow_timeout" :min="30" :max="300" :step="10" :precision="0"
+              <el-input-number v-model="cfg.strategies.reverse.follow_timeout" :min="30" :max="300" :step="10" :precision="0"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
-
             <el-form-item label="品种白名单">
-              <el-select v-model="whitelist" multiple filterable allow-create default-first-option
+              <el-select v-model="cfg.strategies.reverse.symbol_whitelist" multiple filterable allow-create default-first-option
                          :disabled="running" placeholder="不选 = 全部品种" style="width: 100%"
                          popper-class="monitor-broker-popper">
                 <el-option v-for="p in FUTURES_PRODUCTS" :key="p.value" :value="p.value"
@@ -99,7 +123,36 @@
               </el-select>
             </el-form-item>
           </el-form>
-        </section>
+
+          <!-- 反网格策略跟单 -->
+          <el-form v-else-if="configId === 'anti_grid'" label-position="top" size="small" @submit.prevent>
+            <el-form-item label="每批手数（首单 / 每次加仓）" class="inline-field">
+              <el-input-number v-model="cfg.strategies.anti_grid.volume" :min="1" :max="10000" :step="1" :precision="0"
+                               controls-position="right" align="left" :disabled="running" />
+            </el-form-item>
+            <el-form-item label="加仓间隔（跳）" class="inline-field">
+              <el-input-number v-model="cfg.strategies.anti_grid.step_ticks" :min="1" :max="1000" :step="1" :precision="0"
+                               controls-position="right" align="left" :disabled="running" />
+            </el-form-item>
+            <el-form-item label="止损（跳，持仓均价不利方向）" class="inline-field">
+              <el-input-number v-model="cfg.strategies.anti_grid.stop_ticks" :min="1" :max="1000" :step="1" :precision="0"
+                               controls-position="right" align="left" :disabled="running" />
+            </el-form-item>
+            <el-form-item label="品种白名单">
+              <el-select v-model="cfg.strategies.anti_grid.symbol_whitelist" multiple filterable allow-create default-first-option
+                         :disabled="running" placeholder="不选 = 全部品种" style="width: 100%"
+                         popper-class="monitor-broker-popper">
+                <el-option v-for="p in FUTURES_PRODUCTS" :key="p.value" :value="p.value"
+                           :label="`${p.label}（${p.value}）`" />
+              </el-select>
+            </el-form-item>
+            <p class="hint">未止损则在 11:30、15:00、23:00 全部平仓。</p>
+          </el-form>
+
+          <template #footer>
+            <el-button size="small" type="primary" @click="configVisible = false">完成</el-button>
+          </template>
+        </el-dialog>
 
         <!-- 步骤 3：启动 -->
         <section class="control-panel start-panel">
@@ -107,7 +160,7 @@
 
           <template v-if="!running">
             <el-button type="success" size="large" style="width: 100%"
-                       :disabled="!monitorOn" :loading="busy" @click="handleStart">
+                       :disabled="!monitorOn || !anyStrategyOn" :loading="busy" @click="handleStart">
               启动跟单
             </el-button>
             <p v-if="!monitorOn" class="hint">请先登录被监控账号。</p>
@@ -274,14 +327,43 @@ const loggingIn = ref(false)
 const account = ref(null)
 const monitorOn = computed(() => !!status.value?.monitor_connected)
 
-// ---- 跟单配置（默认值与后端 DEFAULT_CONFIG 一致）----
-const cfg = reactive({
-  size_mode: 'multiple', multiplier: 1, fixed_volume: 1, price_offset_ticks: 2, follow_timeout: 60
+// ---- 策略配置（结构与后端 copy_trading.DEFAULT_CONFIG 一致：每个策略一份独立配置，互不共用）----
+// 新增策略：1) 在 STRATEGY_DEFS 登记；2) 在 defaultStrategies() 给出该策略的默认配置（含 enabled）；
+//          3) 在上方配置弹窗里加一个 <el-form v-else-if="configId === '新策略 id'"> 表单。
+const STRATEGY_DEFS = [
+  {
+    id: 'reverse', label: '反向跟单',
+    desc: '被监控账号开多，我开空；开空，我开多；对方平仓，我反向平仓。'
+  },
+  {
+    id: 'anti_grid', label: '反网格策略跟单',
+    desc: '被监控账号开多，我同方向开多（开空同理）；之后价格相对首单价每朝有利方向走一个加仓间隔加 1 批，持仓均价朝不利方向到止损跳数则全部止损。'
+  }
+]
+const defaultStrategies = () => ({
+  reverse: {
+    enabled: true, size_mode: 'multiple', multiplier: 1, fixed_volume: 1,
+    price_offset_ticks: 2, follow_timeout: 60, symbol_whitelist: []
+  },
+  anti_grid: {
+    enabled: false, volume: 1, step_ticks: 30, stop_ticks: 50, symbol_whitelist: []
+  }
 })
-const whitelist = ref([])   // 品种白名单（品种代码数组），空 = 全部品种
+const cfg = reactive({ strategies: defaultStrategies() })
+const anyStrategyOn = computed(() => STRATEGY_DEFS.some(s => cfg.strategies[s.id].enabled))
+const enabledStrategyText = computed(() =>
+  STRATEGY_DEFS.filter(s => cfg.strategies[s.id].enabled).map(s => s.label).join('、'))
 
-const buildConfig = () => ({ ...cfg, symbol_whitelist: whitelist.value })
+// 策略配置弹窗：一次只编辑一个策略
+const configVisible = ref(false)
+const configId = ref('')
+const currentDef = computed(() => STRATEGY_DEFS.find(s => s.id === configId.value))
+const openConfig = (id) => {
+  configId.value = id
+  configVisible.value = true
+}
 
+const buildConfig = () => JSON.parse(JSON.stringify({ strategies: cfg.strategies }))
 // ---- 运行状态 ----
 const status = ref(null)
 const records = ref([])
@@ -423,13 +505,15 @@ const refresh = async () => {
 // 未运行 = 上次保存在本地的配置（后端启动时已读入），保持和上次关闭软件时一样
 let configSynced = false     // 同步完成前不触发自动保存，避免用默认值覆盖已保存的配置
 const syncConfigFromStatus = () => {
-  const c = status.value?.config
+  const c = status.value?.config?.strategies
   if (!c) return false
-  Object.keys(cfg).forEach(k => { if (k in c) cfg[k] = c[k] })
-  whitelist.value = [...(c.symbol_whitelist || [])]
+  // 逐个策略合并：后端没有的策略 / 字段保留前端默认值，避免旧配置缺字段导致界面出现 undefined
+  const defaults = defaultStrategies()
+  STRATEGY_DEFS.forEach(({ id }) => {
+    cfg.strategies[id] = { ...defaults[id], ...(c[id] || {}) }
+  })
   return true
 }
-
 // 表单一改就自动保存到本地（防抖）。运行中表单置灰不可改，停止跟单后才能修改
 let saveTimer = null
 const persistConfig = () => {
@@ -438,7 +522,7 @@ const persistConfig = () => {
     try { await saveCopyConfig(buildConfig()) } catch (e) { /* 保存失败不打扰操作，下次修改会重试 */ }
   }, 500)
 }
-watch([cfg, whitelist], () => { if (configSynced) persistConfig() }, { deep: true })
+watch(cfg, () => { if (configSynced) persistConfig() }, { deep: true })
 
 // 用「记住账号密码」保存的被监控账号预填表单。保存的期货公司已不在监控支持的列表里时不预填该项
 const prefillSavedAccount = async () => {
@@ -508,7 +592,7 @@ const handleMonitorLogout = async () => {
 const handleStart = async () => {
   try {
     await ElMessageBox.confirm(
-      '确认启动跟单？',
+      `确认启动跟单？将运行的策略：${enabledStrategyText.value}`,
       '跟单确认', { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' })
   } catch { return }
 

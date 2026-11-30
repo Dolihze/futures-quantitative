@@ -1,7 +1,7 @@
 // 打包 Python 后端（PyInstaller onedir）-> src-tauri/backend-dist/
 // 打包定义见 packaging/python-backend.spec；中间产物放在 .build/ 下（已 gitignore），不污染项目根目录。
 import { spawnSync } from 'node:child_process'
-import { existsSync, rmSync, renameSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, rmSync, renameSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,8 +11,25 @@ const workDir = join(root, '.build', 'pyinstaller')
 const distTmp = join(root, '.build', 'dist')
 const out = join(root, 'src-tauri', 'backend-dist')
 
-for (const dir of [workDir, distTmp, out]) rmSync(dir, { recursive: true, force: true })
-mkdirSync(dirname(out), { recursive: true })
+// 被 git 跟踪的占位文件：Tauri 编译期要求 resources 目录存在，全新克隆也要能通过检查。
+// 清理输出目录时必须保留它——整目录删除再补写，会让它在整个构建期间（几分钟）在 git 里显示为已删除，
+// 构建中途失败还会直接丢失，之后又被重新生成，提交记录里就会反复出现删除 / 新增 .gitkeep。
+const KEEP = '.gitkeep'
+
+// 只清空目录里的产物，保留 KEEP；目录不存在则创建
+function cleanKeepingPlaceholder(dir) {
+  mkdirSync(dir, { recursive: true })
+  for (const name of readdirSync(dir)) {
+    if (name === KEEP) continue
+    rmSync(join(dir, name), { recursive: true, force: true })
+  }
+  // 极端情况（占位文件被误删）：补回，保证它始终在
+  const keep = join(dir, KEEP)
+  if (!existsSync(keep)) writeFileSync(keep, '')
+}
+
+for (const dir of [workDir, distTmp]) rmSync(dir, { recursive: true, force: true })
+cleanKeepingPlaceholder(out)
 
 const r = spawnSync(
   'python',
@@ -45,8 +62,11 @@ function renameWithRetry(from, to, attempts = 8, delayMs = 750) {
     }
   }
 }
-renameWithRetry(built, out)
-// Tauri 编译期要求 resources 目录存在；上面清空时连占位文件一起删了，这里补回，避免它在 git 里显示为已删除
-writeFileSync(join(out, '.gitkeep'), '')
+// out 目录（含被跟踪的 .gitkeep）始终保留，只把产物逐项移进去；顶层通常只有 exe 和 _internal 两项，
+// 移动的是整个子目录，仍然是同盘 rename，速度不变
+for (const name of readdirSync(built)) {
+  if (name === KEEP) continue
+  renameWithRetry(join(built, name), join(out, name))
+}
 rmSync(join(root, '.build'), { recursive: true, force: true })
 console.log(`[backend:build] 完成：${out}`)

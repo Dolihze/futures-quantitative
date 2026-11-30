@@ -1460,6 +1460,34 @@ def my_cancel(vt_orderid):
     return True
 
 
+def my_fill_avg(vt_orderids):
+    """主会话里这些委托的真实成交均价。返回 (均价, 成交手数)；没有成交返回 (None, 0)。"""
+    s = _session
+    if not s:
+        return None, 0
+    ids = set(vt_orderids)
+    vol = 0
+    amount = 0.0
+    for t in s.engine.get_all_trades():
+        if t.vt_orderid in ids and t.volume:
+            vol += t.volume
+            amount += t.price * t.volume
+    if vol <= 0:
+        return None, 0
+    return amount / vol, vol
+
+
+def last_price(vt_symbol):
+    """主会话中合约的最新价（供反网格策略盯盘）。返回 (price, error)；拿不到返回 (None, 原因)。"""
+    quote, err = get_quote(vt_symbol)
+    if quote is None:
+        return None, err
+    price = quote.get("last_price")
+    if not price:
+        return None, "行情尚未到达"
+    return price, ""
+
+
 def follow_price(vt_symbol, action, mode):
     """跟单价格。mode: counter 对手价 / last 最新价 / market 涨跌停模拟市价。
 

@@ -88,9 +88,9 @@ def fake(monkeypatch):
 
 def make_engine(fake, **overrides):
     e = ct.CopyEngine()
-    cfg = {"size_mode": "multiple", "multiplier": 1}
-    cfg.update(overrides)
-    res = e.start(cfg)
+    params = {"size_mode": "multiple", "multiplier": 1}
+    params.update(overrides)              # overrides 都是反向跟单自己的参数
+    res = e.start({"strategies": {"reverse": params}})
     assert res["success"], res
     return e
 
@@ -98,7 +98,8 @@ def make_engine(fake, **overrides):
 def set_follow_timeout(e, seconds):
     """直接改运行中引擎的跟单时限：配置校验要求 30~300 秒，测试想用几秒的小值就得绕过校验。"""
     with e._lock:
-        e.config = {**e.config, "follow_timeout": seconds}
+        rev = {**e.config["strategies"]["reverse"], "follow_timeout": seconds}
+        e.config = {"strategies": {**e.config["strategies"], "reverse": rev}}
 
 
 def trade(tid="T1", symbol="rb2610", offset="开", direction="多", volume=2, price=3500.0, ts=None):
@@ -159,7 +160,7 @@ def test_reverse_open_price():
 
 
 def test_compute_volume_modes():
-    cfg = dict(ct.DEFAULT_CONFIG)
+    cfg = ct.default_config()["strategies"]["reverse"]
     cfg.update(size_mode="fixed", fixed_volume=3)
     assert ct.compute_volume(cfg, 10)[0] == 3
 
@@ -168,7 +169,7 @@ def test_compute_volume_modes():
 
 
 def test_compute_volume_remainder_accumulates():
-    cfg = dict(ct.DEFAULT_CONFIG)
+    cfg = ct.default_config()["strategies"]["reverse"]
     cfg.update(size_mode="multiple", multiplier=0.4)
     rem, total = 0.0, 0
     for _ in range(5):                      # 5 笔 × 1 手 × 0.4 = 2.0 手
@@ -177,31 +178,59 @@ def test_compute_volume_remainder_accumulates():
     assert total == 2                       # 余量累积，没有被系统性丢掉
 
 
+def rev_cfg(**kw):
+    """构造只含反向跟单参数的新结构配置。"""
+    return {"strategies": {"reverse": kw}}
+
+
+def rev_of(cfg):
+    return cfg["strategies"]["reverse"]
+
+
 def test_validate_config():
     assert ct.validate_config({})[1] == ""
-    assert ct.validate_config({"size_mode": "x"})[1]
-    assert ct.validate_config({"size_mode": "ratio"})[1]          # 资金比例模式已移除
-    assert ct.validate_config({"multiplier": 0})[1]
-    assert ct.validate_config({"multiplier": -1})[1]
-    assert ct.validate_config({"multiplier": float("nan")})[1]
-    assert ct.validate_config({"multiplier": "abc"})[1]
-    assert ct.validate_config({"fixed_volume": 1.5})[1]
+    assert ct.validate_config(rev_cfg(size_mode="x"))[1]
+    assert ct.validate_config(rev_cfg(size_mode="ratio"))[1]          # 资金比例模式已移除
+    assert ct.validate_config(rev_cfg(multiplier=0))[1]
+    assert ct.validate_config(rev_cfg(multiplier=-1))[1]
+    assert ct.validate_config(rev_cfg(multiplier=float("nan")))[1]
+    assert ct.validate_config(rev_cfg(multiplier="abc"))[1]
+    assert ct.validate_config(rev_cfg(fixed_volume=1.5))[1]
     # 开仓偏移跳数：0~100 的整数，默认 2
-    assert ct.validate_config({})[0]["price_offset_ticks"] == 2
+    assert rev_of(ct.validate_config({})[0])["price_offset_ticks"] == 2
     for ok in (0, 1, 2, 100, "3"):
-        assert ct.validate_config({"price_offset_ticks": ok})[1] == ""
+        assert ct.validate_config(rev_cfg(price_offset_ticks=ok))[1] == ""
     for bad in (-1, 101, 1.5, "abc", float("nan")):
-        assert ct.validate_config({"price_offset_ticks": bad})[1], bad
-    assert "price_mode" not in ct.validate_config({"price_mode": "last"})[0]    # 旧字段被忽略
+        assert ct.validate_config(rev_cfg(price_offset_ticks=bad))[1], bad
+    assert "price_mode" not in rev_of(ct.validate_config(rev_cfg(price_mode="last"))[0])    # 旧字段被忽略
     # 跟单时限：只允许 30~300 秒（不支持 0），默认 60
-    assert ct.validate_config({})[0]["follow_timeout"] == 60
+    assert rev_of(ct.validate_config({})[0])["follow_timeout"] == 60
     for ok in (30, 60, 300, "45"):
-        assert ct.validate_config({"follow_timeout": ok})[1] == ""
+        assert ct.validate_config(rev_cfg(follow_timeout=ok))[1] == ""
     for bad in (0, 29.9, 301, -1, "abc", float("nan")):
-        assert ct.validate_config({"follow_timeout": bad})[1], bad
-    cfg, _ = ct.validate_config({"symbol_whitelist": "RB, ag，  cu"})
-    assert cfg["symbol_whitelist"] == ["ag", "cu", "rb"]
-    assert "simulate" not in ct.validate_config({"simulate": True})[0]   # 模拟模式已移除，旧字段被忽略
+        assert ct.validate_config(rev_cfg(follow_timeout=bad))[1], bad
+    cfg, _ = ct.validate_config(rev_cfg(symbol_whitelist="RB, ag，  cu"))
+    assert rev_of(cfg)["symbol_whitelist"] == ["ag", "cu", "rb"]
+    assert "simulate" not in rev_of(ct.validate_config(rev_cfg(simulate=True))[0])   # 模拟模式已移除，旧字段被忽略
+
+
+def test_legacy_flat_config_migrates_into_reverse():
+    """升级兼容：旧版扁平配置里的参数原本只属于反向跟单，迁移后落在 strategies.reverse，反向开、反网格关。"""
+    cfg, err = ct.validate_config({"multiplier": 2, "size_mode": "fixed", "fixed_volume": 3,
+                                   "price_offset_ticks": 5, "follow_timeout": 120, "symbol_whitelist": "rb,ag"})
+    assert not err
+    r = rev_of(cfg)
+    assert (r["multiplier"], r["size_mode"], r["fixed_volume"]) == (2, "fixed", 3)
+    assert (r["price_offset_ticks"], r["follow_timeout"], r["symbol_whitelist"]) == (5, 120, ["ag", "rb"])
+    assert r["enabled"] is True and cfg["strategies"]["anti_grid"]["enabled"] is False
+
+
+def test_each_strategy_has_its_own_whitelist():
+    cfg, err = ct.validate_config({"strategies": {
+        "reverse": {"symbol_whitelist": "rb"}, "anti_grid": {"symbol_whitelist": "ag,cu"}}})
+    assert not err
+    assert cfg["strategies"]["reverse"]["symbol_whitelist"] == ["rb"]
+    assert cfg["strategies"]["anti_grid"]["symbol_whitelist"] == ["ag", "cu"]
 
 
 # ----------------------------------------------------------------------------
@@ -591,55 +620,57 @@ def test_config_persists_across_restart(fake, cfg_dir):
 
     e2 = ct.CopyEngine()                     # 模拟重启软件
     e2.load_saved_config()
-    assert e2.config["size_mode"] == "fixed" and e2.config["fixed_volume"] == 3
-    assert e2.config["price_offset_ticks"] == 5 and e2.config["follow_timeout"] == 120
-    assert e2.config["symbol_whitelist"] == ["ag", "rb"]
+    r = rev_of(e2.config)
+    assert r["size_mode"] == "fixed" and r["fixed_volume"] == 3
+    assert r["price_offset_ticks"] == 5 and r["follow_timeout"] == 120
+    assert r["symbol_whitelist"] == ["ag", "rb"]
 
 
 def test_config_saved_without_starting(fake, cfg_dir):
     e = ct.CopyEngine()
-    assert e.save_draft_config({"multiplier": 2.5, "price_offset_ticks": 4})["success"]
+    assert e.save_draft_config(rev_cfg(multiplier=2.5, price_offset_ticks=4))["success"]
     assert not e.running
     e2 = ct.CopyEngine()
     e2.load_saved_config()
-    assert e2.config["multiplier"] == 2.5 and e2.config["price_offset_ticks"] == 4
+    assert rev_of(e2.config)["multiplier"] == 2.5 and rev_of(e2.config)["price_offset_ticks"] == 4
 
 
 def test_update_config_while_running_is_saved(fake, cfg_dir):
     e = make_engine(fake)
-    assert e.update_config({"multiplier": 3, "price_offset_ticks": 7})["success"]
+    assert e.update_config(rev_cfg(multiplier=3, price_offset_ticks=7))["success"]
     e.stop()
     e2 = ct.CopyEngine()
     e2.load_saved_config()
-    assert e2.config["multiplier"] == 3 and e2.config["price_offset_ticks"] == 7
+    assert rev_of(e2.config)["multiplier"] == 3 and rev_of(e2.config)["price_offset_ticks"] == 7
 
 
 def test_invalid_config_not_saved(fake, cfg_dir):
     e = ct.CopyEngine()
-    assert not e.save_draft_config({"multiplier": -1})["success"]
+    assert not e.save_draft_config(rev_cfg(multiplier=-1))["success"]
     assert not os.path.exists(ct.config_path())
 
 
 def test_load_config_falls_back_to_default(cfg_dir):
-    assert ct.load_config() == ct.DEFAULT_CONFIG                      # 没有文件
+    assert ct.load_config() == ct.default_config()                    # 没有文件
     os.makedirs(os.path.dirname(ct.config_path()), exist_ok=True)
     with open(ct.config_path(), "w", encoding="utf-8") as f:
         f.write("{坏文件")
-    assert ct.load_config() == ct.DEFAULT_CONFIG                      # 文件损坏
+    assert ct.load_config() == ct.default_config()                    # 文件损坏
     with open(ct.config_path(), "w", encoding="utf-8") as f:
         f.write('{"multiplier": -5}')
-    assert ct.load_config() == ct.DEFAULT_CONFIG                      # 内容不合法
+    assert ct.load_config() == ct.default_config()                    # 内容不合法
     with open(ct.config_path(), "w", encoding="utf-8") as f:
         f.write('{"multiplier": 2, "price_mode": "last"}')
-    cfg = ct.load_config()                                            # 旧版本字段：忽略旧的，补齐新的
-    assert cfg["multiplier"] == 2 and cfg["price_offset_ticks"] == 2 and "price_mode" not in cfg
+    cfg = ct.load_config()                                            # 旧版扁平配置：迁移到反向跟单，忽略旧字段，补齐新的
+    r = rev_of(cfg)
+    assert r["multiplier"] == 2 and r["price_offset_ticks"] == 2 and "price_mode" not in r
 
 
 def test_stop_then_restart_gets_fresh_state(fake):
     e = make_engine(fake)
     feed(e, tid="A")
     e.stop()
-    assert e.start({"size_mode": "multiple"})["success"]
+    assert e.start(rev_cfg(size_mode="multiple"))["success"]
     assert e.follow_count == 0
     feed(e, tid="B")
     assert len(fake.sent) == 2

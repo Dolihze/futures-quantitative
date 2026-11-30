@@ -51,7 +51,8 @@ futures-quantitative/
 │       ├── review.py         #   交易复盘：Excel 解析与盈亏曲线计算
 │       ├── depth_market.py   #   深度行情：tick CSV 解析、K 线 / 足迹图聚合、历史盘口
 │       ├── backtest_engine.py#   量化回测：策略注册表、回测引擎与统计
-│       ├── copy_trading.py   #   量化监控：监控账号成交 -> 自动跟单
+│       ├── copy_trading.py   #   量化监控：监控账号成交 -> 按策略开关分发给各策略（每个策略独立配置）
+│       ├── anti_grid.py      #   量化监控策略之一：反网格跟单（首单触发，自管加仓 / 止损 / 收盘平仓）
 │       ├── ctp_service.py    #   CTP 实盘 / 仿真登录、资金持仓
 │       └── credential_store.py#  「记住账号」凭据存储（SQLite，密码 DPAPI 加密，存 %LOCALAPPDATA%，不入 git）
 │   # 同一业务域的三层文件名各带本层后缀，全项目文件名唯一，例如：
@@ -327,7 +328,7 @@ npm run build           # 2. 构建前端并生成安装包
 - 入口是 **`backend/app.py`**；`pathex` 指向项目根目录，才能解析 `from backend import ...`。
 - **onedir**：输出 `src-tauri/backend-dist/python-backend.exe` + `_internal/`，由 `tauri.conf.json` 的 `bundle.resources` 打进安装包，Rust 在运行时从资源目录启动它。不再使用 `externalBin`，所以也不需要带目标三元组后缀的副本。
 - `data/` 整体打进包内；`backend/config.py` 的 `find_data_file` 会依次在 PyInstaller 资源目录、exe 同级目录和项目目录中查找。
-- 中间产物放在 `.build/`，构建完成后自动删除；最终输出 `src-tauri/backend-dist/` 已在 `.gitignore` 中，不会提交（仅保留 `.gitkeep`，让全新克隆也能通过 Tauri 的编译期检查）。
+- 中间产物放在 `.build/`，构建完成后自动删除；最终输出 `src-tauri/backend-dist/` 已在 `.gitignore` 中，不会提交（仅保留 `.gitkeep`，让全新克隆也能通过 Tauri 的编译期检查）。构建脚本只清空该目录里的产物、**始终保留 `.gitkeep`**，不会再让它在 git 里反复出现「删除 / 新增」。
 
 ## 故障排除
 

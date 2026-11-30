@@ -1,4 +1,7 @@
-"""量化监控：跟单引擎（反向跟单）。
+"""量化监控：跟单引擎（多策略：反向跟单、反网格跟单，可通过开关独立启停，以后可继续新增）。
+
+策略开关见 config["strategies"]；反网格策略实现在 backend/core/anti_grid.py。
+下面的数据流与「反向规则」描述的是反向跟单策略。
 
 数据流：被监控账号（ctp_service 的只读监控会话）产生成交回报 -> on_source_trade()
         -> 入队 -> 工作线程按配置过滤信号并计算手数 / 价格 -> 通过【主会话】发出限价委托
@@ -25,7 +28,19 @@ import time
 import queue
 import collections
 
-from backend.core import ctp_service, log_store
+from backend.core import ctp_service, log_store, anti_grid
+
+# 策略登记。每个策略在 config["strategies"][id] 里有自己独立的一份配置：
+#   {"enabled": 开关, ...该策略自己的参数}，策略之间互不共用任何参数（包括品种白名单）。
+# 以后新增策略：
+#   1. 在 STRATEGIES 里登记 id / 名称 / 默认开关；2. 在 _strategy_defaults / _validate_strategy 里加该策略的默认值与校验；
+#   3. 在 CopyEngine._handle 里加该策略的信号处理分支。
+STRATEGY_REVERSE = "reverse"          # 反向跟单：对方开多 -> 我开空
+STRATEGY_ANTI_GRID = "anti_grid"      # 反网格跟单：对方开多 -> 我开多，之后自管加仓 / 止损 / 收盘平仓
+STRATEGIES = {
+    STRATEGY_REVERSE: {"label": "反向跟单", "default": True},      # 沿用旧版行为：默认开启，升级后不改变原有运行方式
+    STRATEGY_ANTI_GRID: {"label": "反网格跟单", "default": False},
+}
 
 # 手数模式
 SIZE_MULTIPLE = "multiple"  # 固定倍数：源手数 × multiplier
@@ -44,7 +59,8 @@ ST_FAILED = "失败"
 MAX_RECORDS = 500
 MAX_LOGS = 300
 
-DEFAULT_CONFIG = {
+# 反向跟单策略自己的参数
+REVERSE_DEFAULTS = {
     "size_mode": SIZE_MULTIPLE,
     "multiplier": 1.0,          # multiple 模式的倍数
     "fixed_volume": 1,          # fixed 模式的每笔手数
@@ -54,6 +70,18 @@ DEFAULT_CONFIG = {
                                 # 下单后到该时刻仍未全部成交则撤单。范围 FOLLOW_TIMEOUT_MIN ~ MAX
     "symbol_whitelist": [],     # 品种白名单（合约代码前缀字母，如 ["rb", "ag"]），空 = 全部
 }
+
+
+def _strategy_defaults(sid):
+    """某个策略的默认配置（含 enabled），每次返回新对象。"""
+    base = REVERSE_DEFAULTS if sid == STRATEGY_REVERSE else anti_grid.DEFAULTS
+    d = dict(base)
+    d["symbol_whitelist"] = list(base["symbol_whitelist"])
+    d["enabled"] = STRATEGIES[sid]["default"]
+    return d
+
+
+DEFAULT_CONFIG = {"strategies": {sid: _strategy_defaults(sid) for sid in STRATEGIES}}
 
 # 平仓一律用市价（用涨跌停价模拟的限价单）：平仓信号不管多久才到，到达即平，
 # 不受跟单时限约束，也不存在“未成交撤单”
@@ -82,13 +110,12 @@ def _product_of(symbol):
     return "".join(letters).lower()
 
 
-def validate_config(raw):
-    """校验并规整配置。返回 (config, error)。不信任前端。"""
-    cfg = dict(DEFAULT_CONFIG)
-    raw = raw or {}
+def _validate_reverse(raw):
+    """校验反向跟单自己的参数。返回规整后的 dict；不合法抛 ValueError。"""
+    d = dict(REVERSE_DEFAULTS)
 
     def num(key, lo=0.0, hi=None, allow_zero=True):
-        v = raw.get(key, cfg[key])
+        v = raw.get(key, d[key])
         try:
             v = float(v)
         except (TypeError, ValueError):
@@ -97,32 +124,92 @@ def validate_config(raw):
             raise ValueError(f"{key} 超出允许范围")
         return v
 
+    mode = str(raw.get("size_mode", d["size_mode"]))
+    if mode not in SIZE_MODES:
+        raise ValueError("手数模式不正确")
+    d["size_mode"] = mode
+    d["multiplier"] = num("multiplier", 0.0, 100.0, allow_zero=False)
+    fv = num("fixed_volume", 0.0, 10000.0, allow_zero=False)
+    if fv != int(fv):
+        raise ValueError("固定手数必须是整数")
+    d["fixed_volume"] = int(fv)
+    ticks = num("price_offset_ticks", PRICE_OFFSET_TICKS_MIN, PRICE_OFFSET_TICKS_MAX)
+    if ticks != int(ticks):
+        raise ValueError("偏移跳数必须是整数")
+    d["price_offset_ticks"] = int(ticks)
+    d["follow_timeout"] = num("follow_timeout", FOLLOW_TIMEOUT_MIN, FOLLOW_TIMEOUT_MAX)
+    d["symbol_whitelist"] = anti_grid.normalize_whitelist(raw.get("symbol_whitelist", d["symbol_whitelist"]))
+    return d
+
+
+def _migrate_legacy(raw):
+    """旧版本的扁平配置（顶层就是 size_mode / multiplier / ... / symbol_whitelist）-> 新结构。
+
+    这些参数原本只属于反向跟单，迁移到 strategies.reverse 下；已有新结构的不动。"""
+    if not isinstance(raw, dict):
+        return raw
+    sw = raw.get("strategies")
+    if sw is not None and not isinstance(sw, dict):
+        return raw                          # 类型非法：不当旧格式处理，交给 validate_config 报错
+    # 新结构：strategies 里至少有一个值是 dict（每个策略一份独立配置）
+    if isinstance(sw, dict) and any(isinstance(v, dict) for v in sw.values()):
+        return raw
+    # 旧版扁平配置：这些参数原本只属于反向跟单；上一个过渡版本里 strategies 是 {id: bool}，保留其中的开关值
+    flat = {k: raw[k] for k in REVERSE_DEFAULTS if k in raw}
+    if any(not isinstance(v, bool) for v in (sw or {}).values()):
+        return raw                          # 既不是新结构也不是合法的旧格式：交给 validate_config 报错，不静默忽略
+    new = {"strategies": {STRATEGY_REVERSE: dict(flat)}}
+    for sid, v in (sw or {}).items():
+        if sid in STRATEGIES:
+            new["strategies"].setdefault(sid, {})["enabled"] = v
+    return new
+
+
+def validate_config(raw):
+    """校验并规整配置。返回 (config, error)。不信任前端。
+
+    结构：{"strategies": {策略 id: {"enabled": bool, ...该策略自己的参数}}}。
+    每个策略的参数各自校验、各自存放，互不共用。"""
+    raw = _migrate_legacy(raw or {})
     try:
-        mode = str(raw.get("size_mode", cfg["size_mode"]))
-        if mode not in SIZE_MODES:
-            raise ValueError("手数模式不正确")
-        cfg["size_mode"] = mode
-
-        cfg["multiplier"] = num("multiplier", 0.0, 100.0, allow_zero=False)
-        fv = num("fixed_volume", 0.0, 10000.0, allow_zero=False)
-        if fv != int(fv):
-            raise ValueError("固定手数必须是整数")
-        cfg["fixed_volume"] = int(fv)
-
-        ticks = num("price_offset_ticks", PRICE_OFFSET_TICKS_MIN, PRICE_OFFSET_TICKS_MAX)
-        if ticks != int(ticks):
-            raise ValueError("偏移跳数必须是整数")
-        cfg["price_offset_ticks"] = int(ticks)
-
-        cfg["follow_timeout"] = num("follow_timeout", FOLLOW_TIMEOUT_MIN, FOLLOW_TIMEOUT_MAX)
-
-        wl = raw.get("symbol_whitelist", cfg["symbol_whitelist"])
-        if isinstance(wl, str):
-            wl = [x for x in wl.replace("，", ",").replace(" ", ",").split(",")]
-        cfg["symbol_whitelist"] = sorted({str(x).strip().lower() for x in (wl or []) if str(x).strip()})
+        sw = raw.get("strategies", None)
+        if sw is not None and not isinstance(sw, dict):
+            raise ValueError("策略配置格式不正确")
+        sw = sw or {}
+        strategies = {}
+        for sid in STRATEGIES:
+            s = sw.get(sid)
+            if s is None:
+                s = {}
+            if not isinstance(s, dict):
+                raise ValueError(f"策略「{STRATEGIES[sid]['label']}」配置格式不正确")
+            enabled = s.get("enabled", STRATEGIES[sid]["default"])
+            if not isinstance(enabled, bool):
+                raise ValueError(f"策略「{STRATEGIES[sid]['label']}」的开关必须是 true / false")
+            try:
+                if sid == STRATEGY_REVERSE:
+                    params = _validate_reverse(s)
+                else:
+                    params, perr = anti_grid.validate_params(s)
+                    if perr:
+                        raise ValueError(perr)
+            except ValueError as e:
+                raise ValueError(f"{STRATEGIES[sid]['label']}：{e}")
+            params["enabled"] = enabled
+            strategies[sid] = params
+        # 未知 / 已移除的策略 id 直接丢弃
     except ValueError as e:
         return None, str(e)
-    return cfg, ""
+    return {"strategies": strategies}, ""
+
+
+def default_config():
+    """默认配置（每次返回全新对象，调用方可随意修改）。"""
+    return {"strategies": {sid: _strategy_defaults(sid) for sid in STRATEGIES}}
+
+
+def enabled_strategies(cfg):
+    return {sid: bool(cfg["strategies"][sid]["enabled"]) for sid in STRATEGIES}
 
 
 # ----------------------------------------------------------------------------
@@ -161,16 +248,16 @@ def load_config():
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
     except FileNotFoundError:
-        return dict(DEFAULT_CONFIG)
+        return default_config()
     except (OSError, ValueError) as e:
         print(f"[Copy] 配置读取失败，使用默认配置: {e}")
-        return dict(DEFAULT_CONFIG)
+        return default_config()
     if not isinstance(raw, dict):
-        return dict(DEFAULT_CONFIG)
+        return default_config()
     cfg, err = validate_config(raw)
     if err:
         print(f"[Copy] 已保存的配置不合法（{err}），使用默认配置")
-        return dict(DEFAULT_CONFIG)
+        return default_config()
     return cfg
 
 
@@ -237,8 +324,10 @@ def reverse_open_price(src_action, src_price, pricetick, offset_ticks):
 class CopyEngine:
     def __init__(self):
         self._lock = threading.RLock()
-        self.config = dict(DEFAULT_CONFIG)
+        self.config = default_config()
         self.running = False
+        self.anti_grid = anti_grid.AntiGrid(ctp_service, self.log, self._new_record,
+                                            paused=lambda: self.paused_reason)
         self.paused_reason = ""          # 非空 = 因账号断连被自动暂停
         self.started_at = 0.0
         self.baseline_ts = 0.0           # 只跟 baseline_ts 之后到达的成交
@@ -297,6 +386,8 @@ class CopyEngine:
             return {"success": False, "message": "请先登录被监控账号"}
         if not ctp_service.is_connected():
             return {"success": False, "message": "当前交易账号未连接，无法跟单"}
+        if not any(enabled_strategies(cfg).values()):
+            return {"success": False, "message": "请至少开启一个策略"}
         with self._lock:
             if self.running:
                 return {"success": False, "message": "跟单已在运行"}
@@ -321,7 +412,10 @@ class CopyEngine:
         self._worker.start()
         self._watch = threading.Thread(target=self._watchdog, args=(self._stop_evt,), daemon=True, name="copy-watch")
         self._watch.start()
-        self.log("跟单已启动，只跟随此刻之后的新成交", "warn")
+        if cfg["strategies"][STRATEGY_ANTI_GRID]["enabled"]:
+            self.anti_grid.start(cfg["strategies"][STRATEGY_ANTI_GRID])
+        on = "、".join(STRATEGIES[k]["label"] for k, v in enabled_strategies(cfg).items() if v)
+        self.log(f"跟单已启动（策略：{on}），只跟随此刻之后的新成交", "warn")
         return {"success": True, "message": "跟单已启动"}
 
     def stop(self, reason="用户停止"):
@@ -329,18 +423,26 @@ class CopyEngine:
             was = self.running
             self.running = False
             self._stop_evt.set()
+        self.anti_grid.stop()
         if was:
             self.log(f"跟单已停止：{reason}", "warn")
         return {"success": True, "message": "跟单已停止"}
 
     def update_config(self, config):
-        """运行中改配置（仅对之后的信号生效），并保存到本地。"""
+        """运行中改配置（仅对之后的信号生效），并保存到本地。
+
+        策略开关（enabled）在运行中不允许变更：开关改变意味着仓位管理职责变化（例如关掉反网格会丢掉止损保护），
+        必须停止后再改，避免留下无人看管的持仓。各策略自己的参数可以改，只对之后的信号 / 新开的轮次生效。"""
         cfg, err = validate_config(config)
         if err:
             return {"success": False, "message": f"配置不正确：{err}"}
         with self._lock:
+            if self.running and enabled_strategies(cfg) != enabled_strategies(self.config):
+                return {"success": False, "message": "运行中不能修改策略开关，请先停止跟单"}
             self.config = cfg
             save_config(cfg)
+            if self.running:
+                self.anti_grid.update_params(cfg["strategies"][STRATEGY_ANTI_GRID])
         self.log("跟单配置已更新", "info")
         return {"success": True, "message": "配置已更新"}
 
@@ -358,7 +460,11 @@ class CopyEngine:
         if err:
             return {"success": False, "message": f"配置不正确：{err}"}
         with self._lock:
-            if not self.running:
+            if self.running:
+                # 运行中表单是置灰的，正常不会走到这里；万一走到，也不能把落盘配置改成和运行配置不一致的策略开关
+                for sid in STRATEGIES:
+                    cfg["strategies"][sid]["enabled"] = self.config["strategies"][sid]["enabled"]
+            else:
                 self.config = cfg
             save_config(cfg)
         return {"success": True, "message": "配置已保存"}
@@ -439,20 +545,37 @@ class CopyEngine:
         return rec
 
     def _handle(self, sig):
+        """信号分发：同一笔对方成交，交给每个已开启的策略各自处理（互不影响，一个策略出错不拖累另一个）。
+
+        以后新增策略：在这里加一个分支，调用该策略的处理函数。"""
         with self._lock:
-            cfg = dict(self.config)
+            strategies = {sid: dict(s) for sid, s in self.config["strategies"].items()}
             paused = self.paused_reason
 
         src_action = classify(sig["offset"], sig["direction"])
         if not src_action:
             self._skip(sig, None, f"无法识别的开平标志「{sig['offset']}」")
             return
-        action = REVERSE_ACTION[src_action]      # 反向跟单：我方动作与对方相反
 
         if paused:
-            self._skip(sig, action, f"跟单已暂停（{paused}），信号丢弃")
+            self._skip(sig, REVERSE_ACTION[src_action], f"跟单已暂停（{paused}），信号丢弃")
             return
 
+        # 每个策略只拿到自己的那份配置（反网格的参数在 anti_grid.params 里，启动 / 改配置时已下发）
+        if strategies[STRATEGY_ANTI_GRID]["enabled"]:
+            try:
+                self.anti_grid.on_signal(sig, src_action)
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                self.log(f"反网格处理信号异常：{type(e).__name__}: {e}", "error")
+                print(traceback.format_exc())
+        if strategies[STRATEGY_REVERSE]["enabled"]:
+            self._handle_reverse(sig, src_action, strategies[STRATEGY_REVERSE],
+                                 anti_grid_on=strategies[STRATEGY_ANTI_GRID]["enabled"])
+
+    def _handle_reverse(self, sig, src_action, cfg, anti_grid_on=False):
+        """反向跟单策略：与对方做相反的操作。cfg 是反向跟单【自己的】那份配置。"""
+        action = REVERSE_ACTION[src_action]      # 反向跟单：我方动作与对方相反
         is_open = action.startswith("open")      # 反向后开平属性不变：对方开仓 -> 我开仓
 
         # ---- 对方平仓：先撤掉我方为这个仓位挂着、还没成交的开仓单 ----
@@ -496,8 +619,12 @@ class CopyEngine:
         if not is_open:
             # 平仓：只平我实际持有的，绝不多平（多平会变成开反向仓）
             side = "多" if action == "close_long" else "空"
-            avail = ctp_service.my_available_close(vt, side)
-            held = ctp_service.my_position_volume(vt, side)
+            # 扣除反网格策略占用的同向持仓：那部分由反网格自己管理（止损 / 收盘平仓），不能被反向跟单平掉
+            if anti_grid_on:
+                held, avail = self.anti_grid.others_usable(vt, side)    # 持仓与占用在同一把锁下读取，保持一致
+            else:
+                avail = ctp_service.my_available_close(vt, side)
+                held = ctp_service.my_position_volume(vt, side)
             if held <= 0:
                 self._skip(sig, action, f"我方没有该合约的{side}单可平（{note}）")
                 return
@@ -651,13 +778,16 @@ class CopyEngine:
     # ------------------------------------------------------------------ 状态
     def status(self):
         with self._lock:
-            cfg = dict(self.config)
+            cfg = {"strategies": {sid: dict(s) for sid, s in self.config["strategies"].items()}}
             return {
                 "running": self.running,
                 "paused_reason": self.paused_reason,
                 "started_at": self.started_at,
                 "follow_count": self.follow_count,
                 "config": cfg,
+                "strategies": [{"id": k, "label": v["label"], "enabled": bool(cfg["strategies"][k]["enabled"])}
+                               for k, v in STRATEGIES.items()],
+                "anti_grid_rounds": self.anti_grid.status(),
                 "monitor_connected": ctp_service.monitor_connected(),
                 "trade_connected": ctp_service.is_connected(),
                 "my_balance": ctp_service.my_balance(),

@@ -109,6 +109,63 @@
   color: var(--text-secondary);
 }
 
+/* 策略开关面板：每行 = 名称（可收缩省略）+ 右侧操作区（运行标签 / 齿轮 / 开关，不换行不收缩），说明文字在下一行 */
+.strategy-item {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-panel);
+}
+.strategy-item:first-of-type {
+  padding-top: 0;
+}
+.strategy-item:last-of-type {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.strategy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.strategy-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.strategy-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.strategy-item .hint {
+  margin-top: 6px;
+}
+/* 齿轮按钮：和开关同高的小圆钮，图标跟随文字颜色，悬停高亮 */
+.gear-btn.el-button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin: 0;
+  color: var(--text-secondary);
+}
+.gear-btn.el-button:hover {
+  color: var(--primary-light);
+  background: rgba(var(--primary-rgb), 0.12);
+}
+.gear-btn svg {
+  width: 16px;
+  height: 16px;
+}
+.warn-text {
+  color: var(--el-color-danger, #f56c6c);
+}
+
 .kv {
   display: flex;
   justify-content: space-between;
