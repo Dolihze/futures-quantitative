@@ -166,16 +166,24 @@
   color: var(--el-color-danger, #f56c6c);
 }
 
+/* key 固定宽度，value 紧跟其后居左，上下行的 value 纵向对齐 */
 .kv {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   padding: 4px 0;
   font-size: 13px;
   color: var(--text-secondary);
 }
+.kv span {
+  flex: none;
+  width: 96px;
+}
 .kv b {
+  min-width: 0;
   color: var(--text-primary);
   font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 /* 监控账号登录后的信息区：高度固定为与登录前表单一致，面板不随登录状态变高 / 变矮。
