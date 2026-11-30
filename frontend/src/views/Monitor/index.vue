@@ -264,7 +264,7 @@ const actionText = {
 // ---- 被监控账号 ----
 const brokerGroups = ref([])
 // 监控目前只支持中信建投期货和 SimNow 账号（value 与 data/brokers.json 一致），其余期货公司暂不开放
-const MONITOR_BROKERS = ['citic', 'simnow', 'simnow_724']
+const MONITOR_BROKERS = ['citic', 'simnow', 'simnow_724', 'ctp_eval', 'ctp_sim']
 const brokerOptions = computed(() =>
   brokerGroups.value.flatMap(g => g.items).filter(b => MONITOR_BROKERS.includes(b.value))
 )

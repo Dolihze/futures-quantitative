@@ -191,7 +191,8 @@ const brokerOptions = computed(() => brokerGroups.value.flatMap((group) => group
 // 设为 null 则展示全部。
 // simnow / simnow_724：SimNow 仿真的第一套（交易时段）和 7x24 环境（公开参数，用于联调验证登录流程，
 // 拿到真实参数后可移除）。
-const ENABLED_BROKERS = ['citic', 'guoyuan', 'simnow', 'simnow_724']
+// ctp_eval / ctp_sim：客户经理提供的 CTP 评测系统（穿透测试）和仿真系统，用于测试整个系统。
+const ENABLED_BROKERS = ['citic', 'guoyuan', 'simnow', 'simnow_724', 'ctp_eval', 'ctp_sim']
 
 const filterBrokerGroups = (groups) => {
   if (!ENABLED_BROKERS) return groups

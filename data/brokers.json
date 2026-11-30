@@ -178,7 +178,8 @@
   {
     "label": "模拟环境",
     "items": [
-      { "value": "ctp_sim", "name": "CTP 模拟环境", "tag": "模拟" },
+      { "value": "ctp_eval", "name": "CTP 评测系统（穿透测试）", "tag": "评测" },
+      { "value": "ctp_sim", "name": "CTP 仿真系统", "tag": "模拟" },
       { "value": "simnow", "name": "SimNow（交易时段）", "tag": "模拟", "tagType": "hot" },
       { "value": "simnow_724", "name": "SimNow（7×24）", "tag": "模拟", "tagType": "hot" }
     ]
