@@ -112,6 +112,7 @@ def review_upload():
                 continue
             try:
                 os.remove(old)
+                svc.forget_file(c["name"])
                 removed.append(c["name"])
             except OSError as e:     # 被 Excel 等程序占用时 Windows 会拒绝删除
                 failed.append(f"{c['name']}（{e}）")
@@ -143,9 +144,9 @@ def review_files_detail():
 
 @bp.route('/api/review/files', methods=['DELETE'])
 def review_file_delete():
-    """删除 review_files 文件夹里的一个文件。
+    """删除 review_files 文件夹里的一个文件，并删除数据库里它的成交明细。
 
-    参数（JSON）：name（文件名，不含路径）。只删磁盘上的文件：已经解析进内存、正在分析的数据不受影响。
+    参数（JSON）：name（文件名，不含路径）。已经解析进内存、正在分析的数据不受影响。
     """
     name = (request.get_json(silent=True) or {}).get('name', '')
     path = _file_path_or_error(name)
@@ -153,6 +154,7 @@ def review_file_delete():
         os.remove(path)
     except OSError as e:      # 文件被 Excel 等程序占用时 Windows 会拒绝删除
         raise bad_request(f"删除失败：{e}（文件可能正被其它程序打开）")
+    svc.forget_file(name)   # 数据库里这个文件的台账和成交明细一并删除
     return jsonify({"success": True, "name": name})
 
 

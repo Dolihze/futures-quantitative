@@ -85,7 +85,7 @@
           </div>
 
           <div v-if="!reviewFiles.length" class="db-empty">
-            {{ reviewLoading ? '加载中...' : `还没有数据。导入交易记录后会出现在这里；也可以直接把 Excel 放进 ${reviewDir} 文件夹后点“刷新”。` }}
+            {{ reviewLoading ? '加载中...' : `还没有数据。导入的交易记录会解析入库并显示在这里；也可以直接把 Excel 放进 ${reviewDir} 文件夹后点“刷新”（会自动解析入库）。` }}
           </div>
 
           <div v-else class="db-table">
@@ -102,6 +102,7 @@
               <span class="c-days">交易日</span>
               <span class="c-products">品种</span>
               <span class="c-num">成交手数</span>
+              <span class="c-num">入库时间</span>
               <span class="c-num">大小</span>
               <span class="c-op">操作</span>
             </div>
@@ -126,6 +127,7 @@
                 <span class="c-num">{{ f.tradeCount.toLocaleString() }}</span>
               </template>
               <span v-else class="c-err" :title="f.error">⚠ {{ f.error }}</span>
+              <span class="c-num" :title="f.importedAt ? '已解析入库' : '尚未入库'">{{ f.importedAt ? formatDateTime(f.importedAt) : '--' }}</span>
               <span class="c-num">{{ formatSize(f.size) }}</span>
               <span class="c-op">
                 <router-link v-if="!f.error" :to="{ path: '/review', query: { file: f.name } }" class="op-link" @click.stop>查看</router-link>
@@ -476,6 +478,11 @@ async function removeProduct(g) {
   loadContracts()
 }
 
+const formatDateTime = (sec) => {
+  const d = new Date(sec * 1000)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
 const formatSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 const formatMtime = (s) => {
   const d = new Date(s * 1000)

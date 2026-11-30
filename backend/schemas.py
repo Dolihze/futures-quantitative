@@ -198,6 +198,7 @@ class ReviewFileDetail(ReviewFile):
     start: Optional[str] = None
     end: Optional[str] = None
     hasFee: Optional[bool] = None
+    importedAt: Optional[int] = None  # 入库时间（秒级时间戳）；没入库的文件没有
     error: Optional[str] = None
 
 

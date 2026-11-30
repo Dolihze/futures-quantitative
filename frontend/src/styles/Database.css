@@ -702,12 +702,17 @@
   background: var(--accent2);
 }
 
-/* 交易记录表：勾选 / 文件 / 交易日 / 品种 / 成交手数 / 大小 / 操作 */
+/* 交易记录表：勾选 / 文件 / 交易日 / 品种 / 成交手数 / 入库时间 / 大小 / 操作 */
 .review-row {
   display: grid;
-  grid-template-columns: 24px minmax(180px, 2fr) minmax(140px, 1.4fr) minmax(100px, 1.2fr) 90px 80px 100px;
+  grid-template-columns: 24px minmax(180px, 2fr) minmax(140px, 1.4fr) minmax(100px, 1.2fr) 90px 120px 80px 100px;
   align-items: center;
   gap: 12px;
+}
+
+/* 解析失败的文件：错误说明占满 交易日 / 品种 / 成交手数 三格，入库时间那格留空 */
+.review-row .c-err {
+  grid-column: span 3;
 }
 
 .review-row.selected {

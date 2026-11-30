@@ -8,7 +8,7 @@ import uuid
 from collections import OrderedDict
 
 from backend import config
-from backend.core import review
+from backend.core import review, review_store
 
 # 解析后的交易记录放在内存缓存里（reviewId 是临时的，sidecar 重启即失效）。
 # 最多保留最近 5 份，避免反复切换文件导致内存无限增长。
@@ -76,8 +76,9 @@ def list_files():
 
 
 def parsed_file(name, path):
-    """解析一个交易记录文件，按 (大小, 修改时间) 缓存，文件没变不再重读 Excel。
+    """取一个交易记录文件的解析结果，按 (大小, 修改时间) 判断文件有没有变。
 
+    查找顺序：内存缓存 -> 数据库（review_trades.db，入过库的文件重启后直接读库）-> 解析 Excel（并入库）。
     返回 ReviewResult；解析不了返回错误说明（str）。列表（file_meta）和总览（all_records）共用这份结果。
     """
     st = os.stat(path)
@@ -86,26 +87,40 @@ def parsed_file(name, path):
         hit = _PARSED_CACHE.get(name)
         if hit and hit[0] == sig:
             return hit[1]
-    try:
-        with open(path, 'rb') as fh:
-            res = review.analyze(fh.read(), name)
-    except review.ReviewParseError as e:
-        res = str(e)
-    except Exception as e:
-        res = f"读取失败：{e}"
+    res = review_store.load(name, st.st_size, st.st_mtime_ns)
+    if res is None:
+        try:
+            with open(path, 'rb') as fh:
+                res = review.analyze(fh.read(), name)
+        except review.ReviewParseError as e:
+            res = str(e)
+        except Exception as e:
+            res = f"读取失败：{e}"
+        if not isinstance(res, str):
+            review_store.save(name, st.st_size, st.st_mtime_ns, res)
     with _parsed_lock:
         _PARSED_CACHE[name] = (sig, res)
     return res
 
 
 def remember_parsed(name, path, result):
-    """上传 / 打开时已经解析过文件内容：直接记进缓存，之后列表和总览不用再读这个文件。"""
+    """上传 / 打开时已经解析过文件内容：记进内存缓存并入库，之后列表和总览不用再读这个文件。"""
     try:
         st = os.stat(path)
     except OSError:
         return
     with _parsed_lock:
         _PARSED_CACHE[name] = ((st.st_size, st.st_mtime_ns), result)
+    stored = review_store.get_meta(name)
+    if stored is None or (stored["size"], stored["mtimeNs"]) != (st.st_size, st.st_mtime_ns):
+        review_store.save(name, st.st_size, st.st_mtime_ns, result)
+
+
+def forget_file(name):
+    """文件被删除：清掉内存缓存和数据库里它的全部数据。"""
+    with _parsed_lock:
+        _PARSED_CACHE.pop(name, None)
+    review_store.remove(name)
 
 
 def find_overlaps(name, days):
@@ -156,9 +171,17 @@ def list_files_detail():
             item = {"name": name, "size": st.st_size, "mtime": int(st.st_mtime)}
             item.update(file_meta(name, path))
             files.append(item)
+        # 入库时间（台账里的导入时间）：解析成功并入库的文件才有
+        ledger = review_store.all_meta()
+        for item in files:
+            m = ledger.get(item["name"])
+            if m and "error" not in item and m["size"] == item["size"]:
+                item["importedAt"] = int(m["importedAt"])
         with _parsed_lock:
             for gone in set(_PARSED_CACHE) - alive:   # 文件被删了，清掉缓存
                 _PARSED_CACHE.pop(gone, None)
+        for gone in set(ledger) - alive:               # Excel 被手动删除后，库里的数据也一并清掉
+            review_store.remove(gone)
     files.sort(key=lambda x: (-x["mtime"], x["name"]))
     return files
 

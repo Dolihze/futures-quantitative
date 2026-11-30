@@ -1648,7 +1648,7 @@
       },
       "delete": {
         "operationId": "delete_review_review_file_delete",
-        "summary": "删除 review_files 文件夹里的一个文件。",
+        "summary": "删除 review_files 文件夹里的一个文件，并删除数据库里它的成交明细。",
         "tags": [
           "review"
         ],
@@ -4078,6 +4078,18 @@
             ],
             "default": null,
             "title": "Hasfee"
+          },
+          "importedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Importedat"
           },
           "error": {
             "anyOf": [

@@ -588,13 +588,13 @@ def test_review_list_then_overview_parses_each_excel_once():
         ov = client.get("/api/review/overview").get_json()
         assert ov["success"] and ov["fileCount"] == 2
         assert c.n == 2, "总览应复用列表已解析的结果，不再读 Excel"
-        # 反过来：重启后先开总览，再开列表，同样只解析一次
+        # 重启后（内存缓存清空）：成交明细已入库，直接读库，一次 Excel 都不用解析
         review_service._PARSED_CACHE.clear()
         review_service._REVIEW_ALL_CACHE.update(sig=None, id=None, warnings=[], skipped=[], fileCount=0)
         c.n = 0
         client.get("/api/review/overview")
         client.get("/api/review/files/detail")
-        assert c.n == 2, "列表应复用总览已解析的结果"
+        assert c.n == 0, "已入库的文件重启后读库，不再解析 Excel"
     _reset_review_state()
 
 
@@ -660,7 +660,7 @@ def test_review_upload_and_open_register_parse_so_listing_reads_nothing():
         assert client.post("/api/review/open", json={"name": "manual.xlsx"}).status_code == 200
         assert c.n == 1
         client.get("/api/review/files/detail")
-        assert c.n == 2, "只有没打开过的 up.xlsx 需要再解析一次，manual.xlsx 复用 open 的结果"
+        assert c.n == 1, "up.xlsx 上传时已入库、manual.xlsx 被 open 时入库，列表读库，不再解析"
     _reset_review_state()
 
 
@@ -760,6 +760,116 @@ def test_day_kline_group_cache_invalidated_when_library_changes():
         depth_service.migrate_legacy()   # 夹具写的是 CSV：迁入行情库，台账 / 库文件签名随之变化
         j = client.get("/api/review/day-kline?symbol=FU2611&day=2026-10-23").get_json()
         assert j["available"] is True and j["count"] == 2
+
+
+# ---------------------------------------------------------------------------
+# 导入的 Excel 解析后入库（SQLite：review_trades.db）
+# ---------------------------------------------------------------------------
+def _db_rows(sql, *args):
+    import sqlite3
+    from backend.core import review_store
+    with review_store._lock:
+        review_store._connect()          # 保证库文件和表已建好（还没有任何导入时也能查询）
+    con = sqlite3.connect(review_store.db_path())
+    try:
+        return con.execute(sql, args).fetchall()
+    finally:
+        con.close()
+
+
+def test_upload_stores_trades_and_ledger_in_database():
+    _reset_review_state()
+    j = upload(make_xlsx(ROWS_A, HEADER_A, title_rows=2), "db1.xlsx").get_json()
+    led = _db_rows("SELECT name, trade_count, products, days FROM review_files")
+    assert [(r[0], r[1]) for r in led] == [("db1.xlsx", j["tradeCount"])]
+    assert _db_rows("SELECT COUNT(*) FROM review_trades WHERE file_name = 'db1.xlsx'")[0][0] == j["tradeCount"]
+    f = client.get("/api/review/files/detail").get_json()["files"][0]
+    assert f["importedAt"] and f["tradeCount"] == j["tradeCount"]        # 数据库管理列表带出入库时间
+    _reset_review_state()
+
+
+def test_restart_reads_from_database_and_gives_identical_results():
+    _reset_review_state()
+    upload(make_xlsx(ROWS_A, HEADER_A, title_rows=2), "r1.xlsx")
+    before = client.get("/api/review/overview").get_json()
+    detail_before = client.get("/api/review/files/detail").get_json()["files"]
+    review_service._PARSED_CACHE.clear()                                  # 模拟重启：内存缓存没了
+    review_service._REVIEW_ALL_CACHE.update(sig=None, id=None, warnings=[], skipped=[], fileCount=0)
+    with _CountAnalyze() as c:
+        after = client.get("/api/review/overview").get_json()
+        detail_after = client.get("/api/review/files/detail").get_json()["files"]
+        assert c.n == 0, "读库，不解析 Excel"
+    before.pop("reviewId"), after.pop("reviewId")
+    assert before == after and detail_before == detail_after
+    # 读库得到的明细和直接解析 Excel 的结果逐列一致
+    from backend.core import review
+    path = os.path.join(_TMP_REVIEW_DIR, "r1.xlsx")
+    with open(path, "rb") as fh:
+        direct = review.analyze(fh.read(), "r1.xlsx")
+    stored = review_service.parsed_file("r1.xlsx", path)
+    assert list(stored.records.columns) == list(direct.records.columns)
+    for col in ("time", "symbol", "product", "direction", "offset", "price", "volume", "fee", "pnl", "is_close"):
+        assert stored.records[col].tolist() == direct.records[col].tolist(), col
+    assert (stored.products, stored.days, stored.start, stored.end, stored.has_fee, stored.warnings) == \
+           (direct.products, direct.days, direct.start, direct.end, direct.has_fee, direct.warnings)
+    _reset_review_state()
+
+
+def test_manually_dropped_excel_is_imported_into_database_on_listing():
+    _reset_review_state()
+    _drop_in("manual2.xlsx", make_xlsx(ROWS_A, HEADER_A, title_rows=2))
+    assert _db_rows("SELECT COUNT(*) FROM review_files")[0][0] == 0
+    client.get("/api/review/files/detail")
+    assert [r[0] for r in _db_rows("SELECT name FROM review_files")] == ["manual2.xlsx"]
+    _reset_review_state()
+
+
+def test_delete_and_overwrite_remove_database_rows_and_changed_file_is_reimported():
+    _reset_review_state()
+    data = make_xlsx(ROWS_A, HEADER_A, title_rows=2)
+    upload(data, "d1.xlsx")
+    assert client.delete("/api/review/files", json={"name": "d1.xlsx"}).status_code == 200
+    assert _db_rows("SELECT COUNT(*) FROM review_files")[0][0] == 0
+    assert _db_rows("SELECT COUNT(*) FROM review_trades")[0][0] == 0
+    # 同一交易日换个文件名导入（确认覆盖）：旧文件的数据被删，库里只剩新文件
+    upload(data, "old.xlsx")
+    upload(data, "new.xlsx")
+    assert [r[0] for r in _db_rows("SELECT name FROM review_files")] == ["new.xlsx"]
+    assert {r[0] for r in _db_rows("SELECT DISTINCT file_name FROM review_trades")} == {"new.xlsx"}
+    # 文件在磁盘上被改动（内容变了）：下次读取发现签名不一致，重新解析并覆盖库里的旧数据
+    _drop_in("new.xlsx", make_xlsx(ROWS_A[:2], HEADER_A, title_rows=2))
+    review_service._PARSED_CACHE.clear()
+    f = client.get("/api/review/files/detail").get_json()["files"][0]
+    assert f["tradeCount"] == 2
+    assert _db_rows("SELECT trade_count FROM review_files WHERE name = 'new.xlsx'")[0][0] == 2
+    assert _db_rows("SELECT COUNT(*) FROM review_trades WHERE file_name = 'new.xlsx'")[0][0] == 2
+    # 磁盘上的 Excel 被手动删除：列表刷新时库里的数据一并清掉
+    os.remove(os.path.join(_TMP_REVIEW_DIR, "new.xlsx"))
+    client.get("/api/review/files/detail")
+    assert _db_rows("SELECT COUNT(*) FROM review_files")[0][0] == 0
+    assert _db_rows("SELECT COUNT(*) FROM review_trades")[0][0] == 0
+    _reset_review_state()
+
+
+def test_unparsable_excel_is_not_stored_and_broken_database_falls_back_to_parsing():
+    _reset_review_state()
+    _drop_in("bad2.xlsx", b"this is not an excel file")
+    client.get("/api/review/files/detail")
+    assert _db_rows("SELECT COUNT(*) FROM review_files")[0][0] == 0      # 解析失败的文件不入库
+    # 库文件损坏：不影响复盘，回退到直接解析 Excel
+    from backend.core import review_store
+    _drop_in("ok2.xlsx", make_xlsx(ROWS_A, HEADER_A, title_rows=2))
+    client.get("/api/review/files/detail")
+    with review_store._lock:
+        review_store._conn.close()
+        review_store._conn = None
+    with open(review_store.db_path(), "wb") as fh:
+        fh.write(b"garbage, definitely not sqlite")
+    review_service._PARSED_CACHE.clear()
+    files = {f["name"]: f for f in client.get("/api/review/files/detail").get_json()["files"]}
+    assert files["ok2.xlsx"]["tradeCount"] == 6 and "error" not in files["ok2.xlsx"]
+    assert "importedAt" not in files["ok2.xlsx"]
+    _reset_review_state()
 
 
 import atexit  # noqa: E402
