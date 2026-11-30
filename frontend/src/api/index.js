@@ -37,6 +37,21 @@ export function getSavedCredentials() {
   })
 }
 
+// 删除「记住账号」里某个期货公司下的某个账号（其它账号保留）
+/**
+ * @param {string} broker
+ * @param {string} username
+ * @returns {Promise<ApiResult>}
+ */
+export function deleteSavedCredential(broker, username) {
+  return http({
+    url: '/api/credentials',
+    method: 'delete',
+    data: { broker, username },
+    silent: true
+  })
+}
+
 // 当前账号的资金、持仓快照（来自后端 CTP 会话）
 /** @returns {Promise<ApiResult & { connected?: boolean, data?: any }>} */
 export function getAccount() {

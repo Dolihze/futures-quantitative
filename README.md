@@ -53,7 +53,7 @@ futures-quantitative/
 │       ├── backtest_engine.py#   量化回测：策略注册表、回测引擎与统计
 │       ├── copy_trading.py   #   量化监控：监控账号成交 -> 自动跟单
 │       ├── ctp_service.py    #   CTP 实盘 / 仿真登录、资金持仓
-│       └── credential_store.py#  「记住账号」凭据存储（DPAPI 加密）
+│       └── credential_store.py#  「记住账号」凭据存储（SQLite，密码 DPAPI 加密，存 %LOCALAPPDATA%，不入 git）
 │   # 同一业务域的三层文件名各带本层后缀，全项目文件名唯一，例如：
 │   #   routes/review_routes.py -> services/review_service.py -> core/review.py
 ├── tests/                    # 各模块的单元测试与 API 测试（python tests/test_review.py）
@@ -61,7 +61,7 @@ futures-quantitative/
 │   └── README_BACKTEST.md    # 策略回测使用说明
 ├── data/
 │   ├── brokers.json          # 期货公司列表
-│   ├── ctp_brokers.json      # CTP 接入参数（仅公开的 SimNow，入库）
+│   ├── ctp_brokers.json      # CTP 接入参数（SimNow + 客户经理提供的评测 / 仿真系统，入库）
 │   └── examples/             # 示例：复制为 data/ctp_brokers.local.json 后填真实参数（不入库）
 ├── packaging/
 │   └── python-backend.spec   # PyInstaller 打包定义（onedir，入库）

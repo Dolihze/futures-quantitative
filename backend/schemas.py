@@ -44,11 +44,19 @@ class BrokerGroup(_Model):
     items: list[BrokerItem]
 
 
+class SavedAccount(_Model):
+    broker: str
+    username: str
+    password: str
+
+
 class SavedCredentials(_Model):
     saved: bool
     broker: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
+    # 全部已保存账号（最近登录的在前）；量化监控的接口不返回，所以可选
+    accounts: Optional[list[SavedAccount]] = None
 
 
 class LoginResult(ApiResult):

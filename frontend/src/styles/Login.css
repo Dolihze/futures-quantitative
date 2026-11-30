@@ -50,7 +50,8 @@
   position: relative;
   z-index: 10;
   width: 100%;
-  max-width: 420px;
+  /* 期货公司名称较长（如「CTP 评测系统（穿透测试）」），宽度要保证下拉框里能完整显示 */
+  max-width: 427px;
   padding: 0 20px;
 }
 

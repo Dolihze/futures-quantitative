@@ -60,3 +60,48 @@
   background: rgba(var(--orange-rgb), 0.15);
   color: var(--orange);
 }
+
+/* ---- 交易账号下拉（el-autocomplete 的 popper-class）：已登录过的账号，右侧 × 删除 ---- */
+.account-select-popper .el-autocomplete-suggestion__list {
+  padding: 6px;
+}
+
+.account-select-popper .el-autocomplete-suggestion__list li {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  line-height: 36px;
+  padding: 0 12px;
+  margin-bottom: 2px;
+  border-radius: 4px;
+  color: var(--text-option);
+}
+
+.account-select-popper .el-autocomplete-suggestion__list li:last-child {
+  margin-bottom: 0;
+}
+
+.account-select-popper .el-autocomplete-suggestion__list li:hover,
+.account-select-popper .el-autocomplete-suggestion__list li.highlighted {
+  background: rgba(var(--primary-rgb), 0.12);
+  color: var(--text-primary);
+}
+
+.account-select-popper .account-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.account-select-popper .account-remove {
+  flex: none;
+  margin-left: 8px;
+  font-size: 14px;
+  color: var(--text-muted, #8a8f98);
+  cursor: pointer;
+}
+
+.account-select-popper .account-remove:hover {
+  color: var(--orange);
+}

@@ -68,12 +68,13 @@ def login():
     session['username'] = username
     session['broker'] = broker
 
-    # 「记住账号」：只在登录成功后才保存（避免存下输错的密码）；取消勾选则清除旧记录
+    # 「记住账号」：只在登录成功后才保存（避免存下输错的密码）。
+    # 取消勾选只删除「这个期货公司下的这个账号」的记录，不影响其它已保存的账号
     password_saved = False
     if data.get('remember'):
         password_saved = credential_store.save(broker, username, password)
     else:
-        credential_store.clear()
+        credential_store.remove(broker, username)
 
     return jsonify({"success": True, "message": "登录成功", "data": result.get("data"),
                     "password_saved": password_saved})
@@ -81,17 +82,27 @@ def login():
 
 @bp.route('/api/credentials', methods=['GET'])
 def get_credentials():
-    """读取「记住账号」保存的凭据，用于登录页预填；没有记录返回 saved=false"""
-    cred = credential_store.load()
-    if not cred:
-        return jsonify({"saved": False})
-    return jsonify({"saved": True, **cred})
+    """读取「记住账号」保存的凭据，用于登录页预填。
+
+    saved / broker / username / password：最近一次登录的账号（兼容旧字段）；
+    accounts：全部已保存账号（最近登录的在前，含各自的期货公司和密码），登录页据此按期货公司筛选。
+    没有记录返回 saved=false。"""
+    accounts = credential_store.load_all()
+    if not accounts:
+        return jsonify({"saved": False, "accounts": []})
+    return jsonify({"saved": True, **accounts[0], "accounts": accounts})
 
 
 @bp.route('/api/credentials', methods=['DELETE'])
 def delete_credentials():
-    """清除已保存的凭据"""
-    credential_store.clear()
+    """删除已保存的账号。带 {broker, username} 只删这一个；不带则清除全部"""
+    data = request.get_json(silent=True) or {}
+    broker = str(data.get('broker', '')).strip()
+    username = str(data.get('username', '')).strip()
+    if broker and username:
+        credential_store.remove(broker, username)
+    else:
+        credential_store.clear()
     return jsonify({"success": True})
 
 

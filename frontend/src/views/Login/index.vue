@@ -91,11 +91,34 @@
                 <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
                 <circle cx="12" cy="7" r="4"/>
               </svg>
-              <el-input
+              <!-- 聚焦 / 点击时列出当前期货公司下登录过的账号；选中后自动带出对应密码；
+                   也可以直接手输新账号。每项右侧的 × 删除该账号保存的密码 -->
+              <el-autocomplete
                 v-model="loginForm.username"
+                :fetch-suggestions="queryAccounts"
+                :trigger-on-focus="true"
+                :debounce="0"
+                :fit-input-width="true"
+                value-key="username"
                 placeholder="请输入交易账号"
-                class="custom-input"
-              />
+                class="custom-input account-autocomplete"
+                popper-class="account-select-popper"
+                @select="handleAccountSelect"
+              >
+                <template #default="{ item }">
+                  <div class="account-option">
+                    <span class="account-name">{{ item.username }}</span>
+                    <el-icon
+                      class="account-remove"
+                      title="删除该账号保存的密码"
+                      @click.stop.prevent="removeAccount(item)"
+                      @mousedown.stop.prevent
+                    >
+                      <Close />
+                    </el-icon>
+                  </div>
+                </template>
+              </el-autocomplete>
             </div>
           </el-form-item>
 
@@ -147,10 +170,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { getBrokers, login, getSavedCredentials } from '@/api'
+import { Close } from '@element-plus/icons-vue'
+import { getBrokers, login, getSavedCredentials, deleteSavedCredential } from '@/api'
 import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
@@ -218,23 +242,80 @@ onMounted(async () => {
   await restoreSavedCredentials()
 })
 
-// 恢复「记住账号」保存的期货公司 / 账号 / 密码（密码由后端用 Windows DPAPI 加密保存在本机）
+// 「记住账号」保存的全部账号（最近登录的在前），每项 { broker, username, password }。
+// 密码由后端用 Windows DPAPI 加密保存在本机，这里拿到的是解密后的明文（仅本机回环接口）
+const savedAccounts = ref([])
+
+// 当前期货公司下登录过的账号
+const accountsOfBroker = (broker) => savedAccounts.value.filter((a) => a.broker === broker)
+
+// 把某个已保存账号填进表单（账号 + 对应密码）
+const fillAccount = (account) => {
+  loginForm.username = account.username
+  loginForm.password = account.password || ''
+}
+
+// 恢复「记住账号」：选中最近登录的那个账号所在的期货公司，并填上账号和密码
 const restoreSavedCredentials = async () => {
   try {
     const saved = await getSavedCredentials()
     if (!saved?.saved) return
 
-    rememberAccount.value = true
-    loginForm.username = saved.username
-    loginForm.password = saved.password || ''
-    // 仅当记住的期货公司仍在可选列表中时才恢复
-    if (brokerGroups.value.some((g) => g.items.some((i) => i.value === saved.broker))) {
-      loginForm.broker = saved.broker
+    // 兼容旧版后端（只返回最近一个账号的 broker / username / password，没有 accounts）
+    savedAccounts.value = saved.accounts
+      || (saved.username ? [{ broker: saved.broker, username: saved.username, password: saved.password || '' }] : [])
+    // 仅当记住的期货公司仍在可选列表中时才恢复；赋值后 watch(broker) 会填上该公司最近的账号和密码
+    const last = savedAccounts.value[0]
+    if (last && brokerOptions.value.some((i) => i.value === last.broker)) {
+      loginForm.broker = last.broker
     }
   } catch (error) {
     // 读取失败（后端未就绪等）不影响正常手动登录
     console.warn('读取已保存的账号失败:', error)
   }
+}
+
+// 切换期货公司：默认填该公司最近登录的账号和密码；该公司没有记录就清空，避免带着别家的账号
+watch(() => loginForm.broker, (broker) => {
+  const last = accountsOfBroker(broker)[0]
+  if (last) {
+    fillAccount(last)
+  } else {
+    loginForm.username = ''
+    loginForm.password = ''
+  }
+})
+
+// 账号输入框的候选：当前期货公司下已保存的账号。
+// 聚焦时给全部；手输时按前缀 / 包含过滤，没有匹配就不弹窗，方便输入新账号
+const queryAccounts = (text, cb) => {
+  const list = accountsOfBroker(loginForm.broker)
+  const kw = (text || '').trim()
+  const matched = kw ? list.filter((a) => a.username.includes(kw)) : list
+  // 输入框里已经是完整的某个账号时，不再弹出只含它自己的单项列表
+  cb(matched.length === 1 && matched[0].username === kw ? [] : matched)
+}
+
+// 选中候选账号：密码切换成该账号对应的密码
+const handleAccountSelect = (account) => {
+  fillAccount(account)
+}
+
+// 删除某个账号保存的密码（× 按钮）。若删的正是输入框当前账号，同时清空密码
+const removeAccount = async (account) => {
+  try {
+    await deleteSavedCredential(account.broker, account.username)
+  } catch (error) {
+    ElMessage.error('删除失败，请稍后重试')
+    return
+  }
+  savedAccounts.value = savedAccounts.value.filter(
+    (a) => !(a.broker === account.broker && a.username === account.username)
+  )
+  if (loginForm.broker === account.broker && loginForm.username === account.username) {
+    loginForm.password = ''
+  }
+  ElMessage.success('已删除保存的账号')
 }
 
 // 处理登录

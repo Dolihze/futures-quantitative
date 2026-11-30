@@ -322,7 +322,7 @@
     "/api/credentials": {
       "get": {
         "operationId": "get_account_get_credentials",
-        "summary": "读取「记住账号」保存的凭据，用于登录页预填；没有记录返回 saved=false",
+        "summary": "读取「记住账号」保存的凭据，用于登录页预填。",
         "tags": [
           "account"
         ],
@@ -351,7 +351,7 @@
       },
       "delete": {
         "operationId": "delete_account_delete_credentials",
-        "summary": "清除已保存的凭据",
+        "summary": "删除已保存的账号。带 {broker, username} 只删这一个；不带则清除全部",
         "tags": [
           "account"
         ],
@@ -4746,6 +4746,29 @@
         "title": "ReviewOverviewStats",
         "type": "object"
       },
+      "SavedAccount": {
+        "properties": {
+          "broker": {
+            "title": "Broker",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "password": {
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "broker",
+          "username",
+          "password"
+        ],
+        "title": "SavedAccount",
+        "type": "object"
+      },
       "SavedCredentials": {
         "properties": {
           "saved": {
@@ -4787,6 +4810,21 @@
             ],
             "default": null,
             "title": "Password"
+          },
+          "accounts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SavedAccount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounts"
           }
         },
         "required": [
