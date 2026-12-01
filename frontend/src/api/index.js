@@ -27,6 +27,18 @@ export function login(data) {
   })
 }
 
+// 导出应用日志（最近 14 天后端日志 + 崩溃日志）：返回 zip 二进制（Blob），不是 JSON。
+// 没有日志时后端返回 404 + JSON，调用方从 error.response 里取不到文本（blob），统一当「暂无日志」处理
+/** @returns {Promise<Blob>} */
+export function exportAppLogs() {
+  return http({
+    url: '/api/logs/export',
+    method: 'get',
+    responseType: 'blob',
+    silent: true
+  })
+}
+
 // 读取「记住账号」保存的凭据（期货公司 / 账号 / 密码），用于登录页预填
 /** @returns {Promise<import('./types').SavedCredentials>} */
 export function getSavedCredentials() {

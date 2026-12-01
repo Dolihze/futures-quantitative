@@ -14,7 +14,7 @@ from flask_cors import CORS  # noqa: E402
 
 from backend import config  # noqa: E402
 from backend.errors import ApiError  # noqa: E402
-from backend.core import copy_trading  # noqa: E402
+from backend.core import app_log, copy_trading  # noqa: E402
 from backend.routes import init_runtime as routes_init_runtime  # noqa: E402
 from backend.routes import register_blueprints  # noqa: E402
 from backend.services import depth_service  # noqa: E402
@@ -73,6 +73,10 @@ def _register_error_handlers(app):
     def api_server_error(e):
         if request.path.startswith('/api/'):
             print(f"[Backend] 500 {request.method} {request.path}: {e}")
+            original = getattr(e, "original_exception", None)
+            if original is not None:   # 带上真实异常的堆栈，排查时只看日志就够了
+                import traceback
+                traceback.print_exception(type(original), original, original.__traceback__)
             return _api_error(500, "服务器内部错误，详细原因见后端日志")
         return e
 
@@ -177,6 +181,7 @@ def _enable_crash_log():
 
 def main():
     _protect_stdio()           # 必须在第一次 print 之前（init_runtime 里就会打印）
+    app_log.install()          # 之后的所有 print / 异常堆栈同步写入日志文件（界面「导出日志」用）
     _enable_crash_log()
     port = config.get_port()   # 先校验端口，配置错误时尽早退出
     init_runtime()

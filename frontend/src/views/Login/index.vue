@@ -36,16 +36,6 @@
           <h2>账户登录</h2>
         </div>
 
-        <!-- 错误提示 -->
-        <div v-if="errorMsg" class="error-msg show">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"/>
-            <line x1="12" y1="8" x2="12" y2="12"/>
-            <line x1="12" y1="16" x2="12.01" y2="16"/>
-          </svg>
-          <span>{{ errorMsg }}</span>
-        </div>
-
         <el-form
           ref="loginFormRef"
           :model="loginForm"
@@ -176,7 +166,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 import { Close } from '@element-plus/icons-vue'
 import { getBrokers, login, getSavedCredentials, deleteSavedCredential } from '@/api'
 import { useUserStore } from '@/stores/user'
@@ -186,8 +176,22 @@ const userStore = useUserStore()
 
 const loginFormRef = ref(null)
 const loading = ref(false)
-const errorMsg = ref('')
 const rememberAccount = ref(true)
+
+// 登录失败 / 加载失败提示：右上角通知。诊断信息较长，停留 8 秒；
+// 先关掉上一条再弹，避免连续点登录时堆出一摞相同的通知
+let errorNotice = null
+const showError = (message) => {
+  errorNotice?.close()
+  errorNotice = ElNotification({
+    title: '登录失败',
+    message,
+    type: 'error',
+    position: 'top-right',
+    duration: 8000,
+    customClass: 'login-error-notification'
+  })
+}
 
 const loginForm = reactive({
   broker: '',
@@ -239,7 +243,7 @@ onMounted(async () => {
     brokerGroups.value = filterBrokerGroups(data)
   } catch (error) {
     console.error('加载期货公司列表失败:', error)
-    errorMsg.value = '期货公司数据加载失败，请刷新重试'
+    showError('期货公司数据加载失败，请刷新重试')
     return
   }
 
@@ -349,7 +353,7 @@ const handleLogin = async () => {
     if (!valid) return
     
     loading.value = true
-    errorMsg.value = ''
+    errorNotice?.close()
     
     try {
       // remember：由后端在登录成功后保存（勾选）或清除（未勾选）凭据
@@ -373,12 +377,12 @@ const handleLogin = async () => {
         ElMessage.success('登录成功')
         router.push('/')
       } else {
-        errorMsg.value = result.message || '账号或密码错误'
+        showError(result.message || '账号或密码错误')
       }
     } catch (error) {
-      errorMsg.value = error.code === 'ECONNABORTED'
+      showError(error.code === 'ECONNABORTED'
         ? '登录超时，请检查网络后重试'
-        : '网络连接失败，请检查网络后重试'
+        : '网络连接失败，请检查网络后重试')
     } finally {
       loading.value = false
     }

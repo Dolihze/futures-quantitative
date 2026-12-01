@@ -1,10 +1,12 @@
 """账号：期货公司列表、登录 / 退出、记住账号凭据、资金快照。"""
 import json
+import time
+from urllib.parse import quote
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, Response, jsonify, request, session
 
 from backend import config
-from backend.core import copy_trading, credential_store, ctp_service
+from backend.core import app_log, copy_trading, credential_store, ctp_service
 
 bp = Blueprint('account', __name__)
 
@@ -62,8 +64,10 @@ def login():
     result = ctp_service.login(broker, username, password)
     if not result.get("success"):
         session.clear()
+        print(f"[Account] 登录失败 broker={broker} user={username}: {result.get('message', '登录失败')}")
         return jsonify({"success": False, "message": result.get("message", "登录失败")})
 
+    print(f"[Account] 登录成功 broker={broker} user={username}")
     session['logged_in'] = True
     session['username'] = username
     session['broker'] = broker
@@ -125,12 +129,28 @@ def get_account():
 @bp.route('/api/logout', methods=['POST'])
 def logout():
     """退出登录：先停止跟单，再关闭 CTP 会话（含被监控账号）"""
+    print(f"[Account] 退出登录 user={session.get('username', '')}")
     copy_trading.engine.cancel_restore()
     copy_trading.engine.stop("退出登录")
     ctp_service.monitor_logout()
     ctp_service.logout()
     session.clear()
     return jsonify({"success": True})
+
+
+@bp.route('/api/logs/export')
+def logs_export():
+    """导出应用日志（最近 14 天的后端日志 + 原生崩溃日志）为 zip。
+
+    登录页也要能导出（登录失败时最需要日志），所以不要求已登录。日志里不含密码（见 app_log）。"""
+    data = app_log.export_zip()
+    if data is None:
+        return jsonify({"success": False, "message": "暂无日志文件"}), 404
+    filename = f"应用日志_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+    # filename* 用 RFC 5987 编码，中文文件名在各浏览器 / WebView 里都不会乱码
+    return Response(data, mimetype='application/zip', headers={
+        "Content-Disposition": f"attachment; filename=app_logs.zip; filename*=UTF-8''{quote(filename)}",
+    })
 
 
 @bp.route('/api/quant-login', methods=['POST'])

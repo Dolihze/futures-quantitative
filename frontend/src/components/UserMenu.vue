@@ -54,6 +54,15 @@
           </div>
         </div>
 
+        <div
+          class="user-menu-item"
+          :class="{ 'is-disabled': exportingLogs }"
+          role="menuitem"
+          @click="handleExportLogs"
+        >
+          {{ exportingLogs ? '导出中…' : '导出日志' }}
+        </div>
+
         <div class="user-menu-divider"></div>
 
         <div
@@ -77,7 +86,8 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { logout } from '@/api'
+import { logout, exportAppLogs } from '@/api'
+import { saveBlobAs, timestampForFilename } from '@/utils/saveFile'
 import { useUserStore } from '@/stores/user'
 import { THEMES, useThemeStore } from '@/stores/theme'
 
@@ -107,6 +117,24 @@ const onMenuHide = () => {
 const selectTheme = (value) => {
   themeStore.setTheme(value)
   closeMenu()
+}
+
+// ---------- 导出日志 ----------
+const exportingLogs = ref(false)
+
+const handleExportLogs = async () => {
+  if (exportingLogs.value) return
+  closeMenu()
+  exportingLogs.value = true
+  try {
+    const filename = `应用日志_${timestampForFilename()}.zip`
+    const saved = await saveBlobAs(await exportAppLogs(), filename, { name: 'ZIP', extensions: ['zip'] })
+    if (saved) ElMessage.success(`日志已导出：${saved}`)
+  } catch (error) {
+    ElMessage.error(error?.response?.status === 404 ? '暂无日志文件' : '导出日志失败')
+  } finally {
+    exportingLogs.value = false
+  }
 }
 
 // ---------- 退出登录 ----------
