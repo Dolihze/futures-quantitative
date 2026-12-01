@@ -47,7 +47,7 @@
 
           <!-- 待导入 / 导入中 / 已完成：每个文件一行，带进度条 -->
           <div v-if="reviewTasks.length" class="db-tasks">
-            <div v-for="t in reviewTasks" :key="t.id" class="db-task" :class="t.status">
+            <div v-for="t in reviewTasksDesc" :key="t.id" class="db-task" :class="t.status">
               <div class="db-task-line">
                 <span class="task-icon">{{ taskIcon(t.status) }}</span>
                 <span class="task-name" :title="t.name">{{ t.name }}</span>
@@ -911,6 +911,9 @@ const reviewLoading = ref(false)
 const reviewDir = ref('review_files')
 const reviewFiles = ref([])
 const reviewTasks = ref([])
+// 弹窗里的文件列表按导入顺序倒序显示（最后导入的在第一行）。
+// 只在显示层反转：reviewTasks 本身保持添加顺序，导入循环依赖它按顺序逐个处理
+const reviewTasksDesc = computed(() => [...reviewTasks.value].reverse())
 // 导入中的文件数（弹窗关掉后，按钮上仍能看到进度）
 const reviewImporting = ref(false)
 const reviewRunning = computed(() => reviewTasks.value.filter((t) => t.status === 'running').length)
