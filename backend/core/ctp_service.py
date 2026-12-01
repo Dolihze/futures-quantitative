@@ -600,6 +600,7 @@ def login(broker, username, password):
         # 先关闭旧会话（重新登录 / 切换账号）
         _close_session(_session)
         _session = None
+        _clear_guards()
 
         session, err = _connect(broker, username, password)
         if not session:
@@ -757,6 +758,16 @@ def logout():
     with _lock:
         _close_session(_session)
         _session = None
+        _clear_guards()
+
+
+def _clear_guards():
+    """旧会话的止损止盈任务作废（它们依赖旧会话的委托 / 持仓）。"""
+    try:
+        from backend.core import order_guard
+        order_guard.clear()
+    except Exception as e:  # noqa: BLE001
+        _safe_print(f"[CTP] 清理止损止盈任务出错: {e}")
 
 
 def is_connected():
@@ -1006,9 +1017,26 @@ def _check_order_params(s, contract, price, volume):
 ACTIONS = ("open_long", "open_short", "close_long", "close_short")
 
 
-def send_limit_order(vt_symbol, action, price, volume):
+MAX_GUARD_TICKS = 100000
+
+
+def _parse_guard_ticks(value, label):
+    """止损 / 止盈跳数：空 / 0 表示不设；否则必须是正整数。返回 (跳数, 错误)。"""
+    if value in (None, "", 0, "0"):
+        return 0, ""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return 0, f"{label}跳数格式不正确"
+    if f != int(f) or f < 0 or f > MAX_GUARD_TICKS:
+        return 0, f"{label}跳数必须是 1 ~ {MAX_GUARD_TICKS} 的整数"
+    return int(f), ""
+
+
+def send_limit_order(vt_symbol, action, price, volume, stop_loss_ticks=None, take_profit_ticks=None):
     """限价下单。action: open_long 买多开仓 / open_short 卖空开仓 / close_long 平多 / close_short 平空。
 
+    stop_loss_ticks / take_profit_ticks：仅开仓单有效，开仓成交后按成交均价自动止损 / 止盈（见 order_guard）。
     返回 {"success", "message", "orders": [...]}。所有参数都在服务端重新校验，不信任前端。"""
     s, err = _ready_session()
     if not s:
@@ -1020,10 +1048,26 @@ def send_limit_order(vt_symbol, action, price, volume):
     if action not in ACTIONS:
         return _fail("不支持的操作类型")
 
+    stop_ticks, err = _parse_guard_ticks(stop_loss_ticks, "止损")
+    if err:
+        return _fail(err)
+    profit_ticks, err = _parse_guard_ticks(take_profit_ticks, "止盈")
+    if err:
+        return _fail(err)
+    guard = action.startswith("open") and (stop_ticks > 0 or profit_ticks > 0)
+
     price, volume, err = _check_order_params(s, contract, price, volume)
     if err:
         return _fail(err)
-    return _place(s, contract, action, price, volume)
+    res = _place(s, contract, action, price, volume)
+
+    if guard and res.get("success") and res.get("vt_orderids"):
+        from backend.core import order_guard
+        order_guard.register(vt_symbol, contract.symbol, action, res["vt_orderids"],
+                             contract.pricetick, stop_ticks, profit_ticks)
+        res["message"] += f"；已设置自动止损 {stop_ticks or '-'} 跳 / 止盈 {profit_ticks or '-'} 跳"
+        res["guard"] = True
+    return res
 
 
 def _place(s, contract, action, price, volume):

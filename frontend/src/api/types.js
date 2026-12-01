@@ -118,6 +118,8 @@
  * @property {'open_long'|'open_short'|'close_long'|'close_short'} action
  * @property {number} price
  * @property {number} volume
+ * @property {number} [stopLossTicks]    仅开仓单：成交后按成交均价止损多少跳（不传 / 0 = 不设）
+ * @property {number} [takeProfitTicks]  仅开仓单：成交后按成交均价止盈多少跳（不传 / 0 = 不设）
  */
 
 /**

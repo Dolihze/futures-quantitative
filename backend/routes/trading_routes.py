@@ -29,14 +29,24 @@ def get_quote():
 
 @bp.route('/api/order', methods=['POST'])
 def place_order():
-    """限价下单：{symbol: "ag2612.SHFE", action: open_long|open_short|close_long|close_short, price, volume}"""
+    """限价下单：{symbol: "ag2612.SHFE", action: open_long|open_short|close_long|close_short, price, volume,
+    stopLossTicks?, takeProfitTicks?}。后两项仅开仓单有效：开仓成交后按成交均价自动止损 / 止盈（跳数）。"""
     data = request.get_json(silent=True) or {}
     vt_symbol = str(data.get('symbol', '')).strip()
     action = str(data.get('action', '')).strip()
     if not vt_symbol or not action:
         return jsonify({"success": False, "message": "缺少合约或操作类型"}), 400
-    result = ctp_service.send_limit_order(vt_symbol, action, data.get('price'), data.get('volume'))
+    result = ctp_service.send_limit_order(
+        vt_symbol, action, data.get('price'), data.get('volume'),
+        stop_loss_ticks=data.get('stopLossTicks'), take_profit_ticks=data.get('takeProfitTicks'))
     return jsonify(result)
+
+
+@bp.route('/api/order/guards')
+def get_order_guards():
+    """开仓自带止损 / 止盈的任务列表（等待成交 / 监控中 / 已结束）"""
+    from backend.core import order_guard
+    return jsonify({"success": True, "data": order_guard.list_tasks()})
 
 
 @bp.route('/api/orders')

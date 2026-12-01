@@ -266,7 +266,10 @@ export async function getContracts() {
 export async function getQuote(symbol) {
   await delay(60)
   const spec = specOf(symbol)
-  return spec ? ok(quoteOf(spec)) : fail(`合约不存在：${symbol}`)
+  if (!spec) return fail(`合约不存在：${symbol}`)
+  const q = quoteOf(spec)
+  checkGuards(spec, q.last_price) // 调试模式没有后台线程，行情每跳动一次顺带检查一次止损 / 止盈
+  return ok(q)
 }
 
 export async function getOrders() {
@@ -284,8 +287,48 @@ export async function getTrades() {
   return ok(trades.map((t) => ({ ...t })))
 }
 
+// ---------------------------------------------------------------------------
+// 开仓自带止损 / 止盈：开仓【成交】后按成交价登记；行情触及止损 / 止盈价时平掉这部分手数（和后端 order_guard 一致）。
+// 只保护已立即成交的开仓单；挂单的开仓单在调试模式里不会补登记（调试模式的挂单不会自己成交）。
+// ---------------------------------------------------------------------------
+const guards = []
+
+function checkGuards(spec, last) {
+  for (const g of guards) {
+    if (g.done || g.symbol !== spec.symbol) continue
+    const sign = g.side === '多' ? 1 : -1
+    const hitStop = g.stopPrice !== null && sign * (last - g.stopPrice) <= 0
+    const hitProfit = g.profitPrice !== null && sign * (last - g.profitPrice) >= 0
+    if (!hitStop && !hitProfit) continue
+    g.done = true
+    const closeAction = g.side === '多' ? 'close_long' : 'close_short'
+    const pos = positionBook.find((p) => p.symbol === spec.symbol && p.direction === g.side)
+    const vol = Math.min(g.volume, pos ? pos.volume - pos.frozen : 0)
+    if (vol > 0) recordOrder(spec, closeAction, last, vol, true)
+  }
+}
+
+function registerGuard(spec, action, price, volume, stopLossTicks, takeProfitTicks) {
+  const stop = Number(stopLossTicks) || 0
+  const profit = Number(takeProfitTicks) || 0
+  if (!action.startsWith('open') || (stop <= 0 && profit <= 0)) return false
+  const side = action === 'open_long' ? '多' : '空'
+  const sign = side === '多' ? 1 : -1
+  const t = spec.pricetick
+  const round = (v) => Number(v.toFixed(6))
+  guards.push({
+    symbol: spec.symbol,
+    side,
+    volume,
+    done: false,
+    stopPrice: stop > 0 ? round(price - sign * stop * t) : null,
+    profitPrice: profit > 0 ? round(price + sign * profit * t) : null
+  })
+  return true
+}
+
 // 限价下单：价格 >= 涨停价模拟柜台拒单；其余按 “买入价 >= 卖一价 / 卖出价 <= 买一价” 立即成交，否则挂单
-export async function placeOrder({ symbol, action, price, volume }) {
+export async function placeOrder({ symbol, action, price, volume, stopLossTicks, takeProfitTicks }) {
   await delay(200)
   const spec = specOf(symbol)
   if (!spec) return fail(`合约不存在：${symbol}`)
@@ -311,7 +354,11 @@ export async function placeOrder({ symbol, action, price, volume }) {
 
   const crosses = direction === '多' ? price >= q.ask_price : price <= q.bid_price
   const order = recordOrder(spec, action, price, volume, crosses)
-  return ok({ vt_orderids: [order.vt_orderid] }, crosses ? '委托已成交' : '委托已提交')
+  const guarded = crosses && registerGuard(spec, action, price, volume, stopLossTicks, takeProfitTicks)
+  return ok(
+    { vt_orderids: [order.vt_orderid] },
+    (crosses ? '委托已成交' : '委托已提交') + (guarded ? '；已设置自动止损 / 止盈' : '')
+  )
 }
 
 // 平仓成交的平仓盈亏（按持仓均价算，必须在 applyFill 更新持仓之前调用）；开仓成交返回 null

@@ -43,6 +43,12 @@
           <!-- 下单交易模块标题 -->
           <div class="section-header">
             <h2 class="section-title">下单交易</h2>
+            <button type="button" class="settings-btn" title="交易设置" aria-label="交易设置" @click="settingsVisible = true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"/>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+              </svg>
+            </button>
           </div>
 
           <!-- 下单交易面板 -->
@@ -305,7 +311,7 @@
                     <td class="num" :class="priceDiffClass(p)">{{ fmtPriceDiff(p) }}</td>
                     <td class="num" :class="p.pnl > 0 ? 'up-text' : p.pnl < 0 ? 'down-text' : ''">{{ fmtMoney(p.pnl) }}</td>
                     <td>
-                      <a class="cancel-link" @click="useForClose(p)">平仓</a>
+                      <a class="cancel-link" @click="closePosition(p)">平仓</a>
                       <a class="cancel-link reverse-link" @click="submitReverse(p)">反手</a>
                     </td>
                   </tr>
@@ -399,6 +405,63 @@
         <div class="modal-message">{{ modalMessage }}</div>
       </div>
     </div>
+
+    <!-- 交易设置：交易委托确认（下单 / 撤单 / 反手）、开仓自动止损止盈。修改后立即生效并保存在本机浏览器。 -->
+    <el-dialog v-model="settingsVisible" title="交易设置" width="400px" align-center append-to-body class="trade-settings-dialog">
+      <!-- 交易委托确认：标题不带开关和折叠，三个子项直接平铺 -->
+      <div class="settings-section">
+        <div class="settings-row settings-row-head">
+          <span class="settings-title">交易委托确认</span>
+        </div>
+        <div v-for="item in CONFIRM_ITEMS" :key="item.key" class="settings-row settings-row-sub">
+          <span class="settings-label">{{ item.label }}</span>
+          <el-switch v-model="settings.confirm[item.key]" />
+        </div>
+      </div>
+
+      <!-- 开仓自动止损止盈：始终展开；总开关关闭时跳数输入框置灰 -->
+      <div class="settings-section">
+        <div class="settings-row settings-row-head">
+          <span class="settings-title">开仓自动止损止盈</span>
+          <el-switch v-model="settings.guard.enabled" />
+        </div>
+        <div class="settings-row settings-row-sub" :class="{ 'is-disabled': !settings.guard.enabled }">
+          <span class="settings-label">止损跳数</span>
+          <el-input-number
+            v-model="settings.guard.stopLossTicks"
+            :min="0"
+            :max="GUARD_MAX_TICKS"
+            :step="1"
+            :precision="0"
+            step-strictly
+            :value-on-clear="0"
+            :disabled="!settings.guard.enabled"
+            size="small"
+            class="settings-number"
+          />
+        </div>
+        <div class="settings-row settings-row-sub" :class="{ 'is-disabled': !settings.guard.enabled }">
+          <span class="settings-label">止盈跳数</span>
+          <el-input-number
+            v-model="settings.guard.takeProfitTicks"
+            :min="0"
+            :max="GUARD_MAX_TICKS"
+            :step="1"
+            :precision="0"
+            step-strictly
+            :value-on-clear="0"
+            :disabled="!settings.guard.enabled"
+            size="small"
+            class="settings-number"
+          />
+        </div>
+      </div>
+
+      <template #footer>
+        <el-button @click="resetSettings">恢复默认</el-button>
+        <el-button type="primary" @click="settingsVisible = false">完成</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -533,6 +596,80 @@ const contractLabel = (name, symbol) => {
   return `${n}（${s}）`
 }
 
+// ---- 交易设置：交易委托确认（下单 / 撤单 / 反手）、开仓自动止损止盈（存在 localStorage，各账号 / 调试模式共用）----
+// 默认全部需要确认、不自动止损止盈：用户主动关闭才会直接执行。
+// 下单确认 = 买多 / 卖空 / 平多 / 平空（含持仓行上的「平仓」）。
+const SETTINGS_KEY = 'trading.settings'
+const SETTINGS_VERSION = 2
+const GUARD_MAX_TICKS = 100000
+const GUARD_DEFAULT_STOP_TICKS = 20
+const GUARD_DEFAULT_PROFIT_TICKS = 20
+const CONFIRM_ITEMS = [
+  { key: 'order', label: '下单确认' },
+  { key: 'cancel', label: '撤单确认' },
+  { key: 'reverse', label: '反手确认' }
+]
+const defaultSettings = () => ({
+  confirm: Object.fromEntries(CONFIRM_ITEMS.map((i) => [i.key, true])),
+  guard: { enabled: false, stopLossTicks: GUARD_DEFAULT_STOP_TICKS, takeProfitTicks: GUARD_DEFAULT_PROFIT_TICKS }
+})
+
+const toTicks = (v, fallback) => {
+  const n = Number(v)
+  return Number.isInteger(n) && n >= 0 && n <= GUARD_MAX_TICKS ? n : fallback
+}
+
+// 读取并逐项校验：存储内容缺项 / 损坏 / 类型不对时，缺的部分用默认值，不会让页面报错
+const loadSettings = () => {
+  const base = defaultSettings()
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}
+    for (const i of CONFIRM_ITEMS) {
+      if (typeof saved.confirm?.[i.key] === 'boolean') base.confirm[i.key] = saved.confirm[i.key]
+    }
+    if (typeof saved.guard?.enabled === 'boolean') base.guard.enabled = saved.guard.enabled
+    base.guard.stopLossTicks = toTicks(saved.guard?.stopLossTicks, base.guard.stopLossTicks)
+    base.guard.takeProfitTicks = toTicks(saved.guard?.takeProfitTicks, base.guard.takeProfitTicks)
+    // v2 迁移：止盈跳数默认值由 0 改为 20，旧版本保存的 0 视为「未设置过」，升级为新默认值
+    if ((saved.version || 1) < SETTINGS_VERSION && base.guard.takeProfitTicks === 0) {
+      base.guard.takeProfitTicks = GUARD_DEFAULT_PROFIT_TICKS
+    }
+  } catch (error) {
+    // 存储被清理 / 内容损坏：用默认设置
+  }
+  return base
+}
+
+const settings = reactive(loadSettings())
+const settingsVisible = ref(false)
+
+watch(
+  settings,
+  () => {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings, version: SETTINGS_VERSION }))
+    } catch (error) {
+      // 存储不可用：本次会话内仍然有效，只是不会持久化
+    }
+  },
+  { deep: true }
+)
+
+const resetSettings = () => {
+  const d = defaultSettings()
+  Object.assign(settings.confirm, d.confirm)
+  Object.assign(settings.guard, d.guard)
+}
+
+// 当前生效的开仓止损 / 止盈跳数（没开启 / 两项都是 0 时为 null，下单不带这两个参数）
+const activeGuard = computed(() => {
+  const g = settings.guard
+  if (!g.enabled) return null
+  const stop = toTicks(g.stopLossTicks, 0)
+  const profit = toTicks(g.takeProfitTicks, 0)
+  return stop > 0 || profit > 0 ? { stopLossTicks: stop, takeProfitTicks: profit } : null
+})
+
 // ---- 常用合约：最近选择过的 N 个，存在 localStorage，下拉顶部的“常用”分组 ----
 // 存的是 vt_symbol（如 ag2612.SHFE），最近的在前、去重。
 // 各账号 / 调试模式共用一份：合约代码是公共的，换账号后不存在的合约会在显示时被过滤掉。
@@ -579,7 +716,7 @@ const contractGroups = computed(() => {
   const recentIds = new Set(recentOptions.value.map((c) => c.vt_symbol))
   const others = filteredContracts.value.filter((c) => !recentIds.has(c.vt_symbol))
   // 当前选中的合约必须在渲染列表里，否则输入框显示不出名称（会退化成 ag2612.SHFE 这样的原始值）：
-  // 它可能被只显示前 80 条截掉、或被搜索关键字过滤掉（默认选中持仓第一条 / 点“平仓”都会遇到）
+  // 它可能被只显示前 80 条截掉、或被搜索关键字过滤掉（默认选中持仓第一条会遇到）
   // 搜索中不追加：用户搜 IF 就只该看到匹配项（追加会混进无关的合约，还会让“没有匹配的合约”提示出不来）；
   // 此时输入框上的名称由 el-select 缓存的已选项提供，不受影响
   const sel = selectedSymbol.value
@@ -908,19 +1045,35 @@ const submitOrder = async (action) => {
     return
   }
 
-  try {
-    await ElMessageBox.confirm(
-      `${ACTION_TEXT[action]}　${contractLabel(contract.name, contract.symbol)}\n${priceMode.value === 'fixed' ? '限价' : PRICE_MODE_TEXT[priceMode.value] + '（限价单）'} ${price}　${volume} 手`,
-      '确认下单',
-      { confirmButtonText: '确认下单', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
-    )
-  } catch (error) {
-    return // 用户取消
+  // 只有开仓才带止损 / 止盈；平仓单不带
+  const guard = action.startsWith('open') ? activeGuard.value : null
+
+  if (settings.confirm.order) {
+    const guardText = guard
+      ? `\n自动${[guard.stopLossTicks ? `止损 ${guard.stopLossTicks} 跳` : '', guard.takeProfitTicks ? `止盈 ${guard.takeProfitTicks} 跳` : '']
+          .filter(Boolean)
+          .join('、')}（按成交均价）`
+      : ''
+    try {
+      await ElMessageBox.confirm(
+        `${ACTION_TEXT[action]}　${contractLabel(contract.name, contract.symbol)}\n${priceMode.value === 'fixed' ? '限价' : PRICE_MODE_TEXT[priceMode.value] + '（限价单）'} ${price}　${volume} 手${guardText}`,
+        '确认下单',
+        { confirmButtonText: '确认下单', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
+      )
+    } catch (error) {
+      return // 用户取消
+    }
   }
 
   ordering.value = true
   try {
-    const res = await placeOrder({ symbol: contract.vt_symbol, action, price, volume })
+    const res = await placeOrder({
+      symbol: contract.vt_symbol,
+      action,
+      price,
+      volume,
+      ...(guard ? { stopLossTicks: guard.stopLossTicks, takeProfitTicks: guard.takeProfitTicks } : {})
+    })
     if (res.success) {
       ElMessage.success(res.message || '委托已提交')
     } else {
@@ -975,6 +1128,17 @@ const orderStatusClass = (o) => {
 }
 
 const cancelOne = async (o) => {
+  if (settings.confirm.cancel) {
+    try {
+      await ElMessageBox.confirm(
+        `撤单　${o.symbol}　${o.direction}${o.offset}\n委托价 ${fmtPrice(o.price)}　已成 ${o.traded} / ${o.volume} 手`,
+        '确认撤单',
+        { confirmButtonText: '确认撤单', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
+      )
+    } catch (error) {
+      return // 用户取消
+    }
+  }
   try {
     const res = await cancelOrder(o.vt_orderid)
     if (res.success) {
@@ -1025,21 +1189,56 @@ const refreshAll = () => {
   refreshTrades()
 }
 
-// 持仓行上的“平仓”：选中该合约，填入可平手数和对手价，由用户确认价格后再点上方的“平多 / 平空”。
-// 对手价：平多是卖出，用买一价；平空是买入，用卖一价，更容易成交。
-const useForClose = async (p) => {
-  selectedSymbol.value = p.vt_symbol
-  priceMode.value = 'fixed' // 平仓入口会填入对手价这个具体数字，用指定价格显示
-  if (!filteredContracts.value.find((c) => c.vt_symbol === p.vt_symbol)) filterContracts(p.symbol)
-  onContractChange()
-  volumeInput.value = Math.max(1, Math.floor(p.available || p.volume))
-  await refreshQuote()
-  const q = quote.value
-  const price = p.direction === '多' ? q?.bid_price : q?.ask_price
-  priceInput.value = price || q?.last_price || null
-  ElMessage.info(
-    `已选中 ${contractLabel(p.name, p.symbol)}，限价 ${priceInput.value || '待填'}、${volumeInput.value} 手；确认后点上方的「${p.direction === '多' ? '平多' : '平空'}」`
-  )
+// 持仓行上的“平仓”：直接二次确认后平掉该持仓的全部可平手数，不再经过上方下单面板。
+// 对手价：平多是卖出，用买一价；平空是买入，用卖一价，更容易成交。价格拿不到时不允许发起，避免盲目下单。
+const closePosition = async (p) => {
+  const volume = Math.floor(Number(p.available) || 0)
+  if (volume < 1) {
+    ElMessage.warning(`${contractLabel(p.name, p.symbol)} 的持仓都被挂单占用，没有可平手数，请先撤销相关委托`)
+    return
+  }
+  // 平仓要用最新盘口，先确保订阅并取到这个合约的行情
+  let q = null
+  try {
+    const res = await getQuote(p.vt_symbol)
+    if (res.success) q = res.data
+  } catch (error) {
+    // 走下面的“拿不到行情”提示
+  }
+  const price = q ? (p.direction === '多' ? q.bid_price : q.ask_price) : null
+  if (!price) {
+    ElMessage.warning('暂时没有该合约的盘口行情，无法平仓，请稍后再试（非交易时段没有行情）')
+    return
+  }
+  const action = p.direction === '多' ? 'close_long' : 'close_short'
+
+  if (settings.confirm.order) {
+    try {
+      await ElMessageBox.confirm(
+        `${ACTION_TEXT[action]}　${contractLabel(p.name, p.symbol)}\n对手价（限价单） ${price}　${volume} 手`,
+        '确认平仓',
+        { confirmButtonText: '确认平仓', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
+      )
+    } catch (error) {
+      return // 用户取消
+    }
+  }
+
+  ordering.value = true
+  try {
+    const res = await placeOrder({ symbol: p.vt_symbol, action, price, volume })
+    if (res.success) {
+      ElMessage.success(res.message || '平仓委托已提交')
+    } else {
+      ElMessage.error(res.message || '平仓失败')
+    }
+    refreshAll()
+  } catch (error) {
+    console.error('平仓错误:', error)
+    ElMessage.error('平仓请求失败，请检查后端连接')
+  } finally {
+    ordering.value = false
+  }
 }
 
 // 反手：先平掉该持仓，平仓【全部成交】后才反向开同样手数。
@@ -1065,18 +1264,20 @@ const submitReverse = async (p) => {
   const price = p.direction === '多' ? q.bid_price : q.ask_price
   const toSide = p.direction === '多' ? '空' : '多'
 
-  try {
-    await ElMessageBox.confirm(
-      `反手　${contractLabel(p.name, p.symbol)}\n` +
-        `第 1 步：平 ${p.direction} ${p.volume} 手，限价 ${price}\n` +
-        `第 2 步：开 ${toSide} ${p.volume} 手，限价 ${price}\n\n` +
-        `注意：只有第 1 步【全部成交】后才会自动执行第 2 步。\n` +
-        `如果第 1 步没有成交或被撤销，不会开反向仓。`,
-      '确认反手',
-      { confirmButtonText: '确认反手', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
-    )
-  } catch (error) {
-    return // 用户取消
+  if (settings.confirm.reverse) {
+    try {
+      await ElMessageBox.confirm(
+        `反手　${contractLabel(p.name, p.symbol)}\n` +
+          `第 1 步：平 ${p.direction} ${p.volume} 手，限价 ${price}\n` +
+          `第 2 步：开 ${toSide} ${p.volume} 手，限价 ${price}\n\n` +
+          `注意：只有第 1 步【全部成交】后才会自动执行第 2 步。\n` +
+          `如果第 1 步没有成交或被撤销，不会开反向仓。`,
+        '确认反手',
+        { confirmButtonText: '确认反手', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
+      )
+    } catch (error) {
+      return // 用户取消
+    }
   }
 
   ordering.value = true

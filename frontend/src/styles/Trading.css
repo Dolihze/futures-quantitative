@@ -744,6 +744,27 @@
 /* 左列标题行里有开关（24px 高），右列标题行只有文字（21px 高）：统一成相同高度，两个标题文字才真正对齐 */
 .trade-col .section-header { min-height: 24px; }
 
+/* 「下单交易」标题右侧的设置（齿轮）按钮：只有图标，不带边框，悬停变主题色 */
+.settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.2s, background 0.2s;
+}
+.settings-btn:hover {
+  color: var(--primary);
+  background: rgba(var(--primary-rgb), 0.12);
+}
+.settings-btn svg { width: 18px; height: 18px; }
+
 /* 下单面板：下单面板和三个表格面板同高（--trade-panel-height）。
    内容区 = 266 - 2（边框）- 24（内边距）= 240px：表单区（flex: 1，吃掉剩余高度）+ 16px 间隙 + 48px 按钮行。
    表单区里左列 3 个控件均分高度，右侧信息框同高，整体填满卡片。 */

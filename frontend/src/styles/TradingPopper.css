@@ -97,3 +97,48 @@
   border-top-color: transparent;
   border-left-color: transparent;
 }
+/* 交易设置弹窗（el-dialog 通过 teleport 挂到 body，必须以非 scoped 方式引入；全部以 .trade-settings-dialog 开头避免污染其它页面） */
+.trade-settings-dialog .el-dialog__body {
+  padding-left: 15px;
+  padding-right: 10px;
+}
+
+.trade-settings-dialog .el-dialog__body {
+  padding-top: 8px;
+}
+
+.trade-settings-dialog .settings-section + .settings-section {
+  margin-top: 12px;
+}
+
+.trade-settings-dialog .settings-title {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+
+.trade-settings-dialog .settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 38px;
+}
+
+/* 分组标题行（左侧标题，右侧开关）和子项：子项文字向右缩进，表示隶属于上面的标题 */
+.trade-settings-dialog .settings-row-head { min-height: 32px; }
+.trade-settings-dialog .settings-row-sub .settings-label { padding-left: 20px; }
+
+.trade-settings-dialog .settings-row.is-disabled .settings-label {
+  color: var(--text-muted);
+}
+
+.trade-settings-dialog .settings-label {
+  font-size: 14px;
+  color: var(--text-option);
+}
+
+/* 小号数字框：减号 / 加号在输入框两侧；宽度和右侧开关的视觉重量相称 */
+.trade-settings-dialog .settings-number {
+  width: 110px;
+}
+
