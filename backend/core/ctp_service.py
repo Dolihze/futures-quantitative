@@ -735,6 +735,16 @@ def my_ready():
     return True, ""
 
 
+def my_data_ready():
+    """当前交易账号的合约、持仓、当日委托 / 成交是否都已加载完（重启恢复反网格轮次的前提）。
+
+    恢复要和账户真实持仓、当日成交对账，数据没加载完就对账会把「还没到」当成「已被平掉」。"""
+    s = _session
+    if not s or s.closed or not is_connected():
+        return False
+    return bool(s.contracts_ready and s.history_ready and s.engine.get_all_accounts())
+
+
 def monitor_contract(vt_symbol):
     """监控会话里的合约信息（用来在主会话合约未就绪时兜底判断）。没有返回 None。"""
     s = _monitor_session
@@ -1530,6 +1540,39 @@ def my_fill_avg(vt_orderids):
     if vol <= 0:
         return None, 0
     return amount / vol, vol
+
+
+def my_close_trades(vt_symbol, side, since_ts, exclude_orderids=()):
+    """主账号某合约、某持仓方向（'多' / '空'）上，since_ts 之后的【平仓】成交，排除 exclude_orderids 里的委托。
+
+    用来识别「外部平仓」：手动在别的终端 / 手机上平仓、或其他策略的平仓。CTP 会把同一账号所有会话的
+    成交都推给本会话（包括其他终端发出的），它们的 vt_orderid 不在本程序任何策略登记的委托号里。
+
+    返回 [{"vt_tradeid", "vt_orderid", "volume", "price", "ts"}, ...]，按成交时间升序。
+    成交时间缺失的成交取不到时间，无法判断是否在 since_ts 之后，保守地不返回（宁可漏报不可误扣）。
+    会话未连接返回 None（和「没有外部平仓」区分开，调用方不能把断连当成没有）。"""
+    s = _session
+    if not s or s.closed or not is_connected():
+        return None
+    from vnpy.trader.constant import Direction, Offset
+    # 持仓方向「多」被平 = 卖出平仓（成交方向 SHORT）；持仓方向「空」被平 = 买入平仓（成交方向 LONG）
+    close_dir = Direction.SHORT if side == "多" else Direction.LONG
+    skip = set(exclude_orderids)
+    out = []
+    for t in s.engine.get_all_trades():
+        if t.vt_symbol != vt_symbol or t.direction != close_dir:
+            continue
+        if t.offset in (Offset.OPEN, Offset.NONE) or not t.volume:
+            continue                        # 只要平仓类（平 / 平今 / 平昨）
+        if t.vt_orderid in skip:
+            continue
+        ts = t.datetime.timestamp() if t.datetime else None
+        if ts is None or ts < since_ts:
+            continue
+        out.append({"vt_tradeid": t.vt_tradeid, "vt_orderid": t.vt_orderid,
+                    "volume": t.volume, "price": t.price, "ts": ts})
+    out.sort(key=lambda x: x["ts"])
+    return out
 
 
 def last_price(vt_symbol):

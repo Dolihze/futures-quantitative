@@ -158,6 +158,11 @@
         <section class="control-panel start-panel">
           <h3>启动</h3>
 
+          <p v-if="restoredRounds.length" class="hint warn-text">
+            已接管上次遗留的反网格持仓：{{ restoredRounds.map((r) => `${r.symbol}${r.side}${r.volume}手`).join('、') }}
+            （只做止损 / 收盘平仓，不再加仓）。
+          </p>
+
           <template v-if="!running">
             <el-button type="success" size="large" style="width: 100%"
                        :disabled="!monitorOn || !anyStrategyOn || !startReady" :loading="busy" @click="handleStart">
@@ -616,13 +621,16 @@ const handleStart = async () => {
   }
 }
 
+// 软件重启后从数据库恢复、已被接管的反网格持仓（仍在持仓中的）
+const restoredRounds = computed(() => (status.value?.anti_grid_rounds || []).filter((r) => r.restored && r.volume > 0))
+
 // 停止跟单只是不再开新轮；反网格已有的持仓仍由止损 / 收盘规则（11:30、15:00、23:00）管理，直至平仓
 const gridHoldingRounds = () => (status.value?.anti_grid_rounds || []).filter((r) => r.volume > 0)
 
 const handleStop = async () => {
   const held = gridHoldingRounds()
   const tip = held.length
-    ? `确认停止跟单？停止后不再开新轮，反网格已有的 ${held.length} 笔持仓（${held.map((r) => `${r.symbol}${r.side}${r.volume}手`).join('、')}）`
+    ? `确认停止跟单？停止后不再开新轮，反网格已有的 ${held.length} 笔持仓（${held.map((r) => `${r.symbol}${r.side}${r.volume}手${r.restored ? '[重启恢复]' : ''}`).join('、')}）`
       + '仍会按止损 / 收盘规则继续管理，直至平仓。'
     : '确认停止跟单？'
   try {

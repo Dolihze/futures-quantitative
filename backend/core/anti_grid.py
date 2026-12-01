@@ -31,6 +31,12 @@ STOP_TICKS_MIN, STOP_TICKS_MAX = 1, 1000
 VOLUME_MIN, VOLUME_MAX = 1, 10000
 
 POLL_SECONDS = 1.0          # 监控线程轮询最新价的间隔
+# 对账时账户持仓连续为空多少个轮询周期才认定「已被手动平掉」（防止持仓回报短暂缺失时误结束本轮）
+RECONCILE_EMPTY_TICKS = 2
+RECONCILE_GRACE_SECONDS = 3.0   # 本轮刚有成交登记后的对账宽限期（持仓回报可能稍晚于成交回报）
+# 外部平仓的时间下限 = 本轮首次开仓成交的登记时间 - 这个余量。CTP 成交时间只精确到秒（带中国时区），
+# 本机时钟与交易所也可能有偏差：余量太小会漏掉紧跟首单的外部平仓，太大只会把「首单前几秒的外部平仓」误计入
+EXT_CLOSE_TS_SLACK = 5.0
 # 同一轮连续加仓失败（资金不足 / 柜台拒单 / 未成交）多少次后，暂停本轮后续加仓。
 # 不暂停的话价格停在触发价之上时每个轮询周期都会再发一次必败的委托（刷屏、刷柜台风控）；
 # 暂停只影响加仓，止损和收盘平仓不受影响
@@ -139,6 +145,45 @@ class Round:
         self.last_add_try = 0.0           # 上次尝试加仓的时间，用于失败后退避
         self.created = time.time()
         self.close_deadline = next_close_deadline(self.created)   # 到这一刻仍未止损就全部平仓
+        self.empty_ticks = 0              # 连续几次对账发现账户无持仓（见 AntiGrid._reconcile）
+        self.last_fill_ts = 0.0           # 最近一次登记成交（开仓 / 平仓部分成交）的时间，对账要避开这段时间
+        # ---- 成交台账：区分「本策略自己的成交」与「外部成交（手动 / 其他策略）」----
+        self.order_ids = set()            # 本轮自己下的全部委托号（开仓 + 加仓 + 平仓），用来排除自己的平仓成交
+        self.first_fill_ts = None         # 本轮首次开仓成交登记的时间：只有它之后的外部平仓才可能平到本轮的仓
+        self.ext_closed_seen = set()      # 已计入的外部平仓成交号（vt_tradeid），防止重复扣减
+        self.ext_closed = 0               # 已确认被外部平掉并从记账里扣除的手数（仅用于展示 / 日志）
+
+        self.restored = False             # 是否是软件重启后从数据库恢复出来的（界面标注用）
+
+    # ---- 持久化（见 round_store.py）：只存重启后接管仓位所必需的字段 ----
+    def to_dict(self):
+        return {
+            "symbol": self.symbol, "step_ticks": self.step_ticks, "stop_ticks": self.stop_ticks,
+            "volume": self.volume, "tick": self.tick, "base": self.base, "level": self.level,
+            "entries": [[p, v] for p, v in self.entries],
+            "created": self.created, "close_deadline": self.close_deadline,
+            "first_fill_ts": self.first_fill_ts, "add_paused": self.add_paused,
+            "order_ids": sorted(self.order_ids), "ext_closed_seen": sorted(self.ext_closed_seen),
+            "ext_closed": self.ext_closed,
+        }
+
+    @classmethod
+    def from_dict(cls, vt_symbol, sign, d):
+        r = cls(vt_symbol, d["symbol"], int(sign), int(d["step_ticks"]), int(d["stop_ticks"]),
+                int(d["volume"]), float(d["tick"]))
+        r.phase = PHASE_LIVE
+        r.base = d.get("base")
+        r.level = int(d.get("level") or 0)
+        r.entries = [(float(p), int(v)) for p, v in d.get("entries") or []]
+        r.created = float(d.get("created") or time.time())
+        r.close_deadline = float(d.get("close_deadline") or next_close_deadline(r.created))
+        r.first_fill_ts = d.get("first_fill_ts")
+        r.add_paused = bool(d.get("add_paused"))
+        r.order_ids = set(d.get("order_ids") or [])
+        r.ext_closed_seen = set(d.get("ext_closed_seen") or [])
+        r.ext_closed = int(d.get("ext_closed") or 0)
+        r.restored = True
+        return r
 
     @property
     def side_text(self):
@@ -174,11 +219,14 @@ class AntiGrid:
     name = "anti_grid"
     label = "反网格跟单"
 
-    def __init__(self, ctp, log, new_record, paused=None):
+    def __init__(self, ctp, log, new_record, paused=None, store=None):
         self.ctp = ctp                    # 提供 my_contract / follow_price / last_price / send_limit_order / my_order ...
         self.log = log                    # log(msg, level)
         self.new_record = new_record      # 写跟单记录
         self.paused = paused or (lambda: "")   # 引擎当前的暂停原因（非空 = 暂停），暂停时不再新开 / 加仓
+        # 轮次持久化（round_store 模块，或测试用的假对象）。None = 不落库（纯内存，旧行为）
+        self.store = store
+        self.restoring = False            # 正在从数据库恢复：期间不处理新信号，避免和接管 / 对账打架
         self._lock = threading.RLock()
         self.rounds = {}                  # (vt_symbol, sign) -> Round
         self._thread = None
@@ -217,6 +265,143 @@ class AntiGrid:
         with self._lock:
             self.params = dict(params)      # 仅对之后新开的轮次生效；已在跑的轮次保持自己的参数
 
+    # ------------------------------------------------------------------ 持久化 / 重启恢复
+    def _account(self):
+        """当前交易账号 (broker, username)；没有返回 None。落库 / 恢复都按它隔离。"""
+        try:
+            return self.ctp.current_user()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _persist(self, r):
+        """把轮次当前状态写库；轮次已结束则删除记录。数据库出错只打印，绝不影响下单 / 止损。"""
+        if self.store is None:
+            return
+        acc = self._account()
+        if not acc:
+            return
+        try:
+            with self._lock:
+                phase = r.phase
+                payload = r.to_dict() if phase == PHASE_LIVE and r.held() > 0 else None
+            if phase == PHASE_DONE or (phase == PHASE_LIVE and payload is None):
+                self.store.remove(acc[0], acc[1], r.vt_symbol, r.sign)      # 已结束 / 已无持仓：删记录
+            elif payload is not None:
+                self.store.save(acc[0], acc[1], r.vt_symbol, r.sign, payload)
+            # PHASE_OPENING（首单还没成交）不落库：没有仓位就没有东西需要接管
+        except Exception as e:  # noqa: BLE001
+            print(f"[Copy] 反网格轮次落库异常: {type(e).__name__}: {e}")
+
+    def restore(self):
+        """软件重启后，从数据库恢复上次未结束的轮次并接管（自动，不需要人工确认）。返回恢复的轮次数。
+
+        必须在【交易账号已登录、合约与当日成交都加载完】之后调用（见 CopyEngine.restore_rounds）。
+
+        恢复流程（涉及真实仓位，每一步都偏保守）：
+          1. 只恢复【同一个交易账号】的记录；账号不同的记录原样保留，不碰。
+          2. 已过收盘平仓时点的轮次（例如昨晚的单今天才重启）：直接把账户里对应的仓位平掉，
+             数量取 min(记账手数, 账户可平手数)，不会多平别人的仓位；之后结束本轮并删库。
+          3. 其余轮次：先和账户对账（外部平仓台账 + 持仓下限），再接管；
+             账户里已经没有仓位的，结束本轮并删库，不接管。
+          4. 恢复的轮次只做止损 / 收盘平仓，不再加仓（本轮 add_paused=True）：重启期间行情已变，
+             原来的加仓级别不再可靠，而且账户状态未必和记账一致。
+          5. 监控线程拉起，之后和正常轮次一样管理。"""
+        if self.store is None:
+            return 0
+        acc = self._account()
+        if not acc:
+            return 0
+        saved = self.store.load(acc[0], acc[1])
+        if not saved:
+            return 0
+        restored = []
+        with self._lock:
+            self.restoring = True
+        try:
+            now = time.time()
+            for item in saved:
+                key = (item["vt_symbol"], item["sign"])
+                with self._lock:
+                    live = self.rounds.get(key)
+                    if live and live.phase != PHASE_DONE:
+                        continue            # 本次运行里这个合约方向已经有一轮了（极少见），以内存为准
+                try:
+                    r = Round.from_dict(item["vt_symbol"], item["sign"], item["data"])
+                except (KeyError, TypeError, ValueError) as e:
+                    self.log(f"反网格恢复：{item['vt_symbol']} 的记录已损坏，已忽略（{e}）", "error")
+                    self.store.remove(acc[0], acc[1], item["vt_symbol"], item["sign"])
+                    continue
+                if r.held() <= 0:
+                    self.store.remove(acc[0], acc[1], item["vt_symbol"], item["sign"])
+                    continue
+                with self._lock:
+                    self.rounds[key] = r
+                self.log(f"反网格恢复：{r.symbol} {r.side_text}单 记账 {r.held()} 手，均价 {r.avg():g}"
+                         f"（上次运行遗留，开始核对账户）", "warn")
+
+                if now >= r.close_deadline:
+                    # 已过收盘平仓时点：按规则必须平掉。_close_all 会按账户可平手数取小，失败则下个轮询周期继续重试
+                    self.log(f"反网格恢复：{r.symbol} {r.side_text}单已过收盘平仓时点，直接平仓", "warn")
+                    r.add_paused = True
+                    self._close_all(r, "重启恢复·收盘平仓")
+                    self._persist(r)
+                    if r.phase != PHASE_DONE:
+                        restored.append(r)      # 没平完（取不到价格 / 可平不足等）：留给监控线程继续重试
+                    continue
+
+                # 未到收盘时点：先对账再接管。外部平仓台账需要首次开仓时间，恢复出来的就有
+                if self._apply_external_closes(r):
+                    self._persist(r)
+                    continue
+                if self._check_gone(r):
+                    self._persist(r)
+                    continue
+                r.add_paused = True              # 恢复的轮次只止损 / 收盘，不再加仓
+                self._persist(r)
+                restored.append(r)
+        finally:
+            with self._lock:
+                self.restoring = False
+        if restored:
+            self._ensure_monitor()
+            for r in restored:
+                self.log(f"反网格已接管 {r.symbol} {r.side_text}单 {r.held()} 手（均价 {r.avg():g}，"
+                         f"止损价 {r.stop():g}）：只做止损 / 收盘平仓，不再加仓", "warn")
+        return len(restored)
+
+    def _check_gone(self, r):
+        """恢复时的一次性核对：账户里该合约该方向已经完全没有仓位 -> 记账作废，结束本轮。返回是否已结束。
+
+        恢复时不做防抖：此时合约与当日成交都已加载完，持仓是准的；并且只在 real == 0 时才判定
+        （0 < real < 记账的情况交给 _reconcile 的持仓下限逻辑和外部平仓台账，在接管后的监控周期里处理）。"""
+        try:
+            if not self.ctp.is_connected():
+                return False
+            real = self.ctp.my_position_volume(r.vt_symbol, r.side_text)
+        except Exception:  # noqa: BLE001
+            return False
+        if real > 0:
+            return False
+        with self._lock:
+            held = r.held()
+            r.entries = []
+            r.phase = PHASE_DONE
+        self.log(f"反网格恢复：{r.symbol} {r.side_text}单账户里已无持仓（停机期间已被平掉），"
+                 f"记账 {held} 手作废，不接管", "warn")
+        self.new_record(symbol=r.symbol, src_action="-", action=r.close_action, volume=held,
+                        status="已结束", message="[反网格] 重启恢复：账户已无持仓，记账作废")
+        return True
+
+    def _ensure_monitor(self):
+        """确保监控线程在跑（恢复的轮次需要它做止损 / 收盘；不需要 accepting，只管理已有持仓）。"""
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stop_evt = threading.Event()
+        self._thread = threading.Thread(target=self._monitor, args=(self._stop_evt,),
+                                        daemon=True, name="anti-grid")
+        self._thread.start()
+
     def occupied(self, vt_symbol, side_text):
         """反网格当前占用的某合约某方向（'多' / '空'）持仓手数。
 
@@ -244,7 +429,7 @@ class AntiGrid:
             return [{
                 "symbol": r.symbol, "side": r.side_text, "phase": r.phase,
                 "volume": r.held(), "base": r.base, "avg": r.avg(), "stop": r.stop(),
-                "level": r.level, "add_paused": r.add_paused,
+                "level": r.level, "add_paused": r.add_paused, "restored": r.restored,
             } for r in self.rounds.values() if r.phase != PHASE_DONE]
 
     # ------------------------------------------------------------------ 信号入口
@@ -255,8 +440,8 @@ class AntiGrid:
         sign = 1 if src_action == "open_long" else -1
         key = (sig["vt_symbol"], sign)
         with self._lock:
-            if not self.accepting:
-                return
+            if not self.accepting or self.restoring:
+                return                      # 恢复进行中：先让旧轮次对账 / 接管完，再处理新信号，避免新旧同方向轮次冲突
             r = self.rounds.get(key)
             if r and r.phase != PHASE_DONE:
                 return                      # 该合约该方向已有一轮在跑，对方后续加仓不理会
@@ -309,6 +494,7 @@ class AntiGrid:
             return
         with self._lock:
             r.phase = PHASE_LIVE
+        self._persist(r)                    # 首单成交、轮次进入持仓管理：落库，重启后才能接管
         self.log(f"{r.symbol} 反网格{r.side_text}单已开：首单价 {r.base:g}，"
                  f"每 {r.step_ticks} 跳加 {r.volume} 手，均价不利 {r.stop_ticks} 跳止损（止损价 {r.stop():g}）", "warn")
 
@@ -360,6 +546,8 @@ class AntiGrid:
         """下一笔开仓单并登记实际成交。返回是否有成交。"""
         res = self.ctp.send_limit_order(r.vt_symbol, r.open_action, price, vol)
         ids = res.get("vt_orderids") or []
+        with self._lock:
+            r.order_ids.update(ids)         # 先登记再等成交：自己的委托号任何时候都不能被当成外部成交
         label = "首单" if first else f"第 {r.level + 1} 次加仓"
         rec_kw = dict(symbol=r.symbol, action=r.open_action, volume=vol, price=price, vt_orderids=ids)
         if src:
@@ -385,10 +573,14 @@ class AntiGrid:
         fill = avg or price
         with self._lock:
             r.entries.append((fill, int(traded)))
+            r.last_fill_ts = time.time()
+            if r.first_fill_ts is None:
+                r.first_fill_ts = time.time()
             if first:
                 r.base = fill
             else:
                 r.level += 1
+        self._persist(r)                    # 加仓后记账手数 / 均价 / 委托号变了：立刻落库（首单时 phase 还是 OPENING，会跳过）
         status = "已成交" if traded >= vol else "部分成交"
         self.new_record(status=status, traded=traded,
                         message=f"[反网格{label}] 成交 {traded:g}/{vol} 手 @ {fill:g}", **rec_kw)
@@ -409,6 +601,7 @@ class AntiGrid:
                 self.log(f"{r.symbol} 反网格{reason}：可平手数为 0（本轮持仓 {want} 手），本轮结束", "warn")
                 with self._lock:
                     r.phase = PHASE_DONE
+                self._persist(r)
                 return
             price, perr = self.ctp.follow_price(r.vt_symbol, r.close_action, "market")
             if price is None:
@@ -417,6 +610,8 @@ class AntiGrid:
                 return
             res = self.ctp.send_limit_order(r.vt_symbol, r.close_action, price, vol)
             ids = res.get("vt_orderids") or []
+            with self._lock:
+                r.order_ids.update(ids)     # 自己的平仓单也要登记，否则会被当成外部平仓重复扣减
             rec_kw = dict(symbol=r.symbol, src_action="-", action=r.close_action, volume=vol,
                           price=price, vt_orderids=ids)
             if not res.get("success"):
@@ -432,6 +627,8 @@ class AntiGrid:
                 else:
                     # 部分成交：按比例扣掉已平的，保留剩余继续下一周期处理
                     r.entries = _shrink(r.entries, int(traded))
+                r.last_fill_ts = time.time()
+            self._persist(r)                # 平完删记录；只平了一部分则更新剩余记账
             status = "已成交" if traded >= vol else "部分成交"
             self.new_record(status=status, traded=traded,
                             message=f"[反网格{reason}] 平仓成交 {traded:g}/{vol} 手", **rec_kw)
@@ -466,6 +663,11 @@ class AntiGrid:
         for r in rounds:
             if r.phase != PHASE_LIVE:
                 continue
+            # 先和账户真实持仓对账：手动平掉 / 减仓后，不能再按记账手数继续加仓、止损。
+            # 对账认为本轮已结束、或读到空仓但还在防抖确认中（r.empty_ticks > 0）时，本周期都不对这一轮做任何动作
+            # 先看成交台账（外部平仓），再用持仓下限兜底
+            if self._apply_external_closes(r) or self._reconcile(r) or r.empty_ticks > 0:
+                continue
             # 收盘平仓：只比较「现在是否已过本轮的截止时刻」，不依赖恰好落在某一分钟内
             if now >= r.close_deadline:
                 self._close_all(r, "收盘平仓")
@@ -482,6 +684,143 @@ class AntiGrid:
             if not paused:
                 self._maybe_add(r, last)
 
+    def _apply_external_closes(self, r):
+        """成交台账：识别「外部平仓」（手动在别的终端平仓、或其他策略平仓），从本轮记账里扣掉。返回 True 表示本轮已结束。
+
+        CTP 的持仓是按（合约，方向）汇总的，没法给某几手仓位打标记；但每一笔【成交】都有委托号。
+        本轮自己下的委托号都登记在 r.order_ids 里，所以：
+
+            同合约、平本轮这个方向、成交时间晚于本轮首次开仓、且委托号不在本策略任何轮次登记的委托里
+            = 外部平仓。
+
+        外部平仓平掉的手数无法分辨是平的哪几手，最保守地先扣【本轮】记账（其他轮次不动）：
+        记账偏小只会少平，不会多平别人的仓位；扣到 0 就结束本轮，不再加仓 / 止损。
+
+        与 _reconcile（持仓下限）的分工：本函数直接看成交，所以即使账户里还混着别的策略 / 手工的同方向仓位
+        （持仓数量仍然够覆盖记账）也能发现；_reconcile 作为兜底，覆盖「成交回报缺失 / 重启后丢台账」的情况。
+
+        已计入的成交号记在 r.ext_closed_seen 里，不会重复扣。"""
+        with self._lock:
+            if r.phase != PHASE_LIVE or r.closing or r.first_fill_ts is None:
+                return False
+            if r.held() <= 0:
+                return False
+            mine = set()
+            for o in self.rounds.values():     # 同合约同方向各轮次自己的委托号都要排除（平仓成交也是自己的）
+                if o.vt_symbol == r.vt_symbol and o.side_text == r.side_text:
+                    mine |= o.order_ids
+            since = r.first_fill_ts - EXT_CLOSE_TS_SLACK
+        try:
+            trades = self.ctp.my_close_trades(r.vt_symbol, r.side_text, since, mine)
+        except Exception:  # noqa: BLE001  查不到就当作「不知道」，不扣减
+            return False
+        if not trades:                         # None（未连接）或没有外部平仓
+            return False
+
+        fresh = [t for t in trades if t["vt_tradeid"] not in r.ext_closed_seen]
+        if not fresh:
+            return False
+        with self._lock:
+            if r.phase != PHASE_LIVE or r.closing:
+                return False
+            before = r.held()
+            total = 0
+            for t in fresh:
+                r.ext_closed_seen.add(t["vt_tradeid"])
+                total += int(t["volume"])
+            cut = min(total, before)
+            if cut <= 0:
+                return False
+            r.entries = _shrink(r.entries, cut)
+            r.ext_closed += cut
+            left = r.held()
+            if left <= 0:
+                r.phase = PHASE_DONE
+            r.last_fill_ts = time.time()       # 刚发生成交：给持仓回报一小段宽限期，_reconcile 暂不介入
+        self._persist(r)                       # 记账手数 / 已计入成交号变了：落库（结束则删记录）
+        if left <= 0:
+            self.log(f"{r.symbol} 反网格{r.side_text}单：检测到外部平仓 {total} 手（非本策略下的单），"
+                     f"本轮 {before} 手记账已清零，本轮结束，不再加仓 / 止损", "warn")
+            self.new_record(symbol=r.symbol, src_action="-", action=r.close_action, volume=before,
+                            status="已结束", message=f"[反网格] 检测到外部平仓 {total} 手（手动 / 其他来源），本轮结束")
+            return True
+        self.log(f"{r.symbol} 反网格{r.side_text}单：检测到外部平仓 {total} 手（非本策略下的单），"
+                 f"本轮记账由 {before} 手下调为 {left} 手继续管理", "warn")
+        return False
+
+    def _reconcile(self, r):
+        """把本轮记账手数与账户真实持仓对账。返回 True 表示本轮已结束（调用方不要再对它做任何动作）。
+
+        账户里同合约同方向的持仓是【混合】的：除了本策略各轮次，还可能有反向跟单、手工开的仓位。
+        所以不能用「该方向持仓是否为 0」或「持仓是否等于记账手数」判断，只能用一个**下限**：
+
+            本策略在该合约该方向的全部记账手数之和 = booked
+            账户真实持仓 real >= booked  -> 无法判断（别的策略 / 手工仓位可能顶替了差额），保持不动
+            账户真实持仓 real <  booked  -> 至少有 booked - real 手一定已被平掉（手动或别处），
+                                            这部分记账是虚的，必须从记账里扣掉
+
+        扣减时，这 booked - real 手最保守地全部算在【本轮自己】头上（其他轮次的记账保持不动）：
+        多扣只会让止损平得少、少平的部分账户里本来就没有；绝不会多平别人的仓位。
+        本轮被扣到 0 就结束，不再加仓 / 止损。
+
+        防误判：
+          * 账户未连接时不对账（此时持仓查询返回 0，不能当成已平仓）；
+          * 「real < booked」必须连续出现 RECONCILE_EMPTY_TICKS 次才算数，防止持仓回报短暂缺失；
+          * 刚有成交登记后 RECONCILE_GRACE_SECONDS 秒内不对账（持仓回报可能晚于成交回报）；
+          * 本轮正在下单 / 平仓时不对账，避免和成交回报的登记打架。"""
+        with self._lock:
+            if r.phase != PHASE_LIVE or r.closing:
+                return False
+            held = r.held()
+            if held <= 0:
+                return False
+            # 刚成交后持仓回报可能稍晚于成交回报，给一小段宽限期，期间不对账
+            if time.time() - r.last_fill_ts < RECONCILE_GRACE_SECONDS:
+                return False
+            # 本策略在同合约同方向的全部记账（含正在平仓 / 下单中的轮次，保守按占用计）
+            booked = sum(o.held() for o in self.rounds.values()
+                         if o.vt_symbol == r.vt_symbol and o.side_text == r.side_text and o.phase != PHASE_DONE)
+        try:
+            if not self.ctp.is_connected():
+                r.empty_ticks = 0
+                return False
+            real = self.ctp.my_position_volume(r.vt_symbol, r.side_text)
+        except Exception:  # noqa: BLE001  查询异常按「不知道」处理，不能当成已平仓
+            r.empty_ticks = 0
+            return False
+
+        if real >= booked:
+            r.empty_ticks = 0               # 持仓足够覆盖记账：可能混有别的策略 / 手工仓位，无法判断，不动
+            return False
+
+        r.empty_ticks += 1
+        if r.empty_ticks < RECONCILE_EMPTY_TICKS:
+            return False                    # 防抖：再确认一次，本周期调用方也会跳过这一轮的动作
+        r.empty_ticks = 0
+
+        deficit = booked - real             # 至少这么多手已不在账户里
+        with self._lock:
+            if r.phase != PHASE_LIVE or r.closing:
+                return False
+            held = r.held()
+            cut = min(deficit, held)
+            if cut <= 0:
+                return False
+            r.entries = _shrink(r.entries, cut)
+            left = r.held()
+            if left <= 0:
+                r.phase = PHASE_DONE
+        self._persist(r)
+        if left <= 0:
+            self.log(f"{r.symbol} 反网格{r.side_text}单：账户持仓（{real} 手）已少于反网格记账（{booked} 手），"
+                     f"判定本轮 {held} 手已被手动平掉，本轮结束，不再加仓 / 止损", "warn")
+            self.new_record(symbol=r.symbol, src_action="-", action=r.close_action, volume=held,
+                            status="已结束", message="[反网格] 账户持仓不足记账手数（手动平仓），本轮结束")
+            return True
+        self.log(f"{r.symbol} 反网格{r.side_text}单：账户持仓（{real} 手）少于反网格记账（{booked} 手），"
+                 f"判定已被手动减仓 {cut} 手，本轮记账由 {held} 手下调为 {left} 手继续管理", "warn")
+        return False
+
     def _add_failed(self, r):
         """加仓失败（资金不足 / 拒单 / 未成交）：累计次数，达到上限就暂停本轮加仓，只记一条日志。"""
         with self._lock:
@@ -489,6 +828,7 @@ class AntiGrid:
             if r.add_fails < ADD_FAIL_LIMIT or r.add_paused:
                 return
             r.add_paused = True
+        self._persist(r)
         self.log(f"{r.symbol} 反网格连续 {ADD_FAIL_LIMIT} 次加仓失败，已暂停本轮后续加仓"
                  f"（当前持仓 {r.held()} 手仍按止损 / 收盘规则管理，如因资金不足请补充资金后手动处理）", "error")
 

@@ -108,6 +108,7 @@ def init_runtime():
     routes_init_runtime()
     copy_trading.engine.load_saved_config()   # 恢复上次保存的跟单配置
     copy_trading.engine.load_saved_logs()     # 恢复历史运行日志（并清理 30 天前的）
+    copy_trading.round_store.purge_old()      # 清理遗留很久的反网格轮次记录（登录后由 restore_rounds_async 恢复未结束的）
 
 
 class _SafeStream:

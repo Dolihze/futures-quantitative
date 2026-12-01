@@ -36,6 +36,28 @@ class FakeCtp:
         self.fill = True                     # 下单是否立刻成交
         self.fill_price = None               # 真实成交价（None = 等于委托价）
         self.fills = {}                      # vt_orderid -> (成交均价, 手数)
+        self.close_trades = []               # 平仓成交台账：{"vt_symbol","side","vt_tradeid","vt_orderid","volume","price","ts"}
+        self._tid = 0
+        self.user = ("simnow", "u1")         # 当前登录账号（None = 未登录）
+        self.data_ready = True               # 账户数据（合约 / 当日成交）是否已加载完
+
+    def external_close(self, side, volume, vt=VT, ts=None, orderid="EXT.1"):
+        """模拟用户在别的终端手动平仓：账户持仓减少，并多一笔不属于本程序任何委托的平仓成交。"""
+        v, f = self.positions.get((vt, side), (0, 0))
+        self.positions[(vt, side)] = (max(v - volume, 0), f)
+        self._tid += 1
+        self.close_trades.append({"vt_symbol": vt, "side": side, "vt_tradeid": f"EXT.T{self._tid}",
+                                  "vt_orderid": orderid, "volume": volume, "price": self.last or 0,
+                                  "ts": ts if ts is not None else time.time()})
+
+    def my_close_trades(self, vt, side, since_ts, exclude_orderids=()):
+        if not self.trade_ok:
+            return None
+        skip = set(exclude_orderids)
+        return [{k: t[k] for k in ("vt_tradeid", "vt_orderid", "volume", "price", "ts")}
+                for t in self.close_trades
+                if t["vt_symbol"] == vt and t["side"] == side and t["vt_orderid"] not in skip
+                and t["ts"] >= since_ts]
 
     def my_fill_avg(self, ids):
         vol = sum(self.fills.get(i, (0, 0))[1] for i in ids)
@@ -43,6 +65,8 @@ class FakeCtp:
             return None, 0
         return sum(self.fills[i][0] * self.fills[i][1] for i in ids if i in self.fills) / vol, vol
 
+    def current_user(self): return ("simnow", "u1") if self.user is not None else None
+    def my_data_ready(self): return self.trade_ok and self.data_ready
     def monitor_connected(self): return self.monitor_ok
     def is_connected(self): return self.trade_ok
     def monitor_ready(self): return (True, "") if self.monitor_ok else (False, "请先登录被监控账号")
@@ -77,6 +101,10 @@ class FakeCtp:
             self.fills[oid] = (self.fill_price if self.fill_price is not None else price, volume)
             v, f = self.positions.get((vt, side), (0, 0))
             self.positions[(vt, side)] = (v + volume, f) if action.startswith("open") else (max(v - volume, 0), f)
+            if action.startswith("close"):      # 自己的平仓成交也进台账（vt_orderid = 自己的委托号）
+                self._tid += 1
+                self.close_trades.append({"vt_symbol": vt, "side": side, "vt_tradeid": f"OWN.T{self._tid}",
+                                          "vt_orderid": oid, "volume": volume, "price": price, "ts": time.time()})
         return {"success": True, "message": "委托已提交", "vt_orderids": [oid]}
 
     def my_order(self, oid): return self.orders.get(oid)
@@ -100,7 +128,8 @@ def fake(monkeypatch):
     f = FakeCtp()
     for name in ("monitor_connected", "is_connected", "monitor_ready", "my_ready", "my_balance", "monitor_balance", "my_contract",
                  "my_position_volume", "my_available_close", "follow_price", "last_price",
-                 "send_limit_order", "my_order", "my_cancel", "my_fill_avg"):
+                 "send_limit_order", "my_order", "my_cancel", "my_fill_avg", "my_close_trades",
+                 "current_user", "my_data_ready"):
         monkeypatch.setattr(ct.ctp_service, name, getattr(f, name), raising=False)
     monkeypatch.setattr(ag, "ORDER_WAIT_SECONDS", 0.3)
     monkeypatch.setattr(ag, "CANCEL_WAIT_SECONDS", 0.3)
@@ -141,10 +170,32 @@ def test_stale_open_signal_is_dropped_by_anti_grid(fake):
     assert len(fake.sent) == 1
 
 
-def make_grid(fake):
+class MemStore:
+    """内存假 round_store：和真实 round_store 同接口，便于在测试里模拟「重启」（同一个 store 给新的 AntiGrid）。"""
+
+    def __init__(self):
+        self.rows = {}                       # (broker, username, vt_symbol, sign) -> data
+        self.saves = 0
+
+    def save(self, broker, username, vt_symbol, sign, data):
+        import json
+        self.rows[(broker, username, vt_symbol, int(sign))] = json.loads(json.dumps(data))   # 经过一次 JSON 往返
+        self.saves += 1
+        return True
+
+    def remove(self, broker, username, vt_symbol, sign):
+        self.rows.pop((broker, username, vt_symbol, int(sign)), None)
+        return True
+
+    def load(self, broker, username):
+        return [{"vt_symbol": k[2], "sign": k[3], "data": v, "updated": 0}
+                for k, v in self.rows.items() if k[0] == broker and k[1] == username]
+
+
+def make_grid(fake, store=None):
     logs, recs = [], []
     g = ag.AntiGrid(ct.ctp_service, lambda m, level="info": logs.append((level, m)),
-                    lambda **kw: recs.append(kw) or kw)
+                    lambda **kw: recs.append(kw) or kw, store=store)
     g.params = dict(ag.DEFAULTS)
     g.accepting = True       # 等同引擎 start() 之后；不起监控线程，测试里手动调用 _tick() 驱动
     return g, logs, recs
@@ -331,6 +382,558 @@ def test_stop_loss_short(fake):
     fake.last = 4050
     g._tick()
     assert fake.sent[-1][1] == "close_short"
+
+
+# ----------------------------------------------------------------------------
+# 与账户真实持仓对账（手动平仓 / 减仓后不能继续加仓、止损）
+# ----------------------------------------------------------------------------
+
+def _age_fills(g):
+    """跳过「刚成交」的对账宽限期。"""
+    for r in g.rounds.values():
+        r.last_fill_ts = 0.0
+
+
+def test_manual_close_all_stops_add_and_stop_loss(fake):
+    g, _, recs = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    assert fake.positions[(VT, "多")][0] == 1
+    fake.positions[(VT, "多")] = (0, 0)                     # 用户手动把仓位平光
+    _age_fills(g)
+    n = len(fake.sent)
+
+    fake.last = 4030                                        # 本来会触发加仓
+    g._tick()                                               # 第 1 次读到空仓：先不动（防抖）
+    assert len(fake.sent) == n
+    g._tick()                                               # 连续第 2 次：确认已平，本轮结束
+    assert g.status() == [] and len(fake.sent) == n
+    assert any("手动平仓" in r.get("message", "") for r in recs)
+
+    fake.last = 3900                                        # 本来会触发止损：也不能再下任何单
+    g._tick()
+    g._tick()
+    assert len(fake.sent) == n
+
+
+def test_manual_close_ignored_during_fill_grace_period(fake):
+    """刚成交后持仓回报可能有延迟：宽限期内读到空仓不能当成已平。"""
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    fake.positions[(VT, "多")] = (0, 0)
+    for _ in range(3):
+        g._tick()
+    assert len(g.status()) == 1                             # 仍在宽限期内，本轮保留
+
+
+def test_transient_empty_position_does_not_end_round(fake):
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    _age_fills(g)
+    fake.positions[(VT, "多")] = (0, 0)
+    g._tick()                                               # 短暂读到空
+    fake.positions[(VT, "多")] = (1, 0)                     # 持仓回报补上
+    g._tick()
+    g._tick()
+    assert len(g.status()) == 1 and g.status()[0]["volume"] == 1
+
+
+def test_manual_partial_close_shrinks_booked_volume(fake):
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    fake.last = 4030
+    g._tick()                                               # 加仓一次，共 2 手
+    assert g.status()[0]["volume"] == 2
+    fake.positions[(VT, "多")] = (1, 0)                     # 用户手动平掉 1 手
+    _age_fills(g)
+    fake.last = 4031
+    g._tick()                                               # 第 1 次发现持仓不足：防抖，先不动
+    assert g.status()[0]["volume"] == 2
+    g._tick()                                               # 连续第 2 次：确认，记账下调
+    assert g.status()[0]["volume"] == 1                     # 记账下调到真实持仓
+    fake.last = 3900
+    g._tick()                                               # 止损只平 1 手，不多平
+    assert fake.sent[-1][1] == "close_long" and fake.sent[-1][3] == 1
+
+
+def test_other_strategy_position_in_same_direction_is_not_mistaken_for_ours(fake):
+    """同合约同方向混有其他策略 / 手工仓位：账户持仓 >= 反网格记账时无法判断，不能结束本轮。
+
+    场景：反网格记账 1 手；账户里同方向有 3 手（其中 2 手是别的来源）。即使反网格那 1 手
+    其实已被手动平掉，真实持仓 3 >= 记账 1，也只能保持不动（宁可多管，不能误判）。"""
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    _age_fills(g)
+    fake.positions[(VT, "多")] = (3, 0)
+    fake.last = 4030
+    for _ in range(4):
+        g._tick()
+    assert len(g.status()) >= 1                              # 本轮没被误结束
+    assert g.status()[0]["volume"] >= 1
+
+
+def test_zero_position_with_other_strategy_residue_still_detected(fake):
+    """账户持仓小于记账 -> 一定有仓位被平掉，哪怕账户里还剩别人的仓位（0 < real < booked）。"""
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    fake.last = 4030
+    g._tick()                                                # 加仓 -> 记账 2 手
+    fake.last = 4000
+    assert g.status()[0]["volume"] == 2
+    # 反网格的 2 手都被手动平掉，账户里只剩别的来源的 1 手（real=1 < booked=2）
+    fake.positions[(VT, "多")] = (1, 0)
+    _age_fills(g)
+    g._tick()
+    g._tick()
+    # 最保守：差额 1 手算在本轮头上，记账由 2 下调为 1（绝不多平别人的仓位）
+    assert g.status()[0]["volume"] == 1
+    n = len(fake.sent)
+    fake.last = 3900                                         # 触发止损：只平记账的 1 手
+    g._tick()
+    assert fake.sent[n][1] == "close_long" and fake.sent[n][3] == 1
+
+
+def test_booked_across_rounds_same_direction_is_summed(fake):
+    """同合约同方向有多个轮次时，用它们的记账总和和账户持仓比，不能各自和账户持仓全额比较。"""
+    g, _, _ = make_grid(fake)
+    from backend.core.anti_grid import Round
+    r1 = Round(VT, "rb2610", 1, 30, 50, 1, 1.0)
+    r2 = Round(VT, "rb2610", 1, 30, 50, 1, 1.0)
+    for r, key in ((r1, (VT, 1)), (r2, (VT, 11))):
+        r.phase = ag.PHASE_LIVE
+        r.base = 4000.0
+        r.entries = [(4000.0, 2)]
+        g.rounds[key] = r
+    fake.positions[(VT, "多")] = (3, 0)                       # 记账总和 4，账户只有 3 -> 差 1 手
+    g._tick()
+    g._tick()
+    assert sum(x.held() for x in g.rounds.values()) == 3
+
+
+# ---- 成交台账：按委托号区分「本策略的成交」和「外部成交」----
+
+def test_external_close_detected_even_when_other_positions_fill_the_gap(fake):
+    """核心场景：同方向还混着别的策略 / 手工仓位，账户持仓数量足够覆盖记账（持仓下限法无能为力）。
+
+    反网格记账 1 手；账户同方向另有 2 手别的来源的仓位（共 3 手）。用户手动平掉 1 手后账户剩 2 手，
+    2 >= 记账 1，持仓数量上看不出任何异常；但台账里多了一笔不属于任何本策略委托的平仓成交 -> 必须识别。"""
+    g, _, recs = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    fake.positions[(VT, "多")] = (3, 0)                      # 另有 2 手别的来源的同方向仓位
+    _age_fills(g)
+    fake.external_close("多", 1)                             # 手动平 1 手（账户剩 2 手 >= 记账 1）
+    assert fake.positions[(VT, "多")][0] == 2
+
+    n = len(fake.sent)
+    fake.last = 4030                                         # 本来会触发加仓
+    g._tick()
+    assert g.status() == []                                  # 台账识别到外部平仓：本轮结束
+    assert len(fake.sent) == n                               # 没有加仓
+    assert any("外部平仓" in r.get("message", "") for r in recs)
+
+    fake.last = 3900                                         # 本来会触发止损：也不能再下单
+    g._tick()
+    assert len(fake.sent) == n
+
+
+def test_external_close_partial_reduces_booked_volume_only(fake):
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    fake.last = 4030
+    g._tick()                                                # 加仓，记账 2 手
+    fake.positions[(VT, "多")] = (5, 0)                      # 另有 3 手别的来源仓位
+    _age_fills(g)
+    fake.external_close("多", 1)
+    fake.last = 4031
+    g._tick()
+    assert g.status()[0]["volume"] == 1                      # 2 - 1
+    n = len(fake.sent)
+    fake.last = 3900
+    g._tick()                                                # 止损只平记账的 1 手，不碰别人的仓位
+    assert fake.sent[n][1] == "close_long" and fake.sent[n][3] == 1
+
+
+def test_own_close_orders_are_not_mistaken_for_external(fake):
+    """本策略自己的止损平仓成交委托号已登记，不能被当成外部平仓重复扣减（或影响后续轮次）。"""
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    _age_fills(g)
+    fake.last = 3950
+    g._tick()                                                # 止损：平 1 手，本轮结束
+    assert g.status() == []
+    assert any(t["vt_tradeid"].startswith("OWN.") for t in fake.close_trades)
+    r = list(g.rounds.values())[0]
+    assert r.ext_closed == 0 and not r.ext_closed_seen
+
+
+def test_external_close_counted_only_once(fake):
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(volume=1), "open_long")
+    fake.last = 4030
+    g._tick()
+    fake.last = 4060
+    g._tick()                                                # 记账 3 手
+    fake.positions[(VT, "多")] = (6, 0)
+    _age_fills(g)
+    fake.external_close("多", 1)
+    fake.last = 4061
+    for _ in range(5):                                       # 多次轮询，同一笔成交只能扣一次
+        g._tick()
+    assert g.status()[0]["volume"] == 2
+
+
+def test_close_trade_before_round_started_is_ignored(fake):
+    """本轮首次开仓之前就已存在的平仓成交（今天早些时候的）不能算在本轮头上。"""
+    g, _, _ = make_grid(fake)
+    fake.external_close("多", 1, ts=time.time() - 3600)      # 一小时前的外部平仓
+    fake.positions[(VT, "多")] = (3, 0)
+    g.on_signal(sig(), "open_long")
+    fake.positions[(VT, "多")] = (4, 0)
+    _age_fills(g)
+    fake.last = 4000
+    g._tick()
+    assert len(g.status()) == 1 and g.status()[0]["volume"] == 1
+
+
+def test_external_close_of_other_side_or_symbol_is_ignored(fake):
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    fake.positions[(VT, "多")] = (3, 0)
+    fake.positions[(VT, "空")] = (2, 0)
+    _age_fills(g)
+    fake.external_close("空", 1)                             # 平的是空头持仓：与多头轮次无关
+    fake.external_close("多", 1, vt="hc2610.SHFE")           # 别的合约
+    fake.last = 4000
+    for _ in range(3):
+        g._tick()
+    assert len(g.status()) == 1 and g.status()[0]["volume"] == 1
+
+
+def test_external_close_not_checked_when_disconnected(fake):
+    """断连时取不到成交，不能当作有外部平仓，也不能当作没有而出错。"""
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    fake.positions[(VT, "多")] = (3, 0)
+    _age_fills(g)
+    fake.external_close("多", 1)
+    fake.trade_ok = False
+    for _ in range(3):
+        g._tick()
+    assert len(g.status()) == 1
+    fake.trade_ok = True                                     # 恢复连接后补上识别
+    fake.last = 4000
+    g._tick()
+    assert g.status() == []
+
+
+# ----------------------------------------------------------------------------
+# 重启恢复：轮次落库，软件重启后接管仓位
+# ----------------------------------------------------------------------------
+
+def _restart(fake, store):
+    """模拟软件重启：全新的 AntiGrid（内存空白），共用同一个数据库；账户里的仓位和成交原样保留。"""
+    g2, logs, recs = make_grid(fake, store=store)
+    g2.accepting = False
+    return g2, logs, recs
+
+
+def test_round_is_persisted_after_open_and_add(fake):
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    assert store.rows == {}
+    g.on_signal(sig(), "open_long")
+    key = ("simnow", "u1", VT, 1)
+    assert key in store.rows
+    assert store.rows[key]["entries"] == [[4000.0, 1]] and store.rows[key]["level"] == 0
+    fake.last = 4030
+    g._tick()                                                # 加仓
+    assert store.rows[key]["entries"] == [[4000.0, 1], [4030, 1]] and store.rows[key]["level"] == 1
+    assert len(store.rows[key]["order_ids"]) == 2            # 开仓 + 加仓的委托号都已登记
+
+
+def test_round_record_removed_when_round_ends(fake):
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    assert len(store.rows) == 1
+    _age_fills(g)
+    fake.last = 3950
+    g._tick()                                                # 止损平仓，本轮结束
+    assert store.rows == {}
+
+
+def test_not_persisted_while_first_order_unfilled(fake):
+    """首单没成交就没有仓位，不落库（否则重启后会「接管」不存在的仓位）。"""
+    store = MemStore()
+    fake.fill = False
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    assert store.rows == {}
+
+
+def test_restart_restores_and_manages_round(fake):
+    """重启后：恢复记账 -> 接管 -> 触及止损会平仓；且只止损 / 收盘，不再加仓。"""
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    fake.last = 4030
+    g._tick()                                                # 记账 2 手，均价 4015
+    assert fake.positions[(VT, "多")][0] == 2
+
+    g2, _, _ = _restart(fake, store)
+    assert g2.restore() == 1
+    st = g2.status()[0]
+    assert st["volume"] == 2 and st["restored"] is True and st["add_paused"] is True
+    assert st["avg"] == pytest.approx(4015) and st["level"] == 1
+    assert g2._thread and g2._thread.is_alive()              # 监控线程已拉起
+
+    n = len(fake.sent)
+    fake.last = 4200                                         # 价格大涨本来会触发加仓：恢复的轮次不加仓
+    g2._tick()
+    assert len(fake.sent) == n
+    fake.last = 3960                                         # 跌破止损价（4015 - 50 = 3965）
+    g2._tick()
+    assert fake.sent[n][1] == "close_long" and fake.sent[n][3] == 2
+    assert g2.status() == [] and store.rows == {}
+
+
+def test_restart_after_close_deadline_closes_position_immediately(fake):
+    """昨晚的单今天才重启：已过收盘平仓时点，直接平掉账户里对应的仓位（只平记账手数，不碰别人的）。"""
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    fake.positions[(VT, "多")] = (4, 0)                      # 账户里另有 3 手别的来源的同方向仓位
+    key = ("simnow", "u1", VT, 1)
+    store.rows[key]["close_deadline"] = time.time() - 3600   # 收盘时点已过去 1 小时
+
+    g2, _, recs = _restart(fake, store)
+    n = len(fake.sent)
+    g2.restore()
+    assert fake.sent[n][1] == "close_long" and fake.sent[n][3] == 1       # 只平记账的 1 手
+    assert fake.positions[(VT, "多")][0] == 3                              # 别人的 3 手原封不动
+    assert g2.status() == [] and store.rows == {}
+    assert any("重启恢复" in r.get("message", "") for r in recs)
+
+
+def test_restart_after_close_deadline_retries_when_no_price(fake):
+    """过时点但此刻取不到价格：不能放弃，保留轮次交给监控线程继续重试。"""
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    key = ("simnow", "u1", VT, 1)
+    store.rows[key]["close_deadline"] = time.time() - 10
+    fake.last = None                                         # 没行情
+
+    g2, _, _ = _restart(fake, store)
+    n = len(fake.sent)
+    g2.restore()
+    assert len(fake.sent) == n and len(g2.status()) == 1 and key in store.rows
+    fake.last = 4000.0
+    g2._tick()                                               # 行情恢复后的监控周期里补平
+    assert fake.sent[n][1] == "close_long"
+    assert g2.status() == [] and store.rows == {}
+
+
+def test_restart_when_position_already_closed_while_offline(fake):
+    """停机期间账户里的仓位已被平掉：记账作废，不接管，不下任何单。"""
+    store = MemStore()
+    g, _, recs0 = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    fake.positions[(VT, "多")] = (0, 0)                      # 停机期间被手动平光
+
+    g2, _, recs = _restart(fake, store)
+    n = len(fake.sent)
+    assert g2.restore() == 0
+    assert g2.status() == [] and len(fake.sent) == n and store.rows == {}
+    assert any("记账作废" in r.get("message", "") for r in recs)
+
+
+def test_restart_detects_external_close_made_while_offline(fake):
+    """停机期间在别的终端手动平了 1 手，同方向还有别人的仓位顶着数量：靠成交台账识别并扣减。"""
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    fake.last = 4030
+    g._tick()                                                # 记账 2 手
+    fake.positions[(VT, "多")] = (5, 0)                      # 另有 3 手别的来源
+    fake.external_close("多", 1)                             # 停机期间手动平 1 手（账户剩 4 手 >= 记账 2）
+
+    g2, _, _ = _restart(fake, store)
+    assert g2.restore() == 1
+    assert g2.status()[0]["volume"] == 1                     # 2 - 1
+    assert store.rows[("simnow", "u1", VT, 1)]["entries"] == [[4030, 1]]    # 库里也同步了（先扣最早的一批）
+
+
+def test_restart_does_not_treat_own_previous_orders_as_external(fake):
+    """重启前自己下的平仓 / 开仓委托号随轮次一起恢复，重启后不会被当成外部平仓重复扣减。"""
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    fake.last = 4030
+    g._tick()                                                # 记账 2 手
+    fake.positions[(VT, "多")] = (4, 0)
+    # 自己曾经发过一笔平仓单（部分成交 1 手，已计入记账并落库）：台账里有一笔属于自己的平仓成交
+    r = list(g.rounds.values())[0]
+    own_close = {"vt_symbol": VT, "side": "多", "vt_tradeid": "OWN.X", "vt_orderid": "CTP.99",
+                 "volume": 1, "price": 4030, "ts": time.time()}
+    fake.close_trades.append(own_close)
+    r.order_ids.add("CTP.99")
+    g._persist(r)
+
+    g2, _, _ = _restart(fake, store)
+    g2.restore()
+    assert g2.status()[0]["volume"] == 2                     # 自己的平仓成交不被误当成外部平仓
+
+
+def test_restart_only_restores_same_account(fake, monkeypatch):
+    """换了交易账号：别的账号的记录绝不能恢复到当前账号上，也不能被删除。"""
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    assert len(store.rows) == 1
+    monkeypatch.setattr(ct.ctp_service, "current_user", lambda: ("simnow", "other"))   # 现在登录的是另一个账号
+    g2, _, _ = _restart(fake, store)
+    n = len(fake.sent)
+    assert g2.restore() == 0
+    assert g2.status() == [] and len(fake.sent) == n
+    assert ("simnow", "u1", VT, 1) in store.rows             # 原账号的记录原样保留
+
+
+def test_restart_corrupt_record_is_ignored_not_fatal(fake):
+    store = MemStore()
+    store.rows[("simnow", "u1", VT, 1)] = {"symbol": "rb2610"}   # 缺字段
+    g2, logs, _ = _restart(fake, store)
+    assert g2.restore() == 0
+    assert g2.status() == [] and store.rows == {}
+    assert any("已损坏" in m for _, m in logs)
+
+
+def test_new_signal_ignored_while_restoring(fake):
+    g, _, _ = make_grid(fake)
+    g.restoring = True
+    g.on_signal(sig(), "open_long")
+    assert fake.sent == [] and g.status() == []
+
+
+def test_store_failure_never_breaks_trading(fake):
+    """数据库写入失败只打印，绝不影响开仓 / 加仓 / 止损。"""
+    class BrokenStore:
+        def save(self, *a, **k): raise RuntimeError("disk full")
+        def remove(self, *a, **k): raise RuntimeError("disk full")
+        def load(self, *a, **k): raise RuntimeError("disk full")
+
+    g, _, _ = make_grid(fake, store=BrokenStore())
+    g.on_signal(sig(), "open_long")
+    assert len(g.status()) == 1                              # 照常开仓
+    fake.last = 4030
+    g._tick()
+    assert g.status()[0]["volume"] == 2                      # 照常加仓
+    _age_fills(g)
+    fake.last = 3900
+    g._tick()
+    assert g.status() == []                                  # 照常止损
+
+
+# ---- 真实 SQLite 存储 ----
+
+def test_round_store_roundtrip_and_isolation(tmp_path, monkeypatch):
+    from backend.core import round_store as rs
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert rs.load("b", "u1") == []
+    assert rs.save("b", "u1", VT, 1, {"symbol": "rb2610", "entries": [[4000.0, 2]]})
+    assert rs.save("b", "u2", VT, 1, {"symbol": "rb2610", "entries": [[3000.0, 1]]})
+    assert rs.save("b", "u1", VT, 1, {"symbol": "rb2610", "entries": [[4000.0, 3]]})     # 同键覆盖
+    rows = rs.load("b", "u1")
+    assert len(rows) == 1 and rows[0]["data"]["entries"] == [[4000.0, 3]] and rows[0]["sign"] == 1
+    assert len(rs.load("b", "u2")) == 1                       # 账号隔离
+    assert rs.load("other-broker", "u1") == []                # 期货公司也隔离
+    assert rs.remove("b", "u1", VT, 1)
+    assert rs.load("b", "u1") == [] and len(rs.load("b", "u2")) == 1
+
+
+def test_round_store_purge_and_corrupt_row(tmp_path, monkeypatch):
+    import sqlite3
+    from backend.core import round_store as rs
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    rs.save("b", "u1", VT, 1, {"symbol": "x"})
+    conn = sqlite3.connect(rs.db_path())
+    conn.execute("UPDATE anti_grid_rounds SET updated = ?", (time.time() - 30 * 86400,))
+    conn.execute("INSERT INTO anti_grid_rounds VALUES ('b','u1','hc2610.SHFE',-1,'not json',?)", (time.time(),))
+    conn.commit()
+    conn.close()
+    got = rs.load("b", "u1")
+    assert [r["vt_symbol"] for r in got] == [] or all(r["vt_symbol"] != "hc2610.SHFE" for r in got)   # 损坏行被忽略
+    assert rs.purge_old(10) >= 1
+
+
+def test_full_restart_with_real_sqlite(fake, tmp_path, monkeypatch):
+    """端到端：真实 SQLite 落库 -> 新 AntiGrid 恢复 -> 接管并止损。"""
+    from backend.core import round_store as rs
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    g, _, _ = make_grid(fake, store=rs)
+    g.on_signal(sig(), "open_long")
+    fake.last = 4030
+    g._tick()
+    assert len(rs.load("simnow", "u1")) == 1
+
+    g2, _, _ = _restart(fake, rs)
+    assert g2.restore() == 1 and g2.status()[0]["volume"] == 2
+    n = len(fake.sent)
+    fake.last = 3900
+    g2._tick()
+    assert fake.sent[n][1] == "close_long"
+    assert rs.load("simnow", "u1") == []
+
+
+# ---- 引擎层：登录后触发恢复 ----
+
+def test_engine_restore_waits_for_data_then_restores(fake, monkeypatch):
+    import backend.core.copy_trading as ctm
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    monkeypatch.setattr(ctm, "round_store", store)
+    monkeypatch.setattr(ctm, "RESTORE_WAIT_SECONDS", 5)
+
+    e = ct.CopyEngine()
+    fake.data_ready = False                                  # 账户数据还没加载完
+    e.restore_rounds_async()
+    time.sleep(1.5)
+    assert e.anti_grid.status() == []                        # 数据没就绪：不恢复（避免把「还没到」当成「已平掉」）
+    fake.data_ready = True
+    deadline = time.time() + 5
+    while time.time() < deadline and not e.anti_grid.status():
+        time.sleep(0.1)
+    assert len(e.anti_grid.status()) == 1 and e.anti_grid.status()[0]["restored"]
+    e.anti_grid._stop_evt.set()
+
+
+def test_engine_restore_cancelled_on_logout(fake, monkeypatch):
+    import backend.core.copy_trading as ctm
+    store = MemStore()
+    g, _, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    monkeypatch.setattr(ctm, "round_store", store)
+    monkeypatch.setattr(ctm, "RESTORE_WAIT_SECONDS", 5)
+
+    e = ct.CopyEngine()
+    fake.data_ready = False
+    e.restore_rounds_async()
+    e.cancel_restore()                                       # 退出登录
+    fake.data_ready = True
+    time.sleep(2.0)
+    assert e.anti_grid.status() == []
+
+
+def test_reconcile_skipped_when_trade_account_disconnected(fake):
+    """断连时持仓查询返回 0，不能据此认定仓位已被平掉。"""
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(), "open_long")
+    _age_fills(g)
+    fake.trade_ok = False
+    fake.positions[(VT, "多")] = (0, 0)
+    for _ in range(3):
+        g._tick()
+    assert len(g.status()) == 1
 
 
 def test_stop_price_moves_with_average_after_add(fake):

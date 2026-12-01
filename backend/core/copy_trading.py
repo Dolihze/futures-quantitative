@@ -28,7 +28,7 @@ import time
 import queue
 import collections
 
-from backend.core import ctp_service, log_store, anti_grid
+from backend.core import ctp_service, log_store, anti_grid, round_store
 
 # 策略登记。每个策略在 config["strategies"][id] 里有自己独立的一份配置：
 #   {"enabled": 开关, ...该策略自己的参数}，策略之间互不共用任何参数（包括品种白名单）。
@@ -58,6 +58,7 @@ ST_FAILED = "失败"
 
 MAX_RECORDS = 500
 MAX_LOGS = 300
+RESTORE_WAIT_SECONDS = 180      # 登录后等账户数据加载完（合约 / 当日成交）再恢复反网格轮次的最长时间
 
 # 反向跟单策略自己的参数
 REVERSE_DEFAULTS = {
@@ -327,7 +328,8 @@ class CopyEngine:
         self.config = default_config()
         self.running = False
         self.anti_grid = anti_grid.AntiGrid(ctp_service, self.log, self._new_record,
-                                            paused=lambda: self.paused_reason)
+                                            paused=lambda: self.paused_reason, store=round_store)
+        self._restore_gen = 0            # 重启恢复任务的批次：换账号 / 重新登录后旧任务自动作废
         self.paused_reason = ""          # 非空 = 因账号断连被自动暂停
         self.started_at = 0.0
         self.baseline_ts = 0.0           # 只跟 baseline_ts 之后到达的成交
@@ -376,6 +378,57 @@ class CopyEngine:
             rec.update(kw)
             self.records.appendleft(rec)
             return rec
+
+    # ------------------------------------------------------------------ 重启恢复
+    def restore_rounds_async(self):
+        """交易账号登录成功后调用：后台等账号数据（合约 / 当日成交 / 资金）加载完，再恢复上次未结束的反网格轮次。
+
+        不阻塞登录：恢复需要和账户真实持仓、当日成交对账，数据没到之前对账会把「还没到」当成「已被平掉」，
+        所以必须等就绪。等待有上限；换账号 / 重新登录 / 退出后，旧的等待任务自动作废（_restore_gen）。
+        恢复本身不需要跟单在运行：反网格轮次是账户里真实存在的仓位，必须有人管（止损 / 收盘平仓）。"""
+        acc = ctp_service.current_user()
+        if not acc:
+            return
+        with self._lock:
+            self._restore_gen += 1
+            gen = self._restore_gen
+        threading.Thread(target=self._restore_worker, args=(gen, acc), daemon=True, name="round-restore").start()
+
+    def _restore_worker(self, gen, acc):
+        deadline = time.time() + RESTORE_WAIT_SECONDS
+        while time.time() < deadline:
+            with self._lock:
+                if gen != self._restore_gen:
+                    return                  # 已被新的登录取代
+            if ctp_service.current_user() != acc:
+                return                      # 账号已经换了 / 退出了：绝不能把这个账号的轮次恢复到别的账号上
+            try:
+                if ctp_service.my_data_ready():
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(1.0)
+        else:
+            self.log("反网格恢复：等待账户数据加载超时，未能恢复上次遗留的轮次。"
+                     "如账户里有反网格遗留仓位，请手动核对", "error")
+            return
+        with self._lock:
+            if gen != self._restore_gen or ctp_service.current_user() != acc:
+                return
+        try:
+            n = self.anti_grid.restore()
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            self.log(f"反网格恢复出错：{type(e).__name__}: {e}。请手动核对账户里的反网格遗留仓位", "error")
+            print(traceback.format_exc())
+            return
+        if n:
+            self.log(f"反网格恢复完成：已接管 {n} 个上次遗留的轮次（只做止损 / 收盘平仓，不再加仓）", "warn")
+
+    def cancel_restore(self):
+        """退出登录 / 换账号时作废等待中的恢复任务。"""
+        with self._lock:
+            self._restore_gen += 1
 
     # ------------------------------------------------------------------ 启停
     @staticmethod
