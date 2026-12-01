@@ -228,3 +228,67 @@ def test_delete_endpoint_removes_one_or_all(client):
     assert [a["username"] for a in client.get("/api/credentials").get_json()["accounts"]] == ["222"]
     assert client.delete("/api/credentials").get_json()["success"]
     assert client.get("/api/credentials").get_json()["saved"] is False
+
+# ---------------------------------------------------------------------------
+# 量化监控的被监控账号（slot='monitor'）：交互与登录页一致，多账号、可单个删除
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def mclient(monkeypatch):
+    from backend.core import copy_trading
+    monkeypatch.setattr(ctp_service, "monitor_login", lambda broker, user, pwd, on_trade=None: {"success": True})
+    monkeypatch.setattr(copy_trading.engine, "running", False, raising=False)
+    return backend.app.test_client()
+
+
+def _mlogin(client, broker, user, pwd, remember=True):
+    return client.post("/api/monitor/login", json={"broker": broker, "username": user,
+                                                   "password": pwd, "remember": remember}).get_json()
+
+
+def _musers(client):
+    return [a["username"] for a in client.get("/api/monitor/credentials").get_json()["accounts"]]
+
+
+def test_monitor_credentials_endpoint_returns_all_accounts(mclient):
+    assert mclient.get("/api/monitor/credentials").get_json() == {"saved": False, "accounts": []}
+    _mlogin(mclient, "simnow", "111", "p111")
+    _mlogin(mclient, "ctp_sim", "222", "p222")
+    j = mclient.get("/api/monitor/credentials").get_json()
+    assert j["saved"] is True
+    assert (j["broker"], j["username"], j["password"]) == ("ctp_sim", "222", "p222")   # 兼容旧字段：最近一个
+    assert [(a["broker"], a["username"], a["password"]) for a in j["accounts"]] == [
+        ("ctp_sim", "222", "p222"), ("simnow", "111", "p111")]
+
+
+def test_monitor_login_without_remember_removes_only_that_account(mclient):
+    _mlogin(mclient, "simnow", "111", "p111")
+    _mlogin(mclient, "simnow", "222", "p222")
+    res = _mlogin(mclient, "simnow", "111", "p111", remember=False)
+    assert res["password_saved"] is False
+    assert _musers(mclient) == ["222"]                        # 以前会把全部监控账号都清掉
+
+
+def test_monitor_delete_endpoint_removes_one_or_all(mclient):
+    _mlogin(mclient, "simnow", "111", "p111")
+    _mlogin(mclient, "simnow", "222", "p222")
+    assert mclient.delete("/api/monitor/credentials",
+                          json={"broker": "simnow", "username": "111"}).get_json()["success"]
+    assert _musers(mclient) == ["222"]
+    assert mclient.delete("/api/monitor/credentials").get_json()["success"]
+    assert mclient.get("/api/monitor/credentials").get_json()["saved"] is False
+
+
+def test_monitor_and_login_credentials_do_not_affect_each_other(mclient, client):
+    _login(client, "simnow", "main", "pm")
+    _mlogin(mclient, "simnow", "mon", "pn")
+    assert [a["username"] for a in client.get("/api/credentials").get_json()["accounts"]] == ["main"]
+    assert _musers(mclient) == ["mon"]
+    mclient.delete("/api/monitor/credentials")
+    assert [a["username"] for a in client.get("/api/credentials").get_json()["accounts"]] == ["main"]
+
+
+def test_failed_monitor_login_does_not_save_credentials(mclient, monkeypatch):
+    monkeypatch.setattr(ctp_service, "monitor_login",
+                        lambda broker, user, pwd, on_trade=None: {"success": False, "message": "密码错误"})
+    assert _mlogin(mclient, "simnow", "111", "bad")["success"] is False
+    assert _musers(mclient) == []

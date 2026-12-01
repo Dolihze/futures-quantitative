@@ -88,3 +88,54 @@
   line-height: 1.6;
   color: var(--text-secondary);
 }
+/* ---- 交易账号下拉（el-autocomplete 的 popper-class）：保存过的被监控账号，右侧 × 删除 ----
+ * 与上面的「期货公司」下拉保持同一套尺寸（条目 28px、内边距 8px、圆角 4px、字号 12px）。 */
+.monitor-account-popper .el-autocomplete-suggestion__wrap {
+  padding: 0;
+  max-height: 200px;
+}
+
+.monitor-account-popper .el-autocomplete-suggestion__list {
+  padding: 4px;
+}
+
+.monitor-account-popper .el-autocomplete-suggestion__list li {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  line-height: 28px;
+  padding: 0 8px;
+  margin-bottom: 2px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text-option);
+}
+
+.monitor-account-popper .el-autocomplete-suggestion__list li:last-child {
+  margin-bottom: 0;
+}
+
+.monitor-account-popper .el-autocomplete-suggestion__list li:hover,
+.monitor-account-popper .el-autocomplete-suggestion__list li.highlighted {
+  background: rgba(var(--primary-rgb), 0.12);
+  color: var(--text-primary);
+}
+
+.monitor-account-popper .account-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.monitor-account-popper .account-remove {
+  flex: none;
+  margin-left: 8px;
+  font-size: 13px;
+  color: var(--text-muted, #8a8f98);
+  cursor: pointer;
+}
+
+.monitor-account-popper .account-remove:hover {
+  color: var(--orange);
+}

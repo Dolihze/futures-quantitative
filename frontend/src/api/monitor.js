@@ -14,10 +14,22 @@ export function monitorLogin(data) {
   return http({ url: '/api/monitor/login', method: 'post', data, timeout: 45000, silent: true })
 }
 
-// 读取「记住账号密码」保存的被监控账号，用于表单预填：{ saved, broker, username, password }
+// 读取「记住账号密码」保存的被监控账号，用于表单预填：
+// { saved, broker, username, password, accounts: [{ broker, username, password }, ...] }
+// accounts 是全部已保存账号（最近登录的在前），页面按期货公司筛选
 /** @returns {Promise<import('./types').SavedCredentials>} */
 export function getMonitorCredentials() {
   return http({ url: '/api/monitor/credentials', method: 'get', silent: true })
+}
+
+// 删除被监控账号「记住账号密码」里某个期货公司下的某个账号（其它账号保留）
+/**
+ * @param {string} broker
+ * @param {string} username
+ * @returns {Promise<ApiResult>}
+ */
+export function deleteMonitorCredential(broker, username) {
+  return http({ url: '/api/monitor/credentials', method: 'delete', data: { broker, username }, silent: true })
 }
 
 /** @returns {Promise<ApiResult>} */

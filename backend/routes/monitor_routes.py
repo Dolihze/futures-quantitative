@@ -33,24 +33,42 @@ def monitor_login():
     result = ctp_service.monitor_login(broker, username, password,
                                        copy_trading.engine.on_source_trade)
     if result.get("success"):
-        # 「记住账号密码」：只在登录成功后才保存（避免存下输错的密码）；取消勾选则清除旧记录。
+        # 「记住账号密码」：只在登录成功后才保存（避免存下输错的密码）。
+        # 取消勾选只删除「这个期货公司下的这个账号」的记录，不影响其它已保存的账号（与登录页一致）。
         # 存在独立槽位，不影响登录页记住的交易账号
         password_saved = False
         if data.get('remember'):
             password_saved = credential_store.save(broker, username, password, slot=MONITOR_CRED_SLOT)
         else:
-            credential_store.clear(slot=MONITOR_CRED_SLOT)
+            credential_store.remove(broker, username, slot=MONITOR_CRED_SLOT)
         result = {**result, "password_saved": password_saved}
     return jsonify(result)
 
 
 @bp.route('/api/monitor/credentials', methods=['GET'])
 def monitor_credentials():
-    """读取量化监控「记住账号密码」保存的被监控账号，用于表单预填；没有记录返回 saved=false"""
-    cred = credential_store.load(slot=MONITOR_CRED_SLOT)
-    if not cred:
-        return jsonify({"saved": False})
-    return jsonify({"saved": True, **cred})
+    """读取量化监控「记住账号密码」保存的被监控账号，用于表单预填。
+
+    与登录页的 /api/credentials 同构：saved / broker / username / password 是最近一次登录的账号，
+    accounts 是全部已保存账号（最近登录的在前，含各自的期货公司和密码），页面据此按期货公司筛选。
+    没有记录返回 saved=false。"""
+    accounts = credential_store.load_all(slot=MONITOR_CRED_SLOT)
+    if not accounts:
+        return jsonify({"saved": False, "accounts": []})
+    return jsonify({"saved": True, **accounts[0], "accounts": accounts})
+
+
+@bp.route('/api/monitor/credentials', methods=['DELETE'])
+def monitor_credentials_delete():
+    """删除已保存的被监控账号。带 {broker, username} 只删这一个；不带则清除全部"""
+    data = request.get_json(silent=True) or {}
+    broker = str(data.get('broker', '')).strip()
+    username = str(data.get('username', '')).strip()
+    if broker and username:
+        credential_store.remove(broker, username, slot=MONITOR_CRED_SLOT)
+    else:
+        credential_store.clear(slot=MONITOR_CRED_SLOT)
+    return jsonify({"success": True})
 
 
 @bp.route('/api/monitor/logout', methods=['POST'])

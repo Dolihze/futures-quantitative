@@ -32,7 +32,40 @@
                 </el-select>
               </el-form-item>
               <el-form-item label="交易账号">
-                <el-input v-model="form.username" placeholder="被监控的交易账号" autocomplete="off" />
+                <!-- 聚焦 / 点击时列出当前期货公司下保存过的账号；选中后自动带出对应密码；
+                     也可以直接手输新账号。每项右侧的 × 删除该账号保存的密码（与登录页一致） -->
+                <el-autocomplete
+                  ref="accountInputRef"
+                  v-model="form.username"
+                  :fetch-suggestions="queryAccounts"
+                  :trigger-on-focus="true"
+                  :debounce="0"
+                  :fit-input-width="true"
+                  :offset="7"
+                  value-key="username"
+                  placeholder="被监控的交易账号"
+                  autocomplete="off"
+                  style="width: 100%"
+                  popper-class="monitor-account-popper"
+                  @focus="onAccountFocus"
+                  @input="onAccountInput"
+                  @click="onAccountClick"
+                  @select="handleAccountSelect"
+                >
+                  <template #default="{ item }">
+                    <div class="account-option">
+                      <span class="account-name">{{ item.username }}</span>
+                      <el-icon
+                        class="account-remove"
+                        title="删除该账号保存的密码"
+                        @click.stop.prevent="removeAccount(item)"
+                        @mousedown.stop.prevent
+                      >
+                        <Close />
+                      </el-icon>
+                    </div>
+                  </template>
+                </el-autocomplete>
               </el-form-item>
               <el-form-item label="交易密码">
                 <el-input v-model="form.password" type="password" show-password placeholder="交易密码"
@@ -304,11 +337,12 @@
 <script setup>
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import { Close } from '@element-plus/icons-vue'
 import { notify } from '@/utils/notify'
 import { getBrokers } from '@/api'
 import {
   monitorLogin, monitorLogout, getMonitorAccount, getMonitorStatus, getMonitorRecords,
-  getMonitorCredentials, startCopy, stopCopy, saveCopyConfig, resumeCopy,
+  getMonitorCredentials, deleteMonitorCredential, startCopy, stopCopy, saveCopyConfig, resumeCopy,
   exportMonitorLogs
 } from '@/api/monitor'
 import { isTauri } from '@/utils/backend'
@@ -533,17 +567,96 @@ const persistConfig = () => {
 }
 watch(cfg, () => { if (configSynced) persistConfig() }, { deep: true })
 
-// 用「记住账号密码」保存的被监控账号预填表单。保存的期货公司已不在监控支持的列表里时不预填该项
+// ---- 「记住账号密码」（与登录页同一套交互） ----
+// 保存的全部被监控账号（最近登录的在前），每项 { broker, username, password }
+const savedAccounts = ref([])
+
+// 当前期货公司下保存过的账号
+const accountsOfBroker = (broker) => savedAccounts.value.filter(a => a.broker === broker)
+
+// 把某个已保存账号填进表单（账号 + 对应密码）
+const fillAccount = (account) => {
+  form.username = account.username
+  form.password = account.password || ''
+}
+
+// 恢复「记住账号密码」：选中最近登录的那个账号所在的期货公司，并填上账号和密码。
+// 保存的期货公司已不在监控支持的列表里时不预填
 const prefillSavedAccount = async () => {
   try {
     const saved = await getMonitorCredentials()
     if (!saved?.saved) return   // 没有保存过：保持默认勾选
-    if (brokerOptions.value.some(b => b.value === saved.broker)) form.broker = saved.broker
-    form.username = saved.username
-    form.password = saved.password || ''
+    // 兼容旧版后端（只返回最近一个账号，没有 accounts）
+    savedAccounts.value = saved.accounts
+      || (saved.username ? [{ broker: saved.broker, username: saved.username, password: saved.password || '' }] : [])
+    const last = savedAccounts.value[0]
+    // 赋值后 watch(form.broker) 会填上该公司最近的账号和密码
+    if (last && brokerOptions.value.some(b => b.value === last.broker)) form.broker = last.broker
   } catch (e) {
     // 读取失败不影响手动登录
   }
+}
+
+// 切换期货公司：默认填该公司最近登录的账号和密码；该公司没有记录就清空，避免带着别家的账号
+watch(() => form.broker, (broker) => {
+  const last = accountsOfBroker(broker)[0]
+  if (last) {
+    fillAccount(last)
+  } else {
+    form.username = ''
+    form.password = ''
+  }
+})
+
+// 账号输入框的候选：当前期货公司下已保存的账号。
+// el-autocomplete 在「聚焦」和「用户输入」时都会调用本函数，且聚焦时传入的是输入框当前值
+// （选好期货公司后会自动填入最近的账号，此时按它过滤就只剩自己一项，列表等于没弹）。
+// 所以用 accountJustFocused 区分来源：聚焦（没有主动输入）给该公司下全部账号；
+// 用户手输时才按输入内容过滤，没有匹配就不弹窗，方便输入新账号。
+// 同一次聚焦里只有第一次查询算「聚焦」，用户一旦输入（@input）标志就清掉。
+let accountJustFocused = false
+const accountInputRef = ref(null)
+const onAccountFocus = () => { accountJustFocused = true }
+const onAccountInput = () => { accountJustFocused = false }
+// 输入框已经处于聚焦状态时再点击（如选完期货公司后焦点还在框里、或选完账号 / 按 Esc 后），
+// el-autocomplete 只会把下拉置为激活而不会重新取数，候选已被清空就弹不出来，所以点击时主动取一次
+const onAccountClick = () => {
+  if (!accountInputRef.value?.suggestions?.length) {
+    accountJustFocused = true
+    accountInputRef.value?.getData?.(form.username)
+  }
+}
+const queryAccounts = (text, cb) => {
+  const list = accountsOfBroker(form.broker)
+  if (accountJustFocused) {
+    accountJustFocused = false
+    cb(list)
+    return
+  }
+  const kw = (text || '').trim()
+  cb(kw ? list.filter(a => a.username.includes(kw)) : list)
+}
+
+// 选中候选账号：密码切换成该账号对应的密码
+const handleAccountSelect = (account) => {
+  fillAccount(account)
+}
+
+// 删除某个账号保存的密码（× 按钮）。若删的正是输入框当前账号，同时清空密码
+const removeAccount = async (account) => {
+  try {
+    await deleteMonitorCredential(account.broker, account.username)
+  } catch (e) {
+    notify.error('删除失败，请稍后重试')
+    return
+  }
+  savedAccounts.value = savedAccounts.value.filter(
+    a => !(a.broker === account.broker && a.username === account.username)
+  )
+  if (form.broker === account.broker && form.username === account.username) {
+    form.password = ''
+  }
+  notify.success('已删除保存的账号')
 }
 
 onMounted(async () => {
@@ -578,6 +691,14 @@ const handleMonitorLogin = async () => {
       if (rememberAccount.value && !res.password_saved) {
         notify.warning('已记住账号，但当前系统不支持安全保存密码，下次需重新输入密码')
       }
+      // 同步本页的「已保存账号」列表，与后端保存 / 删除的结果一致（最近登录的排最前）：
+      // 勾选了「记住」且密码确实保存成功时放进列表；没勾选则只移除这个账号，其它账号不动
+      const others = savedAccounts.value.filter(
+        a => !(a.broker === form.broker && a.username === form.username)
+      )
+      savedAccounts.value = rememberAccount.value && res.password_saved
+        ? [{ broker: form.broker, username: form.username, password: form.password }, ...others]
+        : others
       // 勾选了「记住」且密码确实保存成功：保留表单里的密码，退出监控账号后不用重新输入；
       // 没勾选（或密码没能保存）：不把密码留在页面内存里
       if (!rememberAccount.value || !res.password_saved) form.password = ''
