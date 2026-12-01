@@ -526,6 +526,61 @@ def _friendly_error(raw):
     return f"{hint}（{info}）" if hint else f"{stage}：{info}（代码 {code}）"
 
 
+def _parse_front(address):
+    """'tcp://182.254.243.31:30001' -> ('182.254.243.31', 30001)；解析不了返回 None。"""
+    import re
+    m = re.match(r"^(?:\w+://)?\[?([^\]/:]+)\]?:(\d+)/?$", str(address or "").strip())
+    if not m:
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def _probe_tcp(address, timeout=3.0):
+    """探测前置地址的 TCP 端口是否可达。返回 (是否可达, 说明)。"""
+    import errno
+    import socket
+
+    target = _parse_front(address)
+    if not target:
+        return False, "地址格式无法解析"
+    host, port = target
+    started = time.time()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, f"可连接（{int((time.time() - started) * 1000)}ms）"
+    except socket.timeout:
+        return False, f"连接超时（{timeout:g}秒无响应，端口可能被网络 / 防火墙拦截）"
+    except socket.gaierror as e:
+        return False, f"域名解析失败（{e}）"
+    except OSError as e:
+        if e.errno in (errno.ECONNREFUSED, 10061):
+            return False, "连接被拒绝（该端口无服务监听）"
+        if e.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, 10051, 10065):
+            return False, "网络不可达（本机到该地址没有路由）"
+        if e.errno in (errno.ETIMEDOUT, 10060):
+            return False, "连接超时（端口可能被网络 / 防火墙拦截）"
+        return False, f"{type(e).__name__}: {e}"
+
+
+def _diagnose_fronts(setting):
+    """探测交易 / 行情前置端口，返回 (诊断文字, 交易前置是否可达)。同时写日志。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    targets = (("交易前置", setting["交易服务器"]), ("行情前置", setting["行情服务器"]))
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        results = list(pool.map(lambda t: _probe_tcp(t[1]), targets))
+
+    lines = []
+    td_ok = True
+    for (label, address), (ok, detail) in zip(targets, results):
+        if label == "交易前置":
+            td_ok = ok
+        line = f"{label} {address}：{'正常' if ok else '不通'}，{detail}"
+        lines.append(line)
+        _safe_print(f"[CTP] 网络诊断 {line}")
+    return "；".join(lines), td_ok
+
+
 def _connect(broker, username, password, on_trade=None):
     """建立一个新的 CTP 会话并登录（不改任何全局状态）。
 
@@ -585,8 +640,15 @@ def _connect(broker, username, password, on_trade=None):
         if session.error:
             return None, _friendly_error(session.error)
         if not session.td_connected:
+            diag, td_ok = _diagnose_fronts(setting)
+            if td_ok:
+                # 端口能连上但 CTP 握手没成功：多半是不在服务时间 / 前置繁忙 / API 与前置版本不匹配
+                return None, (f"交易服务器（{setting['交易服务器']}）端口可连接，但 CTP 前置无响应，"
+                              "请确认该环境当前是否在服务时间内，或稍后重试。"
+                              f"网络诊断：{diag}")
             return None, (f"无法连接交易服务器（{setting['交易服务器']}），"
-                          "请检查网络，或确认该环境当前是否在服务时间内")
+                          "请检查网络，或确认该环境当前是否在服务时间内。"
+                          f"网络诊断：{diag}")
         return None, "登录超时，期货公司未返回登录结果，请稍后重试"
 
     return session, None
