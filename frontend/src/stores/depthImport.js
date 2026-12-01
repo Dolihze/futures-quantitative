@@ -68,6 +68,19 @@ export const useDepthImportStore = defineStore('depthImport', () => {
     error.value = ''
   }
 
+  /**
+   * 弹窗关闭后恢复初始状态：清空品种、覆盖选项和上一次的进度 / 结果 / 错误。
+   * 任务还在进行（busy）时什么也不做，避免把正在跑的导入的状态清掉。
+   */
+  function reset() {
+    if (busy.value) return
+    products.value = []
+    overwrite.value = false
+    activeProducts.value = []
+    fileName.value = ''
+    resetRun()
+  }
+
   /** 轮询任务直到结束；同一时刻只会有一个轮询在跑。结束时更新 result / error / busy。 */
   async function poll(taskId) {
     if (polling) return
@@ -159,6 +172,6 @@ export const useDepthImportStore = defineStore('depthImport', () => {
   return {
     products, overwrite,
     busy, stage, percent, stageText, done, total, current, fileName, activeProducts, result, error, finishedSeq,
-    start, restore
+    start, restore, reset
   }
 })

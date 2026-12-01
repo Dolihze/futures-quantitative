@@ -16,24 +16,6 @@
     </nav>
 
     <div class="db-body">
-      <!-- 标题 + 导入 -->
-      <div class="db-head">
-        <div>
-          <h2>数据库管理</h2>
-          <p v-if="tab === 'market'" class="db-sub">
-            管理深度行情用的历史 tick 数据。文件保存在项目根目录的 <code>{{ dir }}</code> 文件夹，
-            导入时会读取文件内的交易日并自动改名为「合约名_YYYYMMDD」，重名时提示是否覆盖；
-            同一合约的多个文件（如每个交易日一个）会自动合并成一条时间线。
-          </p>
-          <p v-else class="db-sub">
-            管理交易复盘用的历史交易记录（成交明细 Excel / CSV）。文件保存在项目根目录的 <code>{{ reviewDir }}</code> 文件夹，
-            保持原文件名，重名时提示是否覆盖。在「交易复盘」页左侧可直接点击切换这里的文件。
-          </p>
-        </div>
-        <router-link v-if="tab === 'market'" to="/depth" class="db-goto">去深度行情看图 →</router-link>
-        <router-link v-else to="/review" class="db-goto">去交易复盘 →</router-link>
-      </div>
-
       <div class="db-tabs" role="tablist">
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'trades' }"
                 :aria-selected="tab === 'trades'" @click="tab = 'trades'">历史交易记录管理</button>
@@ -42,30 +24,51 @@
       </div>
 
       <!-- ============ 历史交易记录管理 ============ -->
-      <template v-if="tab === 'trades'">
-        <el-upload
-          ref="reviewUploadRef"
-          drag
-          multiple
-          :auto-upload="false"
-          :show-file-list="false"
-          accept=".xlsx,.xls,.csv"
-          :on-change="handleReviewFileChange"
-          class="db-upload review-db-upload"
-        >
-          <div class="db-upload-text">
-            <div class="db-upload-main">拖拽交易记录到此处，或 <em>点击选择</em>（可一次选多个）</div>
-            <div class="db-upload-tip">支持 .xlsx / .xls / .csv，单个 20MB 以内。</div>
-          </div>
-        </el-upload>
+      <div v-if="tab === 'trades'" class="db-content">
+        <el-dialog v-model="reviewImportVisible" title="导入交易记录" width="480px" class="db-import-dialog"
+                   @closed="resetReviewImport" append-to-body :close-on-click-modal="!reviewImporting" :close-on-press-escape="!reviewImporting">
+          <!-- 第 1 步：选择文件（只加入待导入列表，不上传） -->
+          <el-upload
+            ref="reviewUploadRef"
+            drag
+            multiple
+            :auto-upload="false"
+            :show-file-list="false"
+            accept=".xlsx,.xls,.csv"
+            :disabled="reviewImporting"
+            :on-change="handleReviewFileChange"
+            class="db-upload review-db-upload"
+          >
+            <div class="db-upload-text">
+              <div class="db-upload-main">拖拽交易记录到此处，或 <em>点击选择</em>（可一次选多个）</div>
+              <div class="db-upload-tip">支持 .xlsx / .xls / .csv，单个 20MB 以内。选好文件后点「开始导入」。</div>
+            </div>
+          </el-upload>
 
-        <div v-if="reviewTasks.length" class="db-tasks">
-          <div v-for="t in reviewTasks" :key="t.id" class="db-task" :class="t.status">
-            <span class="task-icon">{{ t.status === 'ok' ? '✓' : t.status === 'error' ? '✕' : t.status === 'skip' ? '–' : '…' }}</span>
-            <span class="task-name" :title="t.name">{{ t.name }}</span>
-            <span class="task-msg">{{ t.message }}</span>
+          <!-- 待导入 / 导入中 / 已完成：每个文件一行，带进度条 -->
+          <div v-if="reviewTasks.length" class="db-tasks">
+            <div v-for="t in reviewTasks" :key="t.id" class="db-task" :class="t.status">
+              <div class="db-task-line">
+                <span class="task-icon">{{ taskIcon(t.status) }}</span>
+                <span class="task-name" :title="t.name">{{ t.name }}</span>
+                <span class="task-size">{{ formatSize(t.size) }}</span>
+                <span class="task-msg">{{ t.message }}</span>
+                <a v-if="t.status === 'pending' && !reviewImporting" class="task-remove" title="移除" @click="removeReviewTask(t.id)">✕</a>
+              </div>
+              <el-progress v-if="t.status === 'running'" :percentage="t.percent" :stroke-width="6"
+                           :show-text="false" :indeterminate="t.percent >= 100" :duration="2" class="task-progress" />
+            </div>
           </div>
-        </div>
+
+          <template #footer>
+            <span v-if="reviewTasks.length" class="db-dialog-hint">{{ reviewSummary }}</span>
+            <el-button :disabled="reviewImporting" @click="reviewImportVisible = false">{{ reviewDoneCount ? '关闭' : '取消' }}</el-button>
+            <el-button v-if="reviewDoneCount" :disabled="reviewImporting" @click="clearReviewTasks">清空列表</el-button>
+            <el-button type="primary" :loading="reviewImporting" :disabled="!reviewPendingCount" @click="startReviewImport">
+              {{ reviewImporting ? '导入中...' : `开始导入${reviewPendingCount ? `（${reviewPendingCount}）` : ''}` }}
+            </el-button>
+          </template>
+        </el-dialog>
 
         <div class="db-panel">
           <div class="db-panel-head">
@@ -73,7 +76,9 @@
             <span class="db-total" v-if="reviewFiles.length">
               共 {{ reviewTradeTotal.toLocaleString() }} 手成交 · {{ formatSize(reviewSizeTotal) }}
             </span>
-            <a class="db-link" :class="{ disabled: reviewLoading }" @click="loadReviewFiles">刷新</a>
+            <el-button size="small" type="primary" plain :loading="!!reviewRunning" @click="reviewImportVisible = true">
+              {{ reviewRunning ? `导入中（${reviewRunning}）` : '导入交易记录' }}
+            </el-button>
             <el-button
               size="small"
               type="danger"
@@ -85,7 +90,7 @@
           </div>
 
           <div v-if="!reviewFiles.length" class="db-empty">
-            {{ reviewLoading ? '加载中...' : `还没有数据。导入的交易记录会解析入库并显示在这里；也可以直接把 Excel 放进 ${reviewDir} 文件夹后点“刷新”（会自动解析入库）。` }}
+            {{ reviewLoading ? '加载中...' : `还没有数据。点上方“导入交易记录”导入成交明细（Excel / CSV），解析入库后会显示在这里。` }}
           </div>
 
           <div v-else class="db-table">
@@ -136,34 +141,37 @@
             </div>
           </div>
         </div>
-      </template>
+      </div>
 
       <!-- ============ 历史行情数据管理 ============ -->
-      <template v-else>
-      <!-- 导入方式：固定高度的卡片，切换方式时高度不变 -->
-      <div class="db-import">
-        <div class="db-import-head">
-          <span class="db-import-title">导入方式</span>
-          <el-select v-model="importMode" size="default" style="width: 150px" :disabled="imp.busy">
-            <el-option value="bulk" label="批量导入" />
-            <el-option value="single" label="单个导入" />
-          </el-select>
-          <span class="db-import-hint">
-            {{ importMode === 'bulk' ? '上传全量压缩包，按品种自动挑出所有合约' : '直接导入单个或多个 tick CSV 文件' }}
-          </span>
-        </div>
+      <div v-else class="db-content">
+        <el-dialog v-model="marketImportVisible" title="导入历史行情" width="480px" class="db-import-dialog"
+                   @closed="resetMarketImport" append-to-body :close-on-click-modal="!marketImporting" :close-on-press-escape="!marketImporting">
+          <div class="db-import-head">
+            <span class="db-import-title">
+              导入方式
+              <!-- 批量导入的压缩包结构 / 命名规则说明：悬浮问号查看 -->
+              <el-tooltip v-if="importMode === 'bulk'" effect="dark" placement="top" :show-after="100" popper-class="db-bulk-tip-popper">
+                <el-icon class="db-help-icon"><QuestionFilled /></el-icon>
+                <template #content>
+                  压缩包结构：<code>YYYYMM/YYYYMMDD/合约.zip</code>（如 <code>202611/20261102/fu2611.zip</code>）。<br />
+                  挑出所选品种的所有合约，解压后读取文件内的交易日，改名为「合约名_YYYYMMDD」保存，规则与单个 CSV 导入一致。
+                </template>
+              </el-tooltip>
+            </span>
+            <el-select v-model="importMode" size="default" style="width: 150px" :disabled="marketImporting">
+              <el-option value="bulk" label="批量导入" />
+              <el-option value="single" label="单个导入" />
+            </el-select>
+          </div>
 
-        <!-- 批量导入：选品种 + 上传全量压缩包 -->
-        <div v-if="importMode === 'bulk'" class="db-import-body db-bulk">
-          <p class="db-bulk-desc">
-            压缩包结构：<code>YYYYMM/YYYYMMDD/合约.zip</code>（如 <code>202611/20261102/fu2611.zip</code>）。
-            挑出所选品种的所有合约，解压后读取文件内的交易日，改名为「合约名_YYYYMMDD」保存，规则与单个 CSV 导入一致。
-          </p>
-          <div class="db-bulk-form">
-            <span class="db-bulk-label">品种</span>
-            <el-select v-model="imp.products" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="2"
+          <!-- ===== 批量导入：选品种 + 选压缩包 -> 开始导入 ===== -->
+          <div v-if="importMode === 'bulk'" class="db-bulk">
+            <div class="db-bulk-form">
+              <span class="db-bulk-label">导入品种</span>
+              <el-select v-model="imp.products" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="2"
                        filterable allow-create default-first-option clearable
-                       placeholder="可多选，也可输入品种代码，如 fu" style="width: 320px" :disabled="imp.busy"
+                       placeholder="可多选，也可输入品种代码，如 fu" class="db-bulk-select" :disabled="imp.busy"
                        popper-class="db-product-popper">
               <!-- 已选标签自己渲染：手敲 fu 回车创建的临时选项和预设「燃料油（fu）」value 相同，
                    Element 的选项缓存按 value 取，会拿到临时选项的 label（fu），所以这里统一按 value 查全称 -->
@@ -195,84 +203,112 @@
                 </el-option>
               </template>
             </el-select>
-            <el-checkbox v-model="imp.overwrite" :disabled="imp.busy">已存在的同名文件直接覆盖（默认跳过）</el-checkbox>
+            </div>
+            <div class="db-bulk-opt">
+              <el-checkbox v-model="imp.overwrite" :disabled="imp.busy">已存在的同名文件直接覆盖（默认跳过）</el-checkbox>
+            </div>
+
+            <!-- 第 1 步：选择压缩包（只记下文件，不上传） -->
             <el-upload
               ref="bulkUploadRef"
+              drag
               :auto-upload="false"
               :show-file-list="false"
               accept=".zip"
-              :disabled="imp.busy || !bulkProducts.length"
+              :disabled="imp.busy"
               :on-change="handleBulkFileChange"
-              class="db-bulk-upload"
+              class="db-upload db-bulk-upload"
             >
-              <el-button type="primary" :disabled="imp.busy || !bulkProducts.length" :loading="imp.busy">
-                {{ imp.busy ? '导入中...' : '选择压缩包并导入' }}
-              </el-button>
+              <div class="db-upload-text">
+                <template v-if="bulkFile">
+                  <div class="db-upload-main">已选择：<b>{{ bulkFile.name }}</b>（{{ formatSize(bulkFile.size) }}）</div>
+                  <div class="db-upload-tip">{{ imp.busy ? '导入进行中，不能更换文件' : '可重新拖拽或点击更换压缩包' }}</div>
+                </template>
+                <template v-else>
+                  <div class="db-upload-main">拖拽全量压缩包到此处，或 <em>点击选择</em></div>
+                  <div class="db-upload-tip">仅支持 .zip。选好品种和压缩包后点「开始导入」。</div>
+                </template>
+              </div>
             </el-upload>
-            <span v-if="!bulkProducts.length && !imp.busy" class="db-bulk-label">请先选择品种</span>
+
+            <!-- 第 2 步：进度 / 结果 -->
+            <div v-if="imp.busy || imp.result || imp.error" class="db-bulk-status">
+              <template v-if="imp.busy">
+                <el-progress :percentage="imp.percent" :stroke-width="14" :format="() => `${imp.percent}%`" />
+                <div class="db-bulk-progress-text">{{ imp.stageText }}</div>
+              </template>
+              <template v-else-if="imp.result">
+                <div class="db-bulk-summary">
+                  「{{ imp.result.originalName }}」· 品种
+                  <b v-for="p in imp.result.products" :key="p" :class="{ bad: !imp.result.perProduct[p] }"
+                     :title="imp.result.perProduct[p] ? '' : '压缩包里没有这个品种的数据'">{{ p }}（{{ imp.result.perProduct[p] || 0 }}）</b>：
+                  命中 <b>{{ imp.result.matched }}</b> 份，
+                  新增 <b class="ok">{{ imp.result.imported }}</b>，
+                  覆盖 <b class="ok">{{ imp.result.overwritten }}</b>，
+                  跳过 <b>{{ imp.result.skipped }}</b>，
+                  失败 <b :class="{ bad: imp.result.failed }">{{ imp.result.failed }}</b>；
+                  涉及 {{ imp.result.contracts.length }} 个合约
+                  <template v-if="imp.result.contracts.length">（{{ imp.result.contracts.join('、') }}）</template>
+                </div>
+                <div v-for="(it, i) in bulkFails" :key="i" class="db-bulk-fail">
+                  <span :title="it.label">{{ it.label }}</span>
+                  <span>{{ it.message }}</span>
+                </div>
+              </template>
+              <div v-else class="db-bulk-fail"><span>导入失败</span><span>{{ imp.error }}</span></div>
+            </div>
           </div>
 
-          <!-- 固定高度的进度 / 结果区，内容多时内部滚动 -->
-          <div class="db-bulk-status">
-            <template v-if="imp.busy">
-              <el-progress :percentage="imp.percent" :stroke-width="14"
-                           :status="undefined" :format="() => `${imp.percent}%`" />
-              <div class="db-bulk-progress-text">{{ imp.stageText }}</div>
-            </template>
-            <template v-else-if="imp.result">
-              <div class="db-bulk-summary">
-                「{{ imp.result.originalName }}」· 品种
-                <b v-for="p in imp.result.products" :key="p" :class="{ bad: !imp.result.perProduct[p] }"
-                   :title="imp.result.perProduct[p] ? '' : '压缩包里没有这个品种的数据'">{{ p }}（{{ imp.result.perProduct[p] || 0 }}）</b>：
-                命中 <b>{{ imp.result.matched }}</b> 份，
-                新增 <b class="ok">{{ imp.result.imported }}</b>，
-                覆盖 <b class="ok">{{ imp.result.overwritten }}</b>，
-                跳过 <b>{{ imp.result.skipped }}</b>，
-                失败 <b :class="{ bad: imp.result.failed }">{{ imp.result.failed }}</b>；
-                涉及 {{ imp.result.contracts.length }} 个合约
-                <template v-if="imp.result.contracts.length">（{{ imp.result.contracts.join('、') }}）</template>
+          <!-- ===== 单个导入：选 CSV -> 开始导入 ===== -->
+          <div v-else class="db-single">
+            <el-upload
+              ref="uploadRef"
+              drag
+              multiple
+              :auto-upload="false"
+              :show-file-list="false"
+              accept=".csv"
+              :disabled="singleImporting"
+              :on-change="handleFileChange"
+              class="db-upload"
+            >
+              <div class="db-upload-text">
+                <div class="db-upload-main">拖拽 tick CSV 到此处，或 <em>点击选择</em>（可一次选多个）</div>
+                <div class="db-upload-tip">
+                  支持 .csv（UTF-8 / GBK），单个 500MB 以内。必需列：时间、最新价；
+                  建议带成交量、持仓量、买卖盘口，足迹图还需要 BS（成交性质）列。选好文件后点「开始导入」。
+                </div>
               </div>
-              <div v-for="(it, i) in bulkFails" :key="i" class="db-bulk-fail">
-                <span :title="it.label">{{ it.label }}</span>
-                <span>{{ it.message }}</span>
-              </div>
-            </template>
-            <div v-else-if="imp.error" class="db-bulk-fail"><span>导入失败</span><span>{{ imp.error }}</span></div>
-            <div v-else class="db-bulk-idle">选择品种并上传压缩包后，这里显示导入进度和结果</div>
-          </div>
-        </div>
+            </el-upload>
 
-        <!-- 单个导入：原来的 CSV 上传 -->
-        <div v-else class="db-import-body db-single">
-          <el-upload
-            ref="uploadRef"
-            drag
-            multiple
-            :auto-upload="false"
-            :show-file-list="false"
-            accept=".csv"
-            :on-change="handleFileChange"
-            class="db-upload"
-          >
-            <div class="db-upload-text">
-              <div class="db-upload-main">拖拽 tick CSV 到此处，或 <em>点击选择</em>（可一次选多个）</div>
-              <div class="db-upload-tip">
-                支持 .csv（UTF-8 / GBK），单个 500MB 以内。必需列：时间、最新价；
-                建议带成交量、持仓量、买卖盘口，足迹图还需要 BS（成交性质）列。
+            <div v-if="tasks.length" class="db-tasks">
+              <div v-for="t in tasks" :key="t.id" class="db-task" :class="t.status">
+                <div class="db-task-line">
+                  <span class="task-icon">{{ taskIcon(t.status) }}</span>
+                  <span class="task-name" :title="t.name">{{ t.name }}</span>
+                  <span class="task-size">{{ formatSize(t.size) }}</span>
+                  <span class="task-msg">{{ t.message }}</span>
+                  <a v-if="t.status === 'pending' && !singleImporting" class="task-remove" title="移除" @click="removeTask(t.id)">✕</a>
+                </div>
+                <el-progress v-if="t.status === 'running'" :percentage="t.percent" :stroke-width="6"
+                             :show-text="false" :indeterminate="t.percent >= 100" :duration="2" class="task-progress" />
               </div>
             </div>
-          </el-upload>
-        </div>
-      </div>
+          </div>
 
-      <!-- 导入进度 / 结果 -->
-      <div v-if="tasks.length" class="db-tasks">
-        <div v-for="t in tasks" :key="t.id" class="db-task" :class="t.status">
-          <span class="task-icon">{{ t.status === 'ok' ? '✓' : t.status === 'error' ? '✕' : t.status === 'skip' ? '–' : '…' }}</span>
-          <span class="task-name" :title="t.name">{{ t.name }}</span>
-          <span class="task-msg">{{ t.message }}</span>
-        </div>
-      </div>
+          <template #footer>
+            <span v-if="importMode === 'single' && tasks.length" class="db-dialog-hint">{{ singleSummary }}</span>
+            <el-button :disabled="marketImporting" @click="marketImportVisible = false">{{ marketHasResult ? '关闭' : '取消' }}</el-button>
+            <el-button v-if="importMode === 'single' && singleDoneCount" :disabled="singleImporting" @click="clearTasks">清空列表</el-button>
+            <el-button v-if="importMode === 'bulk'" type="primary" :loading="imp.busy"
+                       :disabled="!bulkFile || !bulkProducts.length || imp.busy" @click="startBulkImport">
+              {{ imp.busy ? '导入中...' : '开始导入' }}
+            </el-button>
+            <el-button v-else type="primary" :loading="singleImporting" :disabled="!singlePendingCount" @click="startSingleImport">
+              {{ singleImporting ? '导入中...' : `开始导入${singlePendingCount ? `（${singlePendingCount}）` : ''}` }}
+            </el-button>
+          </template>
+        </el-dialog>
 
       <!-- 历史数据迁移（以前版本导入的 CSV -> 行情库）：后台进行，期间列表陆续出现 -->
       <div v-if="migration.running" class="db-migrate">
@@ -291,7 +327,9 @@
           <span class="db-total" v-if="contracts.length">
             共 {{ totalFiles }} 份数据 · {{ totalTicks.toLocaleString() }} 笔 tick · 占用 {{ formatSize(totalSize) }}
           </span>
-          <a class="db-link" :class="{ disabled: loading }" @click="loadContracts">刷新</a>
+          <el-button size="small" type="primary" plain :loading="imp.busy" @click="marketImportVisible = true">
+            {{ imp.busy ? '导入中…' : '导入历史行情' }}
+          </el-button>
         </div>
         <div v-if="contracts.length" class="db-ledger-tip">
           这里是行情库的台账：导入成功的数据以列式文件保存，原始 CSV 不再保留。展开合约可以看到已导入的每个交易日、导入时间和来源；
@@ -392,7 +430,7 @@
           </div>
         </div>
       </div>
-      </template>
+      </div>
     </div>
   </div>
 </template>
@@ -610,31 +648,77 @@ const missingCompact = (c) => {
   return ranges.join('、')
 }
 
-// ---------- 导入（可多选，逐个处理；同名文件逐个询问是否覆盖） ----------
-// el-upload 多选时每个文件触发一次 on-change；用一条串行队列保证覆盖确认框一次只弹一个
-let queue = Promise.resolve()
+// ---------- 导入：两步（先选文件加入待导入列表 -> 点「开始导入」逐个上传） ----------
+// 任务状态：pending 待导入 / running 导入中（带上传进度）/ ok / skip / error
 let taskSeq = 0
+const singleImporting = ref(false)
+const singlePendingCount = computed(() => tasks.value.filter((t) => t.status === 'pending').length)
+const singleDoneCount = computed(() => tasks.value.filter((t) => ['ok', 'skip', 'error'].includes(t.status)).length)
+const singleSummary = computed(() => importSummary(tasks.value))
 
+function taskIcon(status) {
+  return { ok: '✓', error: '✕', skip: '–', running: '…', pending: '○' }[status] || '…'
+}
+
+function importSummary(list) {
+  const n = (s) => list.filter((t) => t.status === s).length
+  const parts = [`共 ${list.length} 个`]
+  if (n('pending')) parts.push(`待导入 ${n('pending')}`)
+  if (n('running')) parts.push(`导入中 ${n('running')}`)
+  if (n('ok')) parts.push(`成功 ${n('ok')}`)
+  if (n('skip')) parts.push(`跳过 ${n('skip')}`)
+  if (n('error')) parts.push(`失败 ${n('error')}`)
+  return parts.join(' · ')
+}
+
+/** 选文件：只加入待导入列表（同名且还没开始导入的不重复加） */
 function handleFileChange(uploadFile) {
   const file = uploadFile.raw
   if (!file) return
   // 同复盘：清掉组件内部列表和原生 input，否则再选同一个文件不会触发 change
   uploadRef.value?.clearFiles()
-  const nativeInput = /** @type {HTMLInputElement | null} */ (document.querySelector('.db-upload input[type=file]'))
+  const nativeInput = /** @type {HTMLInputElement | null} */ (document.querySelector('.db-single .db-upload input[type=file]'))
   if (nativeInput) nativeInput.value = ''
 
-  const task = { id: ++taskSeq, name: file.name, status: 'wait', message: '等待导入...' }
-  tasks.value = [task, ...tasks.value].slice(0, 12)
-  queue = queue.then(() => importOne(file, task)).catch(() => {})
+  if (tasks.value.some((t) => t.status === 'pending' && t.file?.name === file.name && t.file?.size === file.size)) return
+  tasks.value = [...tasks.value, { id: ++taskSeq, name: file.name, size: file.size, file, status: 'pending', percent: 0, message: '待导入' }]
+}
+
+function removeTask(id) {
+  tasks.value = tasks.value.filter((t) => t.id !== id)
+}
+
+function clearTasks() {
+  tasks.value = tasks.value.filter((t) => t.status === 'pending' || t.status === 'running')
+}
+
+/** 点「开始导入」：待导入的文件按顺序逐个上传 + 入库；同名文件逐个询问是否覆盖 */
+async function startSingleImport() {
+  if (singleImporting.value) return
+  singleImporting.value = true
+  try {
+    for (const task of tasks.value.filter((t) => t.status === 'pending')) {
+      if (!tasks.value.includes(task)) continue
+      await importOne(task.file, task)
+    }
+  } finally {
+    singleImporting.value = false
+    loadContracts()
+  }
 }
 
 async function importOne(file, task) {
   const upd = (status, message) => { task.status = status; task.message = message }
-  upd('wait', '正在解析并入库...')
+  const onProgress = (p) => {
+    task.percent = p
+    task.message = p >= 100 ? '上传完成，正在解析并入库...' : `上传中 ${p}%`
+  }
+  task.percent = 0
+  upd('running', '上传中 0%')
   try {
     let res
     try {
-      res = await uploadDepthFile(file)
+      res = await uploadDepthFile(file, false, onProgress)
     } catch (error) {
       if (error?.response?.status !== 409 || !error.response.data?.exists) throw error
       const name = error.response.data.name || file.name
@@ -647,13 +731,14 @@ async function importOne(file, task) {
         upd('skip', '已导入过，已跳过')
         return
       }
-      upd('wait', '正在覆盖...')
-      res = await uploadDepthFile(file, true)
+      task.percent = 0
+      upd('running', '正在覆盖...')
+      res = await uploadDepthFile(file, true, onProgress)
     }
     const extra = res.warnings?.length ? `（${res.warnings[0]}）` : ''
     if (res.savedName) task.name = res.savedName
+    task.percent = 100
     upd('ok', `${res.symbol} · ${res.tickCount.toLocaleString()} 笔 · ${res.days.length} 个交易日${res.hasBs ? '' : ' · 无 BS 列'}${extra}`)
-    await loadContracts()
   } catch (error) {
     upd('error', errorText(error, '导入失败'))
   }
@@ -661,6 +746,7 @@ async function importOne(file, task) {
 
 // ---------- 导入方式 + 批量导入：全量压缩包 -> 指定品种 ----------
 // 批量导入的状态和轮询放在 store（stores/depthImport.js），不随页面销毁：导入中途切到别的页面再回来，进度还在
+const marketImportVisible = ref(false)   // 「导入历史行情」弹窗
 const importMode = ref('bulk')   // bulk = 批量导入，single = 单个导入
 const bulkUploadRef = ref(null)
 const imp = useDepthImportStore()
@@ -710,24 +796,48 @@ const otherProductOptions = computed(() => {
   return FUTURES_PRODUCTS.filter((p) => !recent.has(p.value))
 })
 
-async function handleBulkFileChange(uploadFile) {
+// 第 1 步：选压缩包，只记下文件，不上传
+const bulkFile = ref(/** @type {File | null} */ (null))
+
+function handleBulkFileChange(uploadFile) {
   const file = uploadFile.raw
   if (!file || imp.busy) return
   bulkUploadRef.value?.clearFiles()
   const nativeInput = /** @type {HTMLInputElement | null} */ (document.querySelector('.db-bulk-upload input[type=file]'))
   if (nativeInput) nativeInput.value = ''
 
-  if (!bulkProducts.value.length) {
-    ElMessage.warning('请先选择品种')
-    return
-  }
   if (!file.name.toLowerCase().endsWith('.zip')) {
     ElMessage.warning('仅支持 .zip 压缩包')
+    return
+  }
+  bulkFile.value = file
+}
+
+// 第 2 步：点「开始导入」才上传并导入，进度条显示在弹窗里
+function startBulkImport() {
+  const file = bulkFile.value
+  if (!file || imp.busy) return
+  if (!bulkProducts.value.length) {
+    ElMessage.warning('请先选择品种')
     return
   }
   imp.products = bulkProducts.value   // 提交规范化后的品种列表
   recordRecentProducts(bulkProducts.value)
   imp.start(file)                     // 不 await：任务在 store 里跑，离开页面也不受影响
+}
+
+// 弹窗里「导入中」状态：批量走 store，单个走本页队列（导入中不允许关闭弹窗 / 切换方式）
+const marketImporting = computed(() => imp.busy || singleImporting.value)
+const marketHasResult = computed(() => !!imp.result || singleDoneCount.value > 0)
+
+// 弹窗关闭（动画结束后）：恢复到初始状态，下次打开是干净的。导入进行中不会清（此时弹窗也关不掉，
+// 这里的判断只是兜底），已经在后台跑的任务不受影响。
+function resetMarketImport() {
+  if (marketImporting.value) return
+  importMode.value = 'bulk'
+  bulkFile.value = null
+  tasks.value = []
+  imp.reset()
 }
 
 // 任务成功结束（页面还在时）：提示 + 刷新合约列表。离开页面期间结束的，回来时 onMounted 会重新加载列表
@@ -796,10 +906,17 @@ async function removeUnrecognized(name) {
 
 // ==================== 历史交易记录管理（交易复盘的文件） ====================
 const reviewUploadRef = ref(null)
+const reviewImportVisible = ref(false)   // 「导入交易记录」弹窗
 const reviewLoading = ref(false)
 const reviewDir = ref('review_files')
 const reviewFiles = ref([])
 const reviewTasks = ref([])
+// 导入中的文件数（弹窗关掉后，按钮上仍能看到进度）
+const reviewImporting = ref(false)
+const reviewRunning = computed(() => reviewTasks.value.filter((t) => t.status === 'running').length)
+const reviewPendingCount = computed(() => reviewTasks.value.filter((t) => t.status === 'pending').length)
+const reviewDoneCount = computed(() => reviewTasks.value.filter((t) => ['ok', 'skip', 'error'].includes(t.status)).length)
+const reviewSummary = computed(() => importSummary(reviewTasks.value))
 
 const reviewTradeTotal = computed(() => reviewFiles.value.reduce((s, f) => s + (f.tradeCount || 0), 0))
 const reviewSizeTotal = computed(() => reviewFiles.value.reduce((s, f) => s + f.size, 0))
@@ -838,9 +955,9 @@ async function loadReviewFiles() {
   }
 }
 
-let reviewQueue = Promise.resolve()
 let reviewTaskSeq = 0
 
+/** 选文件：只加入待导入列表，不上传 */
 function handleReviewFileChange(uploadFile) {
   const file = uploadFile.raw
   if (!file) return
@@ -848,18 +965,49 @@ function handleReviewFileChange(uploadFile) {
   const nativeInput = /** @type {HTMLInputElement | null} */ (document.querySelector('.review-db-upload input[type=file]'))
   if (nativeInput) nativeInput.value = ''
 
-  const task = { id: ++reviewTaskSeq, name: file.name, status: 'wait', message: '等待导入...' }
-  reviewTasks.value = [task, ...reviewTasks.value].slice(0, 12)
-  reviewQueue = reviewQueue.then(() => importReviewOne(file, task)).catch(() => {})
+  if (reviewTasks.value.some((t) => t.status === 'pending' && t.file?.name === file.name && t.file?.size === file.size)) return
+  reviewTasks.value = [...reviewTasks.value, { id: ++reviewTaskSeq, name: file.name, size: file.size, file, status: 'pending', percent: 0, message: '待导入' }]
 }
 
+function removeReviewTask(id) {
+  reviewTasks.value = reviewTasks.value.filter((t) => t.id !== id)
+}
+
+// 弹窗关闭（动画结束后）：清空文件列表，下次打开是干净的；导入进行中不清
+function resetReviewImport() {
+  if (reviewImporting.value) return
+  reviewTasks.value = []
+}
+
+function clearReviewTasks() {
+  reviewTasks.value = reviewTasks.value.filter((t) => t.status === 'pending' || t.status === 'running')
+}
+
+/** 点「开始导入」：待导入的文件按顺序逐个上传 + 解析入库；重复文件逐个询问是否替换 */
+async function startReviewImport() {
+  if (reviewImporting.value) return
+  reviewImporting.value = true
+  try {
+    for (const task of reviewTasks.value.filter((t) => t.status === 'pending')) {
+      if (!reviewTasks.value.includes(task)) continue
+      await importReviewOne(task.file, task)
+    }
+  } finally {
+    reviewImporting.value = false
+  }
+}
 async function importReviewOne(file, task) {
   const upd = (status, message) => { task.status = status; task.message = message }
-  upd('wait', '正在解析并保存...')
+  const onProgress = (p) => {
+    task.percent = p
+    task.message = p >= 100 ? '上传完成，正在解析并保存...' : `上传中 ${p}%`
+  }
+  task.percent = 0
+  upd('running', '上传中 0%')
   try {
     let res
     try {
-      res = await uploadReviewFile(file)
+      res = await uploadReviewFile(file, false, onProgress)
     } catch (error) {
       if (error?.response?.status !== 409 || !error.response.data?.exists) throw error
       // 重复 = 同名，或已有文件包含新文件的任一交易日。确认后后端先保存新文件，再删除这些旧文件
@@ -875,10 +1023,12 @@ async function importReviewOne(file, task) {
         upd('skip', '已存在，已跳过')
         return
       }
-      upd('wait', '正在替换旧数据...')
-      res = await uploadReviewFile(file, true)
+      task.percent = 0
+      upd('running', '正在替换旧数据...')
+      res = await uploadReviewFile(file, true, onProgress)
     }
     const extra = res.warnings?.length ? `（${res.warnings[0]}）` : ''
+    task.percent = 100
     upd('ok', `${res.tradeCount} 手成交 · ${res.days.length} 个交易日 · ${res.products.length} 个品种${extra}`)
     await loadReviewFiles()
   } catch (error) {

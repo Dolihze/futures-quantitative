@@ -2,7 +2,9 @@
    导航栏与其它模块一致；主体是单列：标题 + 导入区 + 合约表。 */
 
 .db-container {
-  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
   background: var(--bg-page-alt);
 }
 
@@ -58,63 +60,21 @@
   gap: 16px;
 }
 
-/* 主体 */
+/* 主体：撑满导航栏以下的整个视口，内容区随窗口伸缩 */
 .db-body {
-  max-width: 1080px;
-  margin: 0 auto;
-  padding: 28px 24px 48px;
-}
-
-.db-head {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
-  margin-bottom: 20px;
-}
-
-.db-head h2 {
-  margin: 0 0 8px;
-  color: var(--accent2);
-  font-size: 22px;
-}
-
-.db-sub {
-  margin: 0;
-  max-width: 760px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.db-sub code {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-panel);
-  color: var(--text-body);
-  font-size: 12px;
-}
-
-.db-goto {
-  flex-shrink: 0;
-  padding: 8px 16px;
-  border: 1px solid var(--nav-btn-border);
-  border-radius: 6px;
-  background: var(--nav-btn-bg);
-  color: var(--primary);
-  font-size: 13px;
-  text-decoration: none;
-  transition: all 0.2s;
-}
-
-.db-goto:hover {
-  background: var(--nav-btn-bg-hover);
-  border-color: var(--nav-btn-border-hover);
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 16px 28px 16px;
 }
 
 /* 导入区 */
 .db-upload {
   margin-bottom: 14px;
+  flex-shrink: 0;
 }
 
 .db-upload-text {
@@ -138,10 +98,45 @@
   line-height: 1.6;
 }
 
-/* 导入方式卡片：整体固定高度，批量 / 单个切换时不改变高度 */
+/* 标签页内容区：撑满标签栏以下的剩余高度，里面的主列表面板再撑满并内部滚动 */
+.db-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.db-content > .db-panel:not(.warn) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.db-content > .db-panel:not(.warn) .db-table {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.db-content > .db-panel:not(.warn) .db-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+}
+
+.db-content > .db-panel.warn {
+  flex-shrink: 0;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+/* 导入方式卡片：固定高度，批量 / 单个切换时不改变高度 */
 .db-import {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   height: 300px;
   margin-bottom: 14px;
   padding: 14px 18px;
@@ -283,7 +278,10 @@
 }
 /* 导入任务 */
 .db-tasks {
-  margin-bottom: 18px;
+  flex-shrink: 0;
+  max-height: 20vh;
+  overflow-y: auto;
+  margin-bottom: 14px;
   padding: 8px 14px;
   background: var(--bg-panel);
   border-radius: 8px;
@@ -337,7 +335,7 @@
 
 /* 面板 */
 .db-panel {
-  margin-bottom: 18px;
+  margin-bottom: 14px;
   padding: 16px 18px;
   background: var(--bg-panel);
   border-radius: 10px;
@@ -348,13 +346,19 @@
 }
 
 .db-panel-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 8px;
   margin-bottom: 12px;
   color: var(--accent2);
   font-size: 15px;
   font-weight: 600;
+}
+
+/* 标题栏里相邻的 el-button 自带 12px 左边距，和 gap 叠加后间距过大，统一交给 gap 控制 */
+.db-panel-head .el-button + .el-button {
+  margin-left: 0;
 }
 
 .db-total {
@@ -362,18 +366,6 @@
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 400;
-}
-
-.db-link {
-  color: var(--primary);
-  font-size: 12px;
-  font-weight: 400;
-  cursor: pointer;
-}
-
-.db-link.disabled {
-  opacity: 0.5;
-  pointer-events: none;
 }
 
 .db-empty {
@@ -599,6 +591,7 @@
 
 /* 行情库台账说明 */
 .db-ledger-tip {
+  flex-shrink: 0;
   padding: 8px 14px;
   font-size: 12px;
   line-height: 1.6;
@@ -615,6 +608,7 @@
 }
 /* 历史数据迁移进度条 */
 .db-migrate {
+  flex-shrink: 0;
   margin-bottom: 12px;
   padding: 10px 14px;
   border: 1px solid rgba(var(--primary-rgb), 0.5);
@@ -660,8 +654,9 @@
 /* Tab：历史交易记录管理 / 历史行情数据管理 */
 .db-tabs {
   display: flex;
+  flex-shrink: 0;
   gap: 6px;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
   border-bottom: 1px solid rgba(var(--accent2-rgb), 0.18);
 }
 

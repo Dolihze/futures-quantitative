@@ -157,7 +157,7 @@ export function getBacktestKline(params) {
  * @param {boolean} [overwrite]
  * @returns {Promise<import('./types').ReviewOpenResult>}
  */
-export function uploadReviewFile(file, overwrite = false) {
+export function uploadReviewFile(file, overwrite = false, onProgress) {
   const form = new FormData()
   form.append('file', file)
   if (overwrite) form.append('overwrite', '1')
@@ -166,7 +166,10 @@ export function uploadReviewFile(file, overwrite = false) {
     method: 'post',
     data: form,
     timeout: 120000,
-    silent: true
+    silent: true,
+    onUploadProgress: (e) => {
+      if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100))
+    }
   })
 }
 
@@ -375,11 +378,20 @@ export function getReviewFilesDetail() {
  * @param {boolean} [overwrite]
  * @returns {Promise<import('./types').DepthOpenResult>}
  */
-export function uploadDepthFile(file, overwrite = false) {
+export function uploadDepthFile(file, overwrite = false, onProgress) {
   const form = new FormData()
   form.append('file', file)
   if (overwrite) form.append('overwrite', '1')
-  return http({ url: '/api/depth/upload', method: 'post', data: form, timeout: 600000, silent: true })
+  return http({
+    url: '/api/depth/upload',
+    method: 'post',
+    data: form,
+    timeout: 600000,
+    silent: true,
+    onUploadProgress: (e) => {
+      if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100))
+    }
+  })
 }
 
 // 批量导入：上传全量行情压缩包（YYYYMM/YYYYMMDD/合约.zip），后端只导入指定品种的所有合约。

@@ -73,3 +73,388 @@
   color: inherit;
   font-size: inherit;
 }
+
+/* 「导入历史行情 / 导入交易记录」弹窗：挂载在 body 下，同样不能用 scoped。
+ * 复用页面里 .db-import / .db-upload / .db-tasks 等 scoped 样式在这里失效，所以弹窗内的布局单独写在这里。 */
+.db-import-dialog .el-dialog__header {
+  padding-bottom: 4px;
+}
+
+.db-import-dialog .el-dialog__body {
+  padding-top: 8px;
+}
+
+.db-import-dialog .db-upload {
+  margin-bottom: 14px;
+}
+
+.db-import-dialog .el-upload,
+.db-import-dialog .el-upload-dragger {
+  width: 100%;
+}
+
+.db-import-dialog .el-upload-dragger {
+  box-sizing: border-box;
+  padding: 28px 10px;
+  background: var(--bg-chart);
+  border: 1px dashed rgba(var(--primary-rgb), 0.5);
+}
+
+.db-import-dialog .el-upload-dragger:hover {
+  border-color: var(--primary);
+}
+
+.db-import-dialog .db-upload-text {
+  padding: 10px 0;
+}
+
+.db-import-dialog .db-upload-main {
+  color: var(--text-option);
+  font-size: 14px;
+}
+
+.db-import-dialog .db-upload-main em {
+  color: var(--primary);
+  font-style: normal;
+}
+
+.db-import-dialog .db-upload-tip {
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.db-import-dialog .db-import-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.db-import-dialog .db-import-title {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.db-import-dialog .db-import-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+
+.db-import-dialog .db-bulk {
+  display: block;
+}
+
+.db-import-dialog .db-bulk-desc {
+  flex-shrink: 0;
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.db-import-dialog .db-bulk-desc code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.15);
+  font-size: 12px;
+}
+
+.db-import-dialog .db-bulk-form {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+
+.db-import-dialog .db-bulk-label {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+/* 表单行的标签定宽：导入方式 / 品种两行的输入框起点对齐 */
+.db-import-dialog .db-import-title,
+.db-import-dialog .db-bulk-label {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  width: 68px;
+  white-space: nowrap;
+}
+
+/* 「导入方式」后面的问号图标 */
+.db-import-dialog .db-help-icon {
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: default;
+  transition: color 0.2s;
+}
+
+.db-import-dialog .db-help-icon:hover {
+  color: var(--primary);
+}
+
+.db-import-dialog .db-import-head .el-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.db-import-dialog .db-bulk-status {
+  max-height: 200px;
+  padding: 10px 12px;
+  overflow-y: auto;
+  border: 1px dashed rgba(127, 127, 127, 0.3);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.db-import-dialog .db-bulk-status .el-progress__text {
+  min-width: 44px;
+  font-size: 12px !important;
+  color: var(--text-body);
+}
+
+.db-import-dialog .db-bulk-progress-text {
+  margin-top: 8px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.db-import-dialog .db-bulk-idle {
+  color: var(--text-muted);
+}
+
+.db-import-dialog .db-bulk-summary {
+  color: var(--text-body);
+  line-height: 1.8;
+}
+
+.db-import-dialog .db-bulk-summary b {
+  margin: 0 2px;
+}
+
+.db-import-dialog .db-bulk-summary .ok {
+  color: var(--down);
+}
+
+.db-import-dialog .db-bulk-summary .bad {
+  color: var(--up);
+}
+
+.db-import-dialog .db-bulk-fail {
+  display: flex;
+  gap: 10px;
+  padding: 2px 0;
+  color: var(--up);
+}
+
+.db-import-dialog .db-bulk-fail span:first-child {
+  max-width: 280px;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-body);
+}
+
+.db-import-dialog .db-tasks {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 8px 14px;
+  background: var(--bg-panel);
+  border-radius: 8px;
+}
+
+.db-import-dialog .db-task {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+.db-import-dialog .task-icon {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  font-weight: 700;
+}
+
+.db-import-dialog .db-task.ok .task-icon {
+  color: var(--down);
+}
+
+.db-import-dialog .db-task.error .task-icon {
+  color: var(--up);
+}
+
+.db-import-dialog .db-task.skip .task-icon,
+.db-import-dialog .db-task.wait .task-icon {
+  color: var(--text-muted);
+}
+
+.db-import-dialog .task-name {
+  max-width: 260px;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-body);
+}
+
+.db-import-dialog .task-msg {
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.db-import-dialog .db-task.error .task-msg {
+  color: var(--up);
+}
+
+/* 弹窗里的主按钮：圆角与页面上的「导入」按钮保持一致 */
+.db-import-dialog .db-bulk-upload .el-button {
+  border-radius: 4px;
+}
+
+/* ===== 导入弹窗：两步流程（选文件 -> 开始导入）新增样式 ===== */
+.db-import-dialog .db-import-head {
+  margin-bottom: 12px;
+}
+
+.db-import-dialog .db-bulk-upload {
+  margin-bottom: 12px;
+}
+
+.db-import-dialog .db-bulk-upload .el-upload-dragger {
+  padding: 18px 10px;
+}
+
+.db-import-dialog .db-bulk-upload .db-upload-main b {
+  color: var(--primary);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+/* 任务行：第一行 图标 / 文件名 / 大小 / 状态，导入中时下面一条进度条 */
+.db-import-dialog .db-task {
+  display: block;
+  padding: 5px 0;
+}
+
+.db-import-dialog .db-task-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.db-import-dialog .task-size {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.db-import-dialog .task-msg {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+}
+
+.db-import-dialog .task-remove {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.db-import-dialog .task-remove:hover {
+  color: var(--up);
+}
+
+.db-import-dialog .task-progress {
+  margin: 4px 0 0 24px;
+}
+
+.db-import-dialog .db-task.pending .task-icon {
+  color: var(--text-muted);
+}
+
+.db-import-dialog .db-task.running .task-icon,
+.db-import-dialog .db-task.running .task-msg {
+  color: var(--primary);
+}
+
+/* 底部：左侧汇总文字，右侧按钮 */
+.db-import-dialog .el-dialog__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  padding-top: 4px;
+}
+
+.db-import-dialog .db-dialog-hint {
+  margin-right: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* 品种下拉占满整行剩余宽度；覆盖选项单独一行 */
+.db-import-dialog .db-bulk-form {
+  flex-wrap: nowrap;
+  gap: 12px;   /* 和「导入方式」那行（.db-import-head）一致，两行输入框起点才对齐 */
+  margin-bottom: 8px;
+}
+
+.db-import-dialog .db-bulk-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.db-import-dialog .db-bulk-opt {
+  margin-bottom: 12px;
+}
+
+.db-import-dialog .db-bulk-opt .el-checkbox {
+  height: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.db-import-dialog .db-bulk-opt .el-checkbox__label {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* 问号提示的气泡：挂在 body 下，样式不能 scoped。
+ * 底色 / 阴影沿用项目弹出层的主题变量，随主题切换；无边框，小圆角。 */
+.db-bulk-tip-popper.el-popper {
+  max-width: 360px;
+  padding: 8px 12px;
+  background: var(--bg-popup);
+  border: none;
+  border-radius: 4px;
+  box-shadow: var(--shadow-popup);
+  color: var(--text-option);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.db-bulk-tip-popper.el-popper .el-popper__arrow::before {
+  background: var(--bg-popup);
+  border: none;
+}
+
+/* 路径只用等宽字体区分，不加底色 */
+.db-bulk-tip-popper code {
+  background: none;
+  color: inherit;
+  font-size: 12px;
+}
