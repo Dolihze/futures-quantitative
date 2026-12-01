@@ -261,6 +261,8 @@ const stats = computed(() => overview.value.stats || {})
 const daysList = computed(() => overview.value.days || [])
 const products = computed(() => overview.value.products || [])
 const hasData = computed(() => daysList.value.length > 0)
+// 盈亏日历不受时间范围筛选影响，永远用全部交易日
+const calDays = ref([])
 
 // ---------- 时间范围 ----------
 const ranges = [
@@ -320,8 +322,17 @@ async function loadOverview() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const res = await getReviewOverview({ fee: 1, ...rangeParams() })
+    const params = rangeParams()
+    const res = await getReviewOverview({ fee: 1, ...params })
     if (seq !== loadSeq) return
+    // 日历永远显示全部：筛选了范围时另取一份不带范围的数据；没筛选时直接复用
+    if (Object.keys(params).length) {
+      const full = await getReviewOverview({ fee: 1 })
+      if (seq !== loadSeq) return
+      calDays.value = full.days || []
+    } else {
+      calDays.value = res.days || []
+    }
     overview.value = res
     fileCount.value = res.fileCount || 0
     hasFee.value = !!res.hasFee
@@ -523,11 +534,11 @@ const monthKey = ref('')              // 'YYYY-MM'：日视图当前看的月份
 const yearKey = ref('')               // 'YYYY'：月视图当前看的年份
 
 const monthList = computed(() => {
-  const set = new Set(daysList.value.map((d) => d.day.slice(0, 7)))
+  const set = new Set(calDays.value.map((d) => d.day.slice(0, 7)))
   return [...set].sort()
 })
 const yearList = computed(() => {
-  const set = new Set(daysList.value.map((d) => d.day.slice(0, 4)))
+  const set = new Set(calDays.value.map((d) => d.day.slice(0, 4)))
   return [...set].sort()
 })
 
@@ -545,14 +556,14 @@ function pickOption(value) {
   else yearKey.value = value
 }
 
-const dayMap = computed(() => new Map(daysList.value.map((d) => [d.day, d])))
+const dayMap = computed(() => new Map(calDays.value.map((d) => [d.day, d])))
 const round2 = (v) => Math.round(v * 100) / 100
 
 // 按前缀（'YYYY-MM' / 'YYYY'）汇总：{ pnl, days }
 function sumBy(prefix) {
   let pnl = 0
   let days = 0
-  for (const d of daysList.value) {
+  for (const d of calDays.value) {
     if (d.day.startsWith(prefix)) {
       pnl += d.pnl
       days++

@@ -557,7 +557,7 @@ function errorText(error, fallback) {
   const data = error?.response?.data
   if (data?.message) return data.message
   if (error?.code === 'ECONNABORTED') return '请求超时，请稍后重试'
-  if (error?.request && !error?.response) return '无法连接后端服务，请确认应用已正常启动'
+  if (error?.request && !error?.response) return '无法连接后端服务'
   const status = error?.response?.status
   if (status === 404 || status === 405) return `${fallback}：后端不支持这个操作（HTTP ${status}），可能是后端版本过旧，请重启后端`
   if (status) return `${fallback}（HTTP ${status}）`
@@ -940,11 +940,22 @@ function toggleAllReview(checked) {
   selectedReview.value = checked ? reviewFiles.value.map((f) => f.name) : []
 }
 
+// 按交易日由新到旧排序：取每个文件里最晚的交易日；没有交易日的（解析失败）排最后，同日按文件名倒序
+function sortByTradingDayDesc(files) {
+  const latest = (f) => (f.days?.length ? [...f.days].sort().at(-1) : '')
+  return [...files].sort((a, b) => {
+    const da = latest(a)
+    const db = latest(b)
+    if (da !== db) return da < db ? 1 : -1
+    return b.name.localeCompare(a.name)
+  })
+}
+
 async function loadReviewFiles() {
   reviewLoading.value = true
   try {
     const res = await getReviewFilesDetail()
-    reviewFiles.value = res.files || []
+    reviewFiles.value = sortByTradingDayDesc(res.files || [])
     reviewDir.value = res.dir || reviewDir.value
   } catch (error) {
     reviewFiles.value = []
@@ -1029,7 +1040,7 @@ async function importReviewOne(file, task) {
     }
     const extra = res.warnings?.length ? `（${res.warnings[0]}）` : ''
     task.percent = 100
-    upd('ok', `${res.tradeCount} 手成交 · ${res.days.length} 个交易日 · ${res.products.length} 个品种${extra}`)
+    upd('ok', `${res.tradeCount} 手成交 · ${res.products.length} 个品种${extra}`)
     await loadReviewFiles()
   } catch (error) {
     upd('error', errorText(error, '导入失败'))

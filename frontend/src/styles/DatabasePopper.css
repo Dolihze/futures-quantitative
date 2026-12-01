@@ -400,6 +400,7 @@
 
 .db-import-dialog .db-dialog-hint {
   margin-right: auto;
+  padding-left: 14px;   /* 和上方任务列表（.db-tasks 左右内边距 14px）里的图标对齐 */
   color: var(--text-secondary);
   font-size: 12px;
 }
