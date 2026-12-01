@@ -44,7 +44,6 @@
         <a class="ov-link" :class="{ disabled: loading }" @click="loadOverview">刷新</a>
       </div>
 
-      <div v-if="errorMsg" class="ov-error">{{ errorMsg }}</div>
       <div v-for="(w, i) in warnings" :key="i" class="ov-warning">⚠ {{ w }}</div>
       <div v-if="skipped.length" class="ov-warning">
         ⚠ {{ skipped.length }} 个文件无法解析，已跳过：{{ skipped.map((s) => s.name).join('、') }}
@@ -242,12 +241,12 @@ import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { getReviewOverview } from '@/api'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
+import { notify } from '@/utils/notify'
 
 const router = useRouter()
 
 // ---------- 状态 ----------
 const loading = ref(false)
-const errorMsg = ref('')
 const warnings = ref([])
 const skipped = ref([])
 const fileCount = ref(0)
@@ -320,7 +319,6 @@ let loadSeq = 0
 async function loadOverview() {
   const seq = ++loadSeq
   loading.value = true
-  errorMsg.value = ''
   try {
     const params = rangeParams()
     const res = await getReviewOverview({ fee: 1, ...params })
@@ -348,7 +346,7 @@ async function loadOverview() {
     renderAll()
   } catch (error) {
     if (seq !== loadSeq) return
-    errorMsg.value = errorText(error, '加载账户分析失败')
+    notify.error(errorText(error, '加载账户分析失败'))
   } finally {
     if (seq === loadSeq) loading.value = false
   }

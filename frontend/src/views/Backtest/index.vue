@@ -55,15 +55,6 @@
         </div>
       </div>
 
-      <el-alert
-        v-if="errorMsg"
-        class="overview-alert"
-        type="error"
-        :title="errorMsg"
-        show-icon
-        :closable="false"
-      />
-
       <!-- 本地行情库里还没有任何合约：引导去数据库管理导入 tick -->
       <el-alert
         v-if="contractsLoaded && !contracts.length"
@@ -144,7 +135,7 @@
           <div v-else class="card-error">回测失败：{{ s.error || '未知错误' }}</div>
         </div>
 
-        <div v-if="!strategies.length && !loading && !errorMsg" class="overview-empty">暂无策略</div>
+        <div v-if="!strategies.length && !loading" class="overview-empty">暂无策略</div>
       </div>
     </div>
   </div>
@@ -156,13 +147,13 @@ import { useRoute, useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { getBacktestOverview, getBacktestContracts, recordBacktestSymbol } from '@/api'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
+import { notify } from '@/utils/notify'
 import { fmtMoney, fmtRatio, pnlClass } from './format'
 import { buildDayOptions, clampDays } from './range'
 
 const route = useRoute()
 const router = useRouter()
 const loading = ref(false)
-const errorMsg = ref('')
 const strategies = ref([])
 // 回测对象是「数据库管理」里已导入的具体合约（如 fu2611），下拉框选择，默认库里的第一个合约
 const contracts = ref([])
@@ -234,7 +225,6 @@ let seq = 0
 
 async function load() {
   const my = ++seq
-  errorMsg.value = ''
   noticeClosed.value = false
   // 本地库没有任何合约（或没选合约）时不请求回测，由页面上的导入引导提示用户
   if (!params.symbol) {
@@ -249,7 +239,7 @@ async function load() {
     const res = await getBacktestOverview({ symbol: params.symbol, days: params.days, lots: params.lots })
     if (my !== seq) return
     if (!res.success) {
-      errorMsg.value = res.message || '回测失败'
+      notify.error(res.message || '回测失败')
       strategies.value = []
     } else {
       strategies.value = res.data
@@ -262,7 +252,7 @@ async function load() {
     }
   } catch (e) {
     if (my !== seq) return
-    errorMsg.value = e?.response?.data?.message || e?.message || '加载失败，请检查后端是否启动'
+    notify.error(e?.response?.data?.message || e?.message || '加载失败，请检查后端是否启动')
     strategies.value = []
   } finally {
     if (my === seq) loading.value = false

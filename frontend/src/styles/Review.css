@@ -237,17 +237,6 @@
   font-size: 11px;
 }
 
-.review-error {
-  margin-top: 12px;
-  padding: 10px 12px;
-  background: rgba(var(--up-rgb), 0.12);
-  border: 1px solid rgba(var(--up-rgb), 0.35);
-  border-radius: 6px;
-  color: var(--up-soft);
-  font-size: 12px;
-  line-height: 1.6;
-  word-break: break-all;
-}
 
 .review-warning {
   margin-top: 8px;

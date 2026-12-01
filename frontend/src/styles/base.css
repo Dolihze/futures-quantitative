@@ -17,3 +17,13 @@ body {
 #app {
   min-height: 100vh;
 }
+
+/* 全局右上角通知（utils/notify.js）：后端诊断信息可能很长，加宽并允许换行、可选中复制 */
+.el-notification.app-notification {
+  width: 400px;
+}
+
+.el-notification.app-notification .el-notification__content {
+  word-break: break-all;
+  user-select: text;
+}

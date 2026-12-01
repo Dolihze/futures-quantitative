@@ -29,9 +29,6 @@
             <div class="file-meta">{{ dayTradeCount }} 手成交</div>
             <div class="file-meta">数据来自已导入的全部交易记录（{{ fileInfo.fileCount }} 个文件）</div>
           </div>
-          <div v-if="errorMsg" class="review-error">
-            <span>{{ errorMsg }}</span>
-          </div>
           <div v-for="(w, i) in warnings" :key="i" class="review-warning">⚠ {{ w }}</div>
         </div>
 
@@ -140,7 +137,7 @@
           :file-info="fileInfo"
           :loading="loading"
           :loading-text="loadingText"
-          @error="errorMsg = $event"
+          @error="notify.error($event)"
         />
       </div>
     </div>
@@ -151,6 +148,7 @@
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getReviewOverview, getReviewCurve } from '@/api'
+import { notify } from '@/utils/notify'
 import ReviewKline from './ReviewKline.vue'
 import ReviewFunding from './ReviewFunding.vue'
 
@@ -161,7 +159,6 @@ const router = useRouter()
 const day = computed(() => String(route.params.day || ''))
 const loading = ref(false)
 const loadingText = ref('')
-const errorMsg = ref('')
 const warnings = ref([])
 const fileInfo = ref(null)         // { reviewId, filename, products, start, end, tradeCount }
 const curve = ref(null)            // { points, stats, trades }
@@ -236,7 +233,6 @@ const gotoDay = (d) => d && router.push({ name: 'ReviewDay', params: { day: d } 
 
 // 拉取总览，得到合并后的 reviewId；再按当天取曲线。reviewId 在后端缓存里，重启 / 文件变化后会换新
 async function loadAll() {
-  errorMsg.value = ''
   warnings.value = []
   loading.value = true
   loadingText.value = '正在加载交易记录...'
@@ -262,7 +258,7 @@ async function loadAll() {
     }
     await fetchCurve(true)
   } catch (error) {
-    errorMsg.value = errorText(error, '加载交易记录失败')
+    notify.error(errorText(error, '加载交易记录失败'))
   } finally {
     loading.value = false
   }
@@ -292,7 +288,6 @@ async function fetchCurve(isFirst = false) {
     })
     if (seq !== requestSeq) return
     curve.value = res
-    errorMsg.value = ''
     // 新版后端一定会返回 openMarks（没有开仓时是空数组）；字段缺失说明运行的是旧版后端，画不出开仓点。
     // 打包版的后端（src-tauri/backend-dist）需要重新构建（npm run backend:build）才会更新。
     const staleMsg = '后端版本过旧，没有返回开仓数据，图上不会显示开仓点；请重启后端（打包版需重新执行 npm run backend:build）'
@@ -311,9 +306,9 @@ async function fetchCurve(isFirst = false) {
         await loadAll()
         return
       }
-      errorMsg.value = '交易记录已失效，请返回账户总览后重新进入'
+      notify.error('交易记录已失效，请返回账户总览后重新进入')
     } else if (!isFirst) {
-      errorMsg.value = errorText(error, '获取盈亏曲线失败')
+      notify.error(errorText(error, '获取盈亏曲线失败'))
     } else {
       throw error
     }

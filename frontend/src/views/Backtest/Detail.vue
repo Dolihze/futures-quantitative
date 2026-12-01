@@ -33,7 +33,6 @@
         </div>
       </div>
 
-      <el-alert v-if="errorMsg" class="overview-alert" type="error" :title="errorMsg" show-icon :closable="false" />
       <!-- 数据范围说明：本地行情库里的 tick 只覆盖有限的交易日，数据不够所选天数时必须明说。
            宽度按内容自适应；可以手动关闭，下一次加载时重新出现 -->
       <el-alert
@@ -181,7 +180,7 @@
 <script setup>
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/utils/notify'
 import * as echarts from 'echarts'
 import { runBacktest, getBacktestKline } from '@/api'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
@@ -206,7 +205,6 @@ const DOWN = '#16a34a'
 
 const route = useRoute()
 const loading = ref(false)
-const errorMsg = ref('')
 const result = ref(null)
 // 回测对象是总览页选中的本地行情库合约（URL 的 symbol 参数）
 const params = reactive({
@@ -300,13 +298,12 @@ let seq = 0
 async function load() {
   const my = ++seq
   loading.value = true
-  errorMsg.value = ''
   noticeClosed.value = false
   try {
     const res = await runBacktest({ strategy: String(route.params.strategyId), ...params })
     if (my !== seq) return
     if (!res.success) {
-      errorMsg.value = res.message || '回测失败'
+      notify.error(res.message || '回测失败')
       result.value = null
     } else {
       result.value = res
@@ -324,7 +321,7 @@ async function load() {
     }
   } catch (e) {
     if (my !== seq) return
-    errorMsg.value = e?.response?.data?.message || e?.message || '加载失败，请检查后端是否启动'
+    notify.error(e?.response?.data?.message || e?.message || '加载失败，请检查后端是否启动')
     result.value = null
   } finally {
     if (my === seq) loading.value = false
@@ -569,7 +566,7 @@ function focusTrade(row) {
   // 表格里的 row 带的是回测周期的下标；图上显示别的周期时，用映射后的下标定位（同一笔交易按 no 对应）
   const shown = viewTrades.value.trades.find((t) => t.no === row.no)
   if (!shown) {
-    ElMessage.info('这笔交易在当前显示周期的 K 线范围之外')
+    notify.info('这笔交易在当前显示周期的 K 线范围之外')
     return
   }
   const total = viewBars.value.length

@@ -166,7 +166,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElNotification } from 'element-plus'
+import { notify } from '@/utils/notify'
 import { Close } from '@element-plus/icons-vue'
 import { getBrokers, login, getSavedCredentials, deleteSavedCredential } from '@/api'
 import { useUserStore } from '@/stores/user'
@@ -178,21 +178,8 @@ const loginFormRef = ref(null)
 const loading = ref(false)
 const rememberAccount = ref(true)
 
-// 登录失败 / 加载失败提示：右上角通知。诊断信息较长，停留 8 秒；
-// 先关掉上一条再弹，避免连续点登录时堆出一摞相同的通知
-let errorNotice = null
-const showError = (message) => {
-  errorNotice?.close()
-  errorNotice = ElNotification({
-    title: '登录失败',
-    message,
-    type: 'error',
-    position: 'top-right',
-    duration: 8000,
-    customClass: 'login-error-notification'
-  })
-}
-
+// 登录失败 / 加载失败提示：右上角通知（后端诊断信息较长，由 notify 统一处理停留时间与换行）
+const showError = (message) => notify.error(message, { title: '登录失败' })
 const loginForm = reactive({
   broker: '',
   username: '',
@@ -333,7 +320,7 @@ const removeAccount = async (account) => {
   try {
     await deleteSavedCredential(account.broker, account.username)
   } catch (error) {
-    ElMessage.error('删除失败，请稍后重试')
+    notify.error('删除失败，请稍后重试')
     return
   }
   savedAccounts.value = savedAccounts.value.filter(
@@ -342,7 +329,7 @@ const removeAccount = async (account) => {
   if (loginForm.broker === account.broker && loginForm.username === account.username) {
     loginForm.password = ''
   }
-  ElMessage.success('已删除保存的账号')
+  notify.success('已删除保存的账号')
 }
 
 // 处理登录
@@ -353,7 +340,6 @@ const handleLogin = async () => {
     if (!valid) return
     
     loading.value = true
-    errorNotice?.close()
     
     try {
       // remember：由后端在登录成功后保存（勾选）或清除（未勾选）凭据
@@ -365,7 +351,7 @@ const handleLogin = async () => {
         localStorage.removeItem('futures_broker')
 
         if (rememberAccount.value && !result.password_saved) {
-          ElMessage.warning('已记住账号，但当前系统不支持安全保存密码，下次需重新输入密码')
+          notify.warning('已记住账号，但当前系统不支持安全保存密码，下次需重新输入密码')
         }
 
         // 保存用户信息到 store
@@ -374,7 +360,7 @@ const handleLogin = async () => {
           broker: loginForm.broker
         })
         
-        ElMessage.success('登录成功')
+        notify.success('登录成功')
         router.push('/')
       } else {
         showError(result.message || '账号或密码错误')
@@ -396,7 +382,7 @@ const handleDebugLogin = async () => {
     broker: 'debug'
   })
   
-  ElMessage.success('调试模式登录成功')
+  notify.success('调试模式登录成功')
   router.push('/')
 }
 </script>

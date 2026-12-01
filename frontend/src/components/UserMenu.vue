@@ -85,7 +85,8 @@
 <script setup>
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify } from '@/utils/notify'
 import { logout, exportAppLogs } from '@/api'
 import { saveBlobAs, timestampForFilename } from '@/utils/saveFile'
 import { useUserStore } from '@/stores/user'
@@ -129,9 +130,9 @@ const handleExportLogs = async () => {
   try {
     const filename = `应用日志_${timestampForFilename()}.zip`
     const saved = await saveBlobAs(await exportAppLogs(), filename, { name: 'ZIP', extensions: ['zip'] })
-    if (saved) ElMessage.success(`日志已导出：${saved}`)
+    if (saved) notify.success(`日志已导出：${saved}`)
   } catch (error) {
-    ElMessage.error(error?.response?.status === 404 ? '暂无日志文件' : '导出日志失败')
+    notify.error(error?.response?.status === 404 ? '暂无日志文件' : '导出日志失败')
   } finally {
     exportingLogs.value = false
   }
@@ -148,7 +149,7 @@ const handleLogout = async () => {
 
     await logout()
     userStore.logout()
-    ElMessage.success('已退出登录')
+    notify.success('已退出登录')
     router.push('/login')
   } catch (error) {
     // 用户取消操作

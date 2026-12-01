@@ -467,7 +467,8 @@
 
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
-import { ElMessage, ElMessageBox, ClickOutside as vClickOutside } from 'element-plus'
+import { ElMessageBox, ClickOutside as vClickOutside } from 'element-plus'
+import { notify } from '@/utils/notify'
 // 交易相关接口走入口层：真实账号请求后端 CTP；调试模式（跳过登录进入）用前端假数据，见 api/trading.js
 import {
   getAccount,
@@ -560,7 +561,7 @@ const syncAccount = async () => {
       isQuantConnected.value = false
       stopTradingPolling()
       resetAccountInfo()
-      ElMessage.warning('量化账号连接已断开')
+      notify.warning('量化账号连接已断开')
     }
   } catch (error) {
     // 后端暂时不可达，下次轮询再试
@@ -1031,17 +1032,17 @@ const ACTION_TEXT = {
 const submitOrder = async (action) => {
   const contract = selectedContract.value
   if (!contract) {
-    ElMessage.warning('请先选择合约')
+    notify.warning('请先选择合约')
     return
   }
   const price = resolvePrice(action)
   const volume = Number(volumeInput.value)
   if (price === null) {
-    ElMessage.warning(priceMode.value === 'fixed' ? '请输入有效的价格' : `暂时没有该合约的行情，无法按${PRICE_MODE_TEXT[priceMode.value]}下单`)
+    notify.warning(priceMode.value === 'fixed' ? '请输入有效的价格' : `暂时没有该合约的行情，无法按${PRICE_MODE_TEXT[priceMode.value]}下单`)
     return
   }
   if (!Number.isInteger(volume) || volume < 1) {
-    ElMessage.warning('手数必须是正整数')
+    notify.warning('手数必须是正整数')
     return
   }
 
@@ -1075,14 +1076,14 @@ const submitOrder = async (action) => {
       ...(guard ? { stopLossTicks: guard.stopLossTicks, takeProfitTicks: guard.takeProfitTicks } : {})
     })
     if (res.success) {
-      ElMessage.success(res.message || '委托已提交')
+      notify.success(res.message || '委托已提交')
     } else {
-      ElMessage.error(res.message || '下单失败')
+      notify.error(res.message || '下单失败')
     }
     refreshAll()
   } catch (error) {
     console.error('下单错误:', error)
-    ElMessage.error('下单请求失败，请检查后端连接')
+    notify.error('下单请求失败，请检查后端连接')
   } finally {
     ordering.value = false
   }
@@ -1142,12 +1143,12 @@ const cancelOne = async (o) => {
   try {
     const res = await cancelOrder(o.vt_orderid)
     if (res.success) {
-      ElMessage.success(res.message || '撤单成功')
+      notify.success(res.message || '撤单成功')
     } else {
-      ElMessage.error(res.message || '撤单失败')
+      notify.error(res.message || '撤单失败')
     }
   } catch (error) {
-    ElMessage.error('撤单请求失败，请检查后端连接')
+    notify.error('撤单请求失败，请检查后端连接')
   }
   refreshAll()
 }
@@ -1194,7 +1195,7 @@ const refreshAll = () => {
 const closePosition = async (p) => {
   const volume = Math.floor(Number(p.available) || 0)
   if (volume < 1) {
-    ElMessage.warning(`${contractLabel(p.name, p.symbol)} 的持仓都被挂单占用，没有可平手数，请先撤销相关委托`)
+    notify.warning(`${contractLabel(p.name, p.symbol)} 的持仓都被挂单占用，没有可平手数，请先撤销相关委托`)
     return
   }
   // 平仓要用最新盘口，先确保订阅并取到这个合约的行情
@@ -1207,7 +1208,7 @@ const closePosition = async (p) => {
   }
   const price = q ? (p.direction === '多' ? q.bid_price : q.ask_price) : null
   if (!price) {
-    ElMessage.warning('暂时没有该合约的盘口行情，无法平仓，请稍后再试（非交易时段没有行情）')
+    notify.warning('暂时没有该合约的盘口行情，无法平仓，请稍后再试（非交易时段没有行情）')
     return
   }
   const action = p.direction === '多' ? 'close_long' : 'close_short'
@@ -1228,14 +1229,14 @@ const closePosition = async (p) => {
   try {
     const res = await placeOrder({ symbol: p.vt_symbol, action, price, volume })
     if (res.success) {
-      ElMessage.success(res.message || '平仓委托已提交')
+      notify.success(res.message || '平仓委托已提交')
     } else {
-      ElMessage.error(res.message || '平仓失败')
+      notify.error(res.message || '平仓失败')
     }
     refreshAll()
   } catch (error) {
     console.error('平仓错误:', error)
-    ElMessage.error('平仓请求失败，请检查后端连接')
+    notify.error('平仓请求失败，请检查后端连接')
   } finally {
     ordering.value = false
   }
@@ -1245,7 +1246,7 @@ const closePosition = async (p) => {
 // 平仓价取对手价（更容易成交），开仓价取反向的对手价；价格拿不到时不允许发起，避免盲目下单。
 const submitReverse = async (p) => {
   if (!p.available || p.available < p.volume) {
-    ElMessage.warning(`${contractLabel(p.name, p.symbol)} 有 ${p.volume - p.available} 手被挂单占用，请先撤销相关委托再反手`)
+    notify.warning(`${contractLabel(p.name, p.symbol)} 有 ${p.volume - p.available} 手被挂单占用，请先撤销相关委托再反手`)
     return
   }
   // 反手要用最新盘口，先确保订阅并取到这个合约的行情
@@ -1257,7 +1258,7 @@ const submitReverse = async (p) => {
     // 走下面的“拿不到行情”提示
   }
   if (!q || !q.bid_price || !q.ask_price) {
-    ElMessage.warning('暂时没有该合约的盘口行情，无法反手，请稍后再试（非交易时段没有行情）')
+    notify.warning('暂时没有该合约的盘口行情，无法反手，请稍后再试（非交易时段没有行情）')
     return
   }
   // 多单反手：卖出平仓（用买一价）→ 卖出开空（用买一价）；空单反手：买入平仓（用卖一价）→ 买入开多（用卖一价）
@@ -1290,14 +1291,14 @@ const submitReverse = async (p) => {
       volume: p.volume
     })
     if (res.success) {
-      ElMessage.success(res.message || '反手已发起')
+      notify.success(res.message || '反手已发起')
     } else {
-      ElMessage.error(res.message || '反手失败')
+      notify.error(res.message || '反手失败')
     }
     refreshAll()
   } catch (error) {
     console.error('反手错误:', error)
-    ElMessage.error('反手请求失败，请检查后端连接')
+    notify.error('反手请求失败，请检查后端连接')
   } finally {
     ordering.value = false
   }

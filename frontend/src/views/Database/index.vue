@@ -437,7 +437,8 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify } from '@/utils/notify'
 import { useRoute } from 'vue-router'
 import {
   uploadDepthFile, getDepthContracts, deleteDepthContract, deleteDepthFile, deleteDepthUnrecognized,
@@ -534,8 +535,8 @@ async function removeProduct(g) {
       if (!error?.response?.data?.fileMissing) failed++
     }
   }
-  if (failed) ElMessage.warning(`已删除 ${ok} 个合约，${failed} 个删除失败`)
-  else ElMessage.success(`已删除品种 ${g.code}（${ok} 个合约）`)
+  if (failed) notify.warning(`已删除 ${ok} 个合约，${failed} 个删除失败`)
+  else notify.success(`已删除品种 ${g.code}（${ok} 个合约）`)
   loadContracts()
 }
 
@@ -578,7 +579,7 @@ async function loadContracts() {
   } catch (error) {
     contracts.value = []
     unrecognized.value = []
-    ElMessage.error(errorText(error, '读取合约列表失败'))
+    notify.error(errorText(error, '读取合约列表失败'))
   } finally {
     loading.value = false
   }
@@ -807,7 +808,7 @@ function handleBulkFileChange(uploadFile) {
   if (nativeInput) nativeInput.value = ''
 
   if (!file.name.toLowerCase().endsWith('.zip')) {
-    ElMessage.warning('仅支持 .zip 压缩包')
+    notify.warning('仅支持 .zip 压缩包')
     return
   }
   bulkFile.value = file
@@ -818,7 +819,7 @@ function startBulkImport() {
   const file = bulkFile.value
   if (!file || imp.busy) return
   if (!bulkProducts.value.length) {
-    ElMessage.warning('请先选择品种')
+    notify.warning('请先选择品种')
     return
   }
   imp.products = bulkProducts.value   // 提交规范化后的品种列表
@@ -845,8 +846,8 @@ watch(() => imp.finishedSeq, () => {
   const res = imp.result
   if (!res) return
   const ok = res.imported + res.overwritten
-  if (res.failed) ElMessage.warning(`导入完成：成功 ${ok} 份，失败 ${res.failed} 份`)
-  else ElMessage.success(`导入完成：新增 ${res.imported} 份，覆盖 ${res.overwritten} 份，跳过 ${res.skipped} 份`)
+  if (res.failed) notify.warning(`导入完成：成功 ${ok} 份，失败 ${res.failed} 份`)
+  else notify.success(`导入完成：新增 ${res.imported} 份，覆盖 ${res.overwritten} 份，跳过 ${res.skipped} 份`)
   loadContracts()
 })
 
@@ -863,9 +864,9 @@ async function removeContract(c) {
   }
   try {
     await deleteDepthContract(c.symbol)
-    ElMessage.success(`已删除 ${c.symbol}`)
+    notify.success(`已删除 ${c.symbol}`)
   } catch (error) {
-    if (!error?.response?.data?.fileMissing) ElMessage.error(errorText(error, '删除失败'))
+    if (!error?.response?.data?.fileMissing) notify.error(errorText(error, '删除失败'))
   }
   loadContracts()
 }
@@ -880,9 +881,9 @@ async function removeFile(name) {
   }
   try {
     await deleteDepthFile(name)
-    ElMessage.success(`已删除 ${name}`)
+    notify.success(`已删除 ${name}`)
   } catch (error) {
-    if (!error?.response?.data?.fileMissing) ElMessage.error(errorText(error, '删除失败'))
+    if (!error?.response?.data?.fileMissing) notify.error(errorText(error, '删除失败'))
   }
   loadContracts()
 }
@@ -897,9 +898,9 @@ async function removeUnrecognized(name) {
   }
   try {
     await deleteDepthUnrecognized(name)
-    ElMessage.success(`已删除 ${name}`)
+    notify.success(`已删除 ${name}`)
   } catch (error) {
-    if (!error?.response?.data?.fileMissing) ElMessage.error(errorText(error, '删除失败'))
+    if (!error?.response?.data?.fileMissing) notify.error(errorText(error, '删除失败'))
   }
   loadContracts()
 }
@@ -962,7 +963,7 @@ async function loadReviewFiles() {
     reviewDir.value = res.dir || reviewDir.value
   } catch (error) {
     reviewFiles.value = []
-    ElMessage.error(errorText(error, '读取交易记录列表失败'))
+    notify.error(errorText(error, '读取交易记录列表失败'))
   } finally {
     selectedReview.value = selectedReviewNames.value   // 去掉列表里已不存在的选中项
     reviewLoading.value = false
@@ -1060,9 +1061,9 @@ async function removeReviewFile(name) {
   }
   try {
     await deleteReviewFile(name)
-    ElMessage.success(`已删除 ${name}`)
+    notify.success(`已删除 ${name}`)
   } catch (error) {
-    if (!error?.response?.data?.fileMissing) ElMessage.error(errorText(error, '删除失败'))
+    if (!error?.response?.data?.fileMissing) notify.error(errorText(error, '删除失败'))
   }
   loadReviewFiles()
 }
@@ -1093,9 +1094,9 @@ async function removeSelectedReviewFiles() {
   }
   reviewDeleting.value = false
   if (failed.length) {
-    ElMessage.warning(`已删除 ${ok} 个文件，${failed.length} 个删除失败：${failed.join('、')}`)
+    notify.warning(`已删除 ${ok} 个文件，${failed.length} 个删除失败：${failed.join('、')}`)
   } else {
-    ElMessage.success(`已删除 ${ok} 个文件`)
+    notify.success(`已删除 ${ok} 个文件`)
   }
   await loadReviewFiles()
 }

@@ -38,8 +38,6 @@
 
     <!-- 所有合约：一张大表，列出全部已导入合约；不展示深度行情，选合约加入自选后进入自选查看 -->
     <div v-if="scope === 'all'" class="all-container">
-      <div v-if="errorMsg" class="depth-error"><span>{{ errorMsg }}</span></div>
-
       <el-table
         :data="pagedContracts"
         v-loading="contractsLoading"
@@ -128,7 +126,6 @@
             </li>
           </ul>
 
-          <div v-if="errorMsg" class="depth-error"><span>{{ errorMsg }}</span></div>
           <div v-for="(w, i) in warnings" :key="i" class="depth-warning">⚠ {{ w }}</div>
         </div>
       </aside>
@@ -238,7 +235,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/utils/notify'
 import {
   getDepthContracts, openDepthContract,
   getDepthKline, getDepthFootprint, getDepthTicks
@@ -261,7 +258,6 @@ const CHUNK = 200   // 回放预取块大小（笔）
 // ---------- 状态 ----------
 const route = useRoute()
 const loading = ref(false)
-const errorMsg = ref('')
 const warnings = ref([])
 const fileInfo = ref(null)        // { depthId, filename, symbol, name, tickCount, levels, days, start, end }
 const period = ref(1)
@@ -325,7 +321,7 @@ async function loadContracts() {
     return contracts.value
   } catch (error) {
     contracts.value = []
-    errorMsg.value = errorText(error, '读取合约列表失败')
+    notify.error(errorText(error, '读取合约列表失败'))
     return []
   } finally {
     contractsLoading.value = false
@@ -349,7 +345,6 @@ let openSeq = 0
 async function openContract(symbol) {
   if (loading.value || (symbol === currentSymbol.value && fileInfo.value)) return
   const seq = ++openSeq
-  errorMsg.value = ''
   warnings.value = []
   loading.value = true
   try {
@@ -359,7 +354,7 @@ async function openContract(symbol) {
     localStorage.setItem(LAST_SYMBOL_KEY, symbol)
   } catch (error) {
     if (seq !== openSeq) return
-    errorMsg.value = errorText(error, '打开合约失败')
+    notify.error(errorText(error, '打开合约失败'))
     // 合约已被删除 / 文件消失：刷新列表，别让用户对着一个点不开的条目
     if (error?.response?.data?.fileMissing) loadContracts()
   } finally {
@@ -439,7 +434,7 @@ function addWatch(symbol) {
   const alive = new Set(contracts.value.map((c) => c.symbol))
   const kept = watchlist.value.filter((s) => alive.has(s))
   if (kept.length >= MAX_WATCH) {
-    ElMessage.warning(`自选合约最多 ${MAX_WATCH} 个，请先移出不需要的合约`)
+    notify.warning(`自选合约最多 ${MAX_WATCH} 个，请先移出不需要的合约`)
     return false
   }
   watchlist.value = [...kept, symbol]
@@ -536,7 +531,6 @@ async function loadKline() {
       if (seq !== klineSeq) return
       bars.value = res.bars || []
     }
-    errorMsg.value = ''
   } catch (error) {
     if (seq !== klineSeq) return
     bars.value = []
@@ -549,13 +543,13 @@ async function loadKline() {
         reopening = true
         try { await openContract(sym) } finally { reopening = false }
       } else {
-        errorMsg.value = error.response.data.message
+        notify.error(error.response.data.message)
       }
     } else if (viewMode.value === 'footprint') {
       // 足迹图失败（比如文件没有 BS 列）放在图区里说明，不占用左侧错误栏
       footprintError.value = errorText(error, '生成足迹图失败')
     } else {
-      errorMsg.value = errorText(error, '生成 K 线失败')
+      notify.error(errorText(error, '生成 K 线失败'))
     }
   } finally {
     if (seq === klineSeq) klineLoading.value = false
@@ -685,7 +679,7 @@ async function moveTo(index) {
     syncSelectedBar(index)
     return true
   } catch (error) {
-    errorMsg.value = errorText(error, '获取盘口失败')
+    notify.error(errorText(error, '获取盘口失败'))
     return false
   } finally {
     bookLoading.value = false

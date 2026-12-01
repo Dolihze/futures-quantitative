@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/utils/notify'
 import router from '@/router'
 
 const request = axios.create({
@@ -40,17 +40,17 @@ request.interceptors.response.use(
     }
     if (error.response) {
       if (error.response.status === 401) {
-        ElMessage.error('未登录，请先登录')
+        notify.error('未登录，请先登录')
         router.push('/login')
       } else if (error.response.status === 500) {
-        ElMessage.error('服务器错误')
+        notify.error(error.response.data?.message || '服务器错误')
       } else {
-        ElMessage.error(error.response.data?.message || '请求失败')
+        notify.error(error.response.data?.message || '请求失败')
       }
     } else if (error.request) {
-      ElMessage.error('网络错误，请检查网络连接')
+      notify.error('网络错误，请检查网络连接')
     } else {
-      ElMessage.error('请求配置错误')
+      notify.error('请求配置错误')
     }
     return Promise.reject(error)
   }

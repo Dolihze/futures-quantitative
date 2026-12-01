@@ -303,7 +303,8 @@
 
 <script setup>
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify } from '@/utils/notify'
 import { getBrokers } from '@/api'
 import {
   monitorLogin, monitorLogout, getMonitorAccount, getMonitorStatus, getMonitorRecords,
@@ -429,7 +430,7 @@ const handleExportLogs = async () => {
       const blob = await exportMonitorLogs()
       const data = Array.from(new Uint8Array(await blob.arrayBuffer()))
       await core.invoke('save_file', { path, data })
-      ElMessage.success(`运行日志已导出：${path}`)
+      notify.success(`运行日志已导出：${path}`)
       return
     }
 
@@ -442,9 +443,9 @@ const handleExportLogs = async () => {
     a.click()
     a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 10000)
-    ElMessage.success('运行日志已导出')
+    notify.success('运行日志已导出')
   } catch (e) {
-    ElMessage.error('导出运行日志失败')
+    notify.error('导出运行日志失败')
   } finally {
     exportingLogs.value = false
   }
@@ -550,7 +551,7 @@ onMounted(async () => {
     const data = await getBrokers()
     brokerGroups.value = data
   } catch (e) {
-    ElMessage.error('期货公司列表加载失败')
+    notify.error('期货公司列表加载失败')
   }
   await prefillSavedAccount()
   await refresh()           // 首次拿到状态时会同步配置并打开自动保存（见 refresh）
@@ -567,25 +568,25 @@ onBeforeUnmount(() => {
 
 // ---- 操作 ----
 const handleMonitorLogin = async () => {
-  if (!form.broker) return ElMessage.warning('请选择期货公司')
-  if (!form.username || !form.password) return ElMessage.warning('请输入被监控账号和密码')
+  if (!form.broker) return notify.warning('请选择期货公司')
+  if (!form.username || !form.password) return notify.warning('请输入被监控账号和密码')
   loggingIn.value = true
   try {
     const res = await monitorLogin({ ...form, remember: rememberAccount.value })
     if (res.success) {
-      ElMessage.success('被监控账号登录成功')
+      notify.success('被监控账号登录成功')
       if (rememberAccount.value && !res.password_saved) {
-        ElMessage.warning('已记住账号，但当前系统不支持安全保存密码，下次需重新输入密码')
+        notify.warning('已记住账号，但当前系统不支持安全保存密码，下次需重新输入密码')
       }
       // 勾选了「记住」且密码确实保存成功：保留表单里的密码，退出监控账号后不用重新输入；
       // 没勾选（或密码没能保存）：不把密码留在页面内存里
       if (!rememberAccount.value || !res.password_saved) form.password = ''
       await refresh()
     } else {
-      ElMessage.error(res.message || '登录失败')
+      notify.error(res.message || '登录失败')
     }
   } catch (e) {
-    ElMessage.error('登录请求失败，请检查后端是否运行')
+    notify.error('登录请求失败，请检查后端是否运行')
   } finally {
     loggingIn.value = false
   }
@@ -612,10 +613,10 @@ const handleStart = async () => {
   busy.value = true
   try {
     const res = await startCopy(buildConfig())
-    res.success ? ElMessage.success(res.message) : ElMessage.error(res.message)
+    res.success ? notify.success(res.message) : notify.error(res.message)
     await refresh()
   } catch (e) {
-    ElMessage.error('启动请求失败')
+    notify.error('启动请求失败')
   } finally {
     busy.value = false
   }
@@ -642,7 +643,7 @@ const handleStop = async () => {
   busy.value = true
   try {
     await stopCopy()
-    ElMessage.success('跟单已停止')
+    notify.success('跟单已停止')
     await refresh()
   } finally {
     busy.value = false
@@ -657,7 +658,7 @@ const handleResume = async () => {
   busy.value = true
   try {
     const res = await resumeCopy()
-    res.success ? ElMessage.success(res.message) : ElMessage.error(res.message)
+    res.success ? notify.success(res.message) : notify.error(res.message)
     await refresh()
   } finally {
     busy.value = false

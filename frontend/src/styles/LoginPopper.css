@@ -121,13 +121,3 @@
 .account-select-popper .account-remove:hover {
   color: var(--orange);
 }
-
-/* 登录失败通知（右上角 ElNotification）：诊断信息较长，加宽并允许换行、可复制 */
-.el-notification.login-error-notification {
-  width: 400px;
-}
-
-.el-notification.login-error-notification .el-notification__content {
-  word-break: break-all;
-  user-select: text;
-}
