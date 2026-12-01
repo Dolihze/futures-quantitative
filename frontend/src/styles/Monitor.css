@@ -66,7 +66,7 @@
 .sidebar {
   width: 320px;
   flex-shrink: 0;
-  background: var(--bg-chart);
+  background: var(--bg-page-alt);   /* 与右侧内容区同底色 */
   padding: 20px;
   overflow-y: auto;
   border-right: 1px solid var(--border-panel);
@@ -84,7 +84,8 @@
 }
 
 .control-panel {
-  background: var(--bg-panel);
+  background: var(--bg-chart);      /* 与右侧 .card / .stat 同底色 */
+  border: 1px solid var(--border-panel);
   border-radius: 10px;
   padding: 20px;
   margin-bottom: 20px;
