@@ -55,6 +55,25 @@ export function getMonitorRecords() {
   return http({ url: '/api/monitor/records', method: 'get', silent: true })
 }
 
+// 历史跟单记录（数据库里永久保留的，不只是页面上最近 500 条），分页 + 筛选：
+// params: { page, pageSize, start, end, status, keyword }，日期格式 YYYY-MM-DD（含两端）
+/**
+ * @param {{ page?: number, pageSize?: number, start?: string, end?: string, status?: string, keyword?: string }} params
+ * @returns {Promise<ApiResult & { data?: { total: number, records: any[] } }>}
+ */
+export function getMonitorRecordHistory(params) {
+  return http({ url: '/api/monitor/records/history', method: 'get', params, silent: true })
+}
+
+// 手动清理历史跟单记录：删除 before（YYYY-MM-DD）之前、不含当天的全部记录
+/**
+ * @param {string} before
+ * @returns {Promise<ApiResult & { data?: { deleted: number } }>}
+ */
+export function purgeMonitorRecords(before) {
+  return http({ url: '/api/monitor/records/purge', method: 'post', data: { before }, silent: true })
+}
+
 // 导出运行日志为 Excel：返回 xlsx 二进制（Blob），不是 JSON
 /** @returns {Promise<Blob>} */
 export function exportMonitorLogs() {

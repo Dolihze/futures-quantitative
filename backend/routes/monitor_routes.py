@@ -7,7 +7,7 @@ from flask import Blueprint, Response, jsonify, request
 from openpyxl import Workbook
 from openpyxl.styles import Font
 
-from backend.core import copy_trading, credential_store, ctp_service, log_store
+from backend.core import copy_trading, credential_store, ctp_service, log_store, record_store
 
 bp = Blueprint('monitor', __name__)
 
@@ -101,6 +101,38 @@ def monitor_records():
         "records": copy_trading.engine.get_records(),
         "logs": copy_trading.engine.get_logs(),
     }})
+
+
+@bp.route('/api/monitor/records/history')
+def monitor_records_history():
+    """历史跟单记录（来自数据库，永久保留），分页 + 筛选：
+    page / pageSize（默认 1 / 20，最大 500）、start / end（YYYY-MM-DD，含两端）、status、keyword（合约 / 说明）。"""
+    def to_int(name, default):
+        try:
+            return int(request.args.get(name, default))
+        except (TypeError, ValueError):
+            return default
+
+    data = record_store.query(
+        page=to_int('page', 1), page_size=to_int('pageSize', 20),
+        start=request.args.get('start') or None, end=request.args.get('end') or None,
+        status=request.args.get('status') or None, keyword=(request.args.get('keyword') or '').strip() or None)
+    return jsonify({"success": True, "data": data})
+
+
+@bp.route('/api/monitor/records/purge', methods=['POST'])
+def monitor_records_purge():
+    """手动清理历史跟单记录：{before: 'YYYY-MM-DD'} 删除该日期之前（不含当天）的全部记录。
+    同时同步内存里展示的记录，避免界面上还显示着已经删掉的。"""
+    data = request.get_json(silent=True) or {}
+    before = str(data.get('before', '')).strip()
+    try:
+        time.strptime(before, "%Y-%m-%d")
+    except ValueError:
+        return jsonify({"success": False, "message": "请提供有效的日期（YYYY-MM-DD）"}), 400
+    deleted = record_store.purge_before(before)
+    copy_trading.engine.drop_records_before(before)
+    return jsonify({"success": True, "data": {"deleted": deleted}})
 
 
 def build_logs_xlsx(logs):

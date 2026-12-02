@@ -917,6 +917,14 @@ class CopyEngine:
         with self._lock:
             return [dict(r) for r in self.records]
 
+    def drop_records_before(self, day):
+        """手动清理历史记录后，同步把内存里 day（YYYY-MM-DD）之前的记录也去掉（日期字符串可直接比较大小）。
+        还没结束追踪的委托都是今天的，不会被误删。"""
+        with self._lock:
+            keep = [r for r in self.records if r.get("day", "") >= day]
+            self.records.clear()
+            self.records.extend(keep)
+
     def get_logs(self):
         with self._lock:
             return list(self.logs)

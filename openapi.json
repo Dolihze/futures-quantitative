@@ -871,6 +871,37 @@
         }
       }
     },
+    "/api/logs/export": {
+      "get": {
+        "operationId": "get_account_logs_export",
+        "summary": "导出应用日志（最近 14 天的后端日志 + 原生崩溃日志）为 zip。",
+        "tags": [
+          "account"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/monitor/account": {
       "get": {
         "operationId": "get_monitor_monitor_account",
@@ -967,7 +998,36 @@
     "/api/monitor/credentials": {
       "get": {
         "operationId": "get_monitor_monitor_credentials",
-        "summary": "读取量化监控「记住账号密码」保存的被监控账号，用于表单预填；没有记录返回 saved=false",
+        "summary": "读取量化监控「记住账号密码」保存的被监控账号，用于表单预填。",
+        "tags": [
+          "monitor"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_monitor_monitor_credentials_delete",
+        "summary": "删除已保存的被监控账号。带 {broker, username} 只删这一个；不带则清除全部",
         "tags": [
           "monitor"
         ],
@@ -1120,6 +1180,68 @@
         }
       }
     },
+    "/api/monitor/records/history": {
+      "get": {
+        "operationId": "get_monitor_monitor_records_history",
+        "summary": "历史跟单记录（来自数据库，永久保留），分页 + 筛选：",
+        "tags": [
+          "monitor"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/records/purge": {
+      "post": {
+        "operationId": "post_monitor_monitor_records_purge",
+        "summary": "手动清理历史跟单记录：{before: 'YYYY-MM-DD'} 删除该日期之前（不含当天）的全部记录。",
+        "tags": [
+          "monitor"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/monitor/resume": {
       "post": {
         "operationId": "post_monitor_monitor_resume",
@@ -1216,7 +1338,7 @@
     "/api/monitor/stop": {
       "post": {
         "operationId": "post_monitor_monitor_stop",
-        "summary": "monitor.monitor_stop",
+        "summary": "停止跟单：只停止开新轮，反网格已有持仓仍由止损 / 收盘规则管理，直至平仓。",
         "tags": [
           "monitor"
         ],
@@ -1247,7 +1369,7 @@
     "/api/order": {
       "post": {
         "operationId": "post_trading_place_order",
-        "summary": "限价下单：{symbol: \"ag2612.SHFE\", action: open_long|open_short|close_long|close_short, price, volume}",
+        "summary": "限价下单：{symbol: \"ag2612.SHFE\", action: open_long|open_short|close_long|close_short, price, volume,",
         "tags": [
           "trading"
         ],
@@ -1279,6 +1401,37 @@
       "post": {
         "operationId": "post_trading_cancel_order",
         "summary": "撤单：{orderId: \"CTP.1_2_3\"}",
+        "tags": [
+          "trading"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/order/guards": {
+      "get": {
+        "operationId": "get_trading_get_order_guards",
+        "summary": "开仓自带止损 / 止盈的任务列表（等待成交 / 监控中 / 已结束）",
         "tags": [
           "trading"
         ],
