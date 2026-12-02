@@ -227,6 +227,7 @@ class AntiGrid:
         # 轮次持久化（round_store 模块，或测试用的假对象）。None = 不落库（纯内存，旧行为）
         self.store = store
         self.restoring = False            # 正在从数据库恢复：期间不处理新信号，避免和接管 / 对账打架
+        self._persist_failed = set()      # 落库失败、已提醒过用户的轮次 (vt_symbol, sign)，用于提醒去重
         self._lock = threading.RLock()
         self.rounds = {}                  # (vt_symbol, sign) -> Round
         self._thread = None
@@ -280,17 +281,38 @@ class AntiGrid:
         acc = self._account()
         if not acc:
             return
+        action = "写入"
         try:
             with self._lock:
                 phase = r.phase
                 payload = r.to_dict() if phase == PHASE_LIVE and r.held() > 0 else None
             if phase == PHASE_DONE or (phase == PHASE_LIVE and payload is None):
-                self.store.remove(acc[0], acc[1], r.vt_symbol, r.sign)      # 已结束 / 已无持仓：删记录
+                action = "删除"
+                ok = self.store.remove(acc[0], acc[1], r.vt_symbol, r.sign)      # 已结束 / 已无持仓：删记录
             elif payload is not None:
-                self.store.save(acc[0], acc[1], r.vt_symbol, r.sign, payload)
-            # PHASE_OPENING（首单还没成交）不落库：没有仓位就没有东西需要接管
+                ok = self.store.save(acc[0], acc[1], r.vt_symbol, r.sign, payload)
+            else:
+                return          # PHASE_OPENING（首单还没成交）不落库：没有仓位就没有东西需要接管
         except Exception as e:  # noqa: BLE001
             print(f"[Copy] 反网格轮次落库异常: {type(e).__name__}: {e}")
+            ok = False
+        self._report_persist(r, action, ok)
+
+    def _report_persist(self, r, action, ok):
+        """落库结果上报：失败时在运行日志里提醒用户（否则重启后这笔仓位无人管理，而用户毫不知情）。
+
+        同一轮次连续失败只提醒一次，恢复正常后再失败会重新提醒，避免数据库持续故障时每个周期都刷屏。"""
+        key = (r.vt_symbol, r.sign)
+        with self._lock:
+            failed = self._persist_failed
+            if ok:
+                failed.discard(key)
+                return
+            if key in failed:
+                return
+            failed.add(key)
+        self.log(f"{r.symbol} 反网格{r.side_text}单：轮次记录{action}数据库失败，"
+                 f"此期间若软件重启，该仓位将无法自动恢复止损 / 收盘平仓，请留意并检查磁盘空间 / 数据目录权限", "error")
 
     def restore(self):
         """软件重启后，从数据库恢复上次未结束的轮次并接管（自动，不需要人工确认）。返回恢复的轮次数。

@@ -833,6 +833,63 @@ def test_store_failure_never_breaks_trading(fake):
     assert g.status() == []                                  # 照常止损
 
 
+class FlakyStore(MemStore):
+    """返回 False 表示写失败（真实 round_store 的失败约定），可随时切换好坏。"""
+
+    def __init__(self):
+        super().__init__()
+        self.ok = False
+
+    def save(self, *a, **k):
+        return super().save(*a, **k) if self.ok else False
+
+    def remove(self, *a, **k):
+        return super().remove(*a, **k) if self.ok else False
+
+
+def _persist_warnings(logs):
+    return [m for lv, m in logs if lv == "error" and "轮次记录" in m]
+
+
+def test_persist_failure_is_reported_in_run_log_once(fake):
+    """落库返回 False（磁盘满 / 无权限）：不影响交易，但要在运行日志里提醒，且不刷屏。"""
+    g, logs, _ = make_grid(fake, store=FlakyStore())
+    g.on_signal(sig(), "open_long")
+    assert len(g.status()) == 1                                   # 交易照常
+    assert len(_persist_warnings(logs)) == 1
+    assert "写入" in _persist_warnings(logs)[0]
+    fake.last = 4030
+    g._tick()                                                     # 加仓后再次落库仍失败
+    assert len(_persist_warnings(logs)) == 1                      # 同一轮次只提醒一次
+
+
+def test_persist_failure_warns_again_after_recovery(fake):
+    store = FlakyStore()
+    g, logs, _ = make_grid(fake, store=store)
+    g.on_signal(sig(), "open_long")
+    assert len(_persist_warnings(logs)) == 1
+    store.ok = True
+    fake.last = 4030
+    g._tick()                                                     # 这次写成功：记录提醒状态被清掉
+    assert len(_persist_warnings(logs)) == 1
+    store.ok = False
+    fake.last = 4060
+    g._tick()                                                     # 恢复后再次失败：要重新提醒
+    assert len(_persist_warnings(logs)) == 2
+
+
+def test_persist_exception_is_also_reported(fake):
+    class BrokenStore:
+        def save(self, *a, **k): raise RuntimeError("disk full")
+        def remove(self, *a, **k): raise RuntimeError("disk full")
+        def load(self, *a, **k): raise RuntimeError("disk full")
+
+    g, logs, _ = make_grid(fake, store=BrokenStore())
+    g.on_signal(sig(), "open_long")
+    assert len(g.status()) == 1
+    assert len(_persist_warnings(logs)) == 1
+
+
 # ---- 真实 SQLite 存储 ----
 
 def test_round_store_roundtrip_and_isolation(tmp_path, monkeypatch):
