@@ -1,0 +1,123 @@
+"""跟单记录数据库（backend/core/record_store.py）。"""
+import sqlite3
+
+from backend.core import record_store as rs
+
+
+def rec(**kw):
+    base = {"symbol": "rb2610", "src_action": "开多", "src_volume": 2, "src_price": 3500.0,
+            "action": "open_short", "volume": 2, "price": 3502.0, "status": "已委托",
+            "message": "委托已提交", "vt_orderids": ["CTP.1"], "traded": 0}
+    base.update(kw)
+    return base
+
+
+def add(r=None, ts=1000.0, day="2026-12-01", broker="simnow", username="u1"):
+    return rs.add(ts, day, broker, username, r or rec())
+
+
+def test_add_and_read_back_roundtrip_keeps_value_types():
+    rid = add()
+    assert isinstance(rid, int)
+    (got,) = rs.recent(10)
+    assert got["id"] == rid and got["symbol"] == "rb2610" and got["day"] == "2026-12-01"
+    assert got["src_volume"] == 2 and isinstance(got["src_volume"], int)      # 整数手数读回仍是 int
+    assert got["price"] == 3502.0 and got["vt_orderids"] == ["CTP.1"] and got["cancel_by_close"] is False
+    assert (got["broker"], got["username"]) == ("simnow", "u1")
+
+
+def test_none_price_and_missing_fields_use_defaults():
+    add({"symbol": "rb2610", "status": "已跳过", "message": "不在白名单", "price": None})
+    (got,) = rs.recent(10)
+    assert got["price"] is None and got["action"] == "" and got["volume"] == 0 and got["vt_orderids"] == []
+
+
+def test_dirty_numbers_do_not_break_insert():
+    assert add(rec(src_volume="abc", traded=None, price="x")) is not None
+    (got,) = rs.recent(1)
+    assert got["src_volume"] == 0 and got["traded"] == 0 and got["price"] is None
+
+
+def test_update_changes_status_traded_and_message():
+    rid = add()
+    assert rs.update(rid, rec(status="已成交", traded=2, message="全部成交", cancel_by_close=True))
+    (got,) = rs.recent(1)
+    assert (got["status"], got["traded"], got["message"], got["cancel_by_close"]) == ("已成交", 2, "全部成交", True)
+    assert got["symbol"] == "rb2610" and got["ts"] == 1000.0                 # 不可变字段不动
+
+
+def test_update_with_unknown_id_or_none_is_safe():
+    assert rs.update(None, rec()) is False
+    assert rs.update(999, rec()) is True                                      # 没有这一行：UPDATE 影响 0 行，不报错
+    assert rs.recent(10) == []
+
+
+def test_recent_is_newest_first_and_limited():
+    for i in range(5):
+        add(rec(message=f"m{i}"))
+    assert [r["message"] for r in rs.recent(3)] == ["m4", "m3", "m2"]
+
+
+def test_recent_filters_by_account():
+    add(rec(message="a"), broker="simnow", username="u1")
+    add(rec(message="b"), broker="simnow", username="u2")
+    add(rec(message="c"), broker="citic", username="u1")
+    assert [r["message"] for r in rs.recent(10, "simnow", "u1")] == ["a"]
+    assert [r["message"] for r in rs.recent(10, "simnow", "u2")] == ["b"]
+    assert len(rs.recent(10)) == 3                                            # 不传账号 = 全部
+
+
+def test_query_paging_total_and_order():
+    for i in range(7):
+        add(rec(message=f"m{i}"))
+    p1 = rs.query(page=1, page_size=3)
+    p3 = rs.query(page=3, page_size=3)
+    assert p1["total"] == 7 and [r["message"] for r in p1["records"]] == ["m6", "m5", "m4"]
+    assert [r["message"] for r in p3["records"]] == ["m0"]
+    assert rs.query(page=9, page_size=3)["records"] == []
+
+
+def test_query_filters_day_range_status_and_keyword():
+    add(rec(status="已成交", message="x"), day="2026-11-30")
+    add(rec(status="已撤单", message="超时"), day="2026-12-01")
+    add(rec(status="已成交", symbol="hc2610", message="100%成交_ok"), day="2026-12-02")
+    assert rs.query(start="2026-12-01")["total"] == 2
+    assert rs.query(end="2026-12-01")["total"] == 2
+    assert rs.query(start="2026-12-01", end="2026-12-01")["total"] == 1
+    assert rs.query(status="已成交")["total"] == 2
+    assert rs.query(keyword="hc")["records"][0]["symbol"] == "hc2610"
+    assert rs.query(keyword="超时")["total"] == 1
+    # LIKE 通配符要按字面量匹配
+    assert rs.query(keyword="100%")["total"] == 1
+    assert rs.query(keyword="%")["total"] == 1
+    assert rs.query(keyword="_")["total"] == 1
+
+
+def test_purge_before_deletes_older_days_only():
+    add(day="2026-10-01")
+    add(day="2026-11-30")
+    add(day="2026-12-01")
+    assert rs.purge_before("2026-12-01") == 2
+    assert [r["day"] for r in rs.recent(10)] == ["2026-12-01"]
+    assert rs.count() == 1
+
+
+def test_ids_keep_increasing_after_deleting_latest_rows():
+    """AUTOINCREMENT：删掉最新几条后 id 不会被复用，重启后编号接着往下排。"""
+    a, b = add(), add()
+    rs.purge_before("2999-01-01")
+    c = add()
+    assert c > b > a
+
+
+def test_database_errors_do_not_propagate(monkeypatch):
+    def boom():
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(rs, "_connect", boom)
+    assert rs.add(1.0, "2026-12-01", "b", "u", rec()) is None
+    assert rs.update(1, rec()) is False
+    assert rs.recent(10) == []
+    assert rs.query() == {"total": 0, "records": []}
+    assert rs.purge_before("2026-12-01") == 0
+    assert rs.count() == 0
