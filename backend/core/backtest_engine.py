@@ -730,6 +730,151 @@ def strategy_judged_grid_mr(bars: list[dict], ctx: StrategyContext, lots: int = 
     return _grid_mean_revert(bars, ctx, _judged_side, "逆势网格")
 
 
+# ---------------------------------------------------------------------------
+# 开盘追多：开盘先下探（不超过 50 跳）再被拉起 30 跳就追多，从最低点涨 100 跳止盈、买入价下 20 跳止损
+# ---------------------------------------------------------------------------
+OC_MAX_DROP_TICKS = 50    # 第一个 5 分钟的最低点相对昨收，最多下跌这么多跳（含），再多就不做
+OC_PULL_TICKS = 30        # 第 5 分钟收盘价相对最低点至少拉起这么多跳（含）才买入
+OC_TP_TICKS = 100         # 止盈：从最低点起涨满这么多跳（含）
+OC_SL_TICKS = 20          # 止损：从买入价起亏这么多跳（含）
+# 每轮：开仓时点（第 5 分钟收盘）-> (第一根 1 分钟线时间, 收盘平仓时点)。K 线时间是结束时间：
+# 09:01 = 09:00~09:01 这根（真正的开盘后第 1 分钟）；09:00 那根只是 08:59 集合竞价的单个 tick，不算
+OC_ROUNDS = {"09:05": ("09:01", "11:30"), "13:35": ("13:31", "15:00"), "21:05": ("21:01", "23:00")}
+
+
+def _trading_day_of_bar(time_str: str) -> str:
+    """1 分钟线结束时间 -> 所属交易日：20:00 及之后（夜盘）算下一天，其余（含凌晨夜盘延续）算当天。
+    周五夜盘算到周六，这里不折算到周一：只用来比较「是不是更早的交易日」，周六 / 周一都晚于周五，不影响大小判断。"""
+    day = time_str[:10]
+    if int(time_str[11:13]) >= 20:
+        y, m, d = int(day[:4]), int(day[5:7]), int(day[8:10])
+        import datetime as _dt
+        return (_dt.date(y, m, d) + _dt.timedelta(days=1)).isoformat()
+    return day
+
+
+def _prev_close(bars: list[dict], first_idx: int) -> Optional[float]:
+    """昨收：这一轮所属交易日【之前】，最后一个日盘交易时段里最后一笔成交的收盘价。
+
+    行情数据里没有交易所公布的昨收 / 昨结算，用「上一个交易日 15:00 收盘」代替（和结算价会差几跳）。
+    三个轮次用同一个口径——都是上一个交易日日盘收盘：
+      09:05 轮：前一个交易日的日盘（跳过前一晚的夜盘，它属于今天这个交易日）；
+      13:35 轮：同样是前一个交易日的日盘收盘，而不是今天上午 11:30 的价格；
+      21:05 轮：夜盘属于下一个交易日，昨收就是当天日盘 15:00 的收盘。
+    只认「有成交量」且落在日盘时段（09:01 ~ 15:00）内的 K 线：09:00 是 08:59 集合竞价的单点、
+    15:01 是收盘集合竞价的 1~4 手尾笔（会和 15:00 的收盘差几跳），都不能当收盘。
+    找不到（数据从这个轮次才开始）返回 None，该轮不交易。
+    """
+    first = bars[first_idx]
+    round_day = _trading_day_of_bar(first["time"])           # 这一轮所属的交易日
+    for k in range(first_idx - 1, -1, -1):
+        b = bars[k]
+        hhmm = _hhmm(b["time"])
+        if not b.get("volume") or not ("09:01" <= hhmm <= "15:00"):
+            continue                                          # 夜盘 / 0 成交平线 / 15:01 尾笔
+        # 夜盘轮：日盘属于同一个日历日但交易日是「当天」，而该轮所属交易日是「次日」，所以直接取到的就是当天日盘；
+        # 日盘轮：必须是更早的交易日，今天上午的日盘（13:35 轮前面的 11:30）不算昨收
+        if _trading_day_of_bar(b["time"]) < round_day:
+            return b["close"]
+    return None
+
+@register(
+    id="open_chase_long",
+    created="2026-12-02 17:30",
+    name="开盘追多",
+    description=(
+        "每天 09:05、13:35、21:05 各开一轮且仅开一轮：先看开盘后前 5 分钟的走势（该轮第一根 1 分钟线开盘价 → 09:05 / 13:35 / 21:05 收盘价）。"
+        f"先看昨天收盘价：这 5 分钟内必须先往下走，且最低点比昨收低不超过 {OC_MAX_DROP_TICKS} 跳（≤ {OC_MAX_DROP_TICKS} 跳）；"
+        f"然后 5 分钟收 K 时，若收盘价比这 5 分钟的最低点拉起超过 {OC_PULL_TICKS} 跳（≥ {OC_PULL_TICKS} 跳）则买入 1 手多单；"
+        f"买入后从最低点涨满 {OC_TP_TICKS} 跳（≥ {OC_TP_TICKS} 跳）止盈，从买入价亏 {OC_SL_TICKS} 跳止损；"
+        "未止盈也未止损，则分别在 11:30、15:00、23:00 收盘全部平仓。每轮只做一次，不满足条件本轮不开仓。"
+    ),
+    category="追涨",
+    period="1",
+    params={
+        "开仓时点": "09:05 / 13:35 / 21:05（开盘后第 5 分钟收盘），每轮仅一次，只做多",
+        "前提：先下探": f"这 5 分钟的最低点必须低于昨收，且比昨收低不超过 {OC_MAX_DROP_TICKS} 跳（≤）；没下探或跌得太多都不做",
+        "买入条件": f"第 5 分钟收盘价 − 这 5 分钟最低点 ≥ {OC_PULL_TICKS} 跳，按该收盘价买入",
+        "止盈": f"最低点 + {OC_TP_TICKS} 跳（≥ 即止盈）",
+        "止损": f"买入价 − {OC_SL_TICKS} 跳",
+        "同一根同时触及": "按止损（保守）",
+        "昨收": "上一个交易日日盘最后一笔成交的价格（行情里没有交易所昨收字段，用它代替）",
+        "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
+        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "手数": "固定 1 手（不使用页面的「每笔手数」）",
+    },
+    managed=True,
+)
+def strategy_open_chase_long(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """开盘追多：每轮在第 5 分钟收盘（09:05 / 13:35 / 21:05）判断一次，满足才买入 1 手。lots 参数不参与。
+
+    判断（tick = 该品种最小变动价位，都按「跳」比较；浮点误差用很小的容差吸收，保证「≥ / ≤」的边界值能取到）：
+      1. 找本轮第一根 1 分钟线（09:01 / 13:31 / 21:01），第 5 分钟 K 线（09:05 / 13:35 / 21:05）；找不到或缺 K 线本轮不开仓；
+      2. low = 这 5 根 1 分钟线（含两端）的最低价；昨收 = _prev_close（找不到本轮不开仓）；
+      3. 必须先下探：low < 昨收，且 昨收 − low ≤ 50 跳；
+      4. 买入：第 5 根收盘价 − low ≥ 30 跳，按这根收盘价买入；
+      5. 之后逐根检查：先止损（价 ≤ 买入价 − 20 跳，跳空越过按开盘价），再止盈（价 ≥ low + 100 跳，跳空越过按开盘价）；
+         同一根里无法判断先后，保守先止损；走到收盘点（11:30 / 15:00 / 23:00）那根按收盘价平仓；
+         数据在收盘点之前结束则按最后一根收盘价强平。
+    """
+    n = len(bars)
+    tick = ctx.tick_size
+    eps = tick * 1e-6                       # 浮点容差：0.02 之类的 tick 做乘除会有尾巴，边界上的「≥ / ≤」不能被它误判
+    fills: list[dict] = []
+    i = 0
+    while i < n:
+        open_hhmm = _hhmm(bars[i]["time"])
+        rnd = OC_ROUNDS.get(open_hhmm)
+        if rnd is None:
+            i += 1
+            continue
+        first_hhmm, close_hhmm = rnd
+        day = bars[i]["time"][:10]
+        # 第一根 1 分钟线：就在第 5 分钟线之前的 4 根以内、同一个日历日（夜盘 21:xx 与日盘不会跨日混）
+        first_idx = None
+        for k in range(i, max(i - 5, -1), -1):
+            if bars[k]["time"][:10] == day and _hhmm(bars[k]["time"]) == first_hhmm:
+                first_idx = k
+                break
+        if first_idx is None:
+            i += 1
+            continue
+        window = bars[first_idx:i + 1]
+        low = min(b["low"] for b in window)
+        buy = bars[i]["close"]
+        prev = _prev_close(bars, first_idx)
+        if prev is None or not buy or buy <= 0 or not low or low <= 0:
+            i += 1
+            continue
+        drop = (prev - low) / tick                        # 最低点比昨收低多少跳（正数 = 下探）
+        pull = (buy - low) / tick                         # 收盘价比最低点拉起多少跳
+        if not (drop > eps and drop <= OC_MAX_DROP_TICKS + eps) or pull < OC_PULL_TICKS - eps:
+            i += 1
+            continue
+
+        tp, sl = low + OC_TP_TICKS * tick, buy - OC_SL_TICKS * tick
+        exit_idx, exit_price, exit_reason = n - 1, bars[n - 1]["close"], "强制平仓"
+        for j in range(i + 1, n):
+            b = bars[j]
+            if b["low"] <= sl + eps:                      # 先判止损（保守）；跳空低开越过止损价按开盘价
+                exit_idx, exit_price, exit_reason = j, min(sl, b["open"]), "止损"
+                break
+            if b["high"] >= tp - eps:                     # 跳空高开越过止盈价按开盘价
+                exit_idx, exit_price, exit_reason = j, max(tp, b["open"]), "止盈"
+                break
+            if _hhmm(b["time"]) == close_hhmm:
+                exit_idx, exit_price, exit_reason = j, b["close"], "收盘平仓"
+                break
+        fills.append({
+            "side": "long", "entryIndex": i, "entryPrice": _snap(buy, tick),
+            "exitIndex": exit_idx, "exitPrice": _snap(exit_price, tick), "lots": 1,
+            "reason": exit_reason,
+            "signal": f"开盘追多·最低{_snap(low, tick):g}拉起{pull:g}跳",
+            "takeProfit": _snap(tp, tick), "stopLoss": _snap(sl, tick),
+        })
+        i = exit_idx + 1                                  # 本轮结束后才找下一轮（各轮时段互不重叠）
+    return fills
+
 def _snap(price: float, tick: float) -> float:
     """价格规整到最小变动价位的整数倍（去浮点尾巴）。"""
     if not tick or tick <= 0:
