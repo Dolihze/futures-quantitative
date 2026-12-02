@@ -7,9 +7,10 @@
     复制到别的电脑 / 别的 Windows 账户都无法还原。
   * 存放位置：%LOCALAPPDATA%\\futures-quantitative\\credentials.db（SQLite，与 recent.db 同目录）。
     不在项目目录里、不提交 git：DPAPI 密文只有本机本用户能解开，换机器没有意义，
-    且数据一旦进了 git 历史就无法撤回。换机器 / 备份请用导出导入，不要拷这个文件。
+    且数据一旦进了 git 历史就无法撤回。「数据备份与迁移」的整体导出【不包含】这个文件：
+    换机器后请在新电脑上重新登录，不要拷这个文件（拷过去也解不开）。
   * 可保存多个账号：按 (用途 slot, 期货公司, 账号) 区分，最近登录的在前；可单独删除某个账号。
-  * 表结构版本记在 PRAGMA user_version，以后改表在 _migrate_schema 里追加升级分支即可。
+  * 表结构版本记在 PRAGMA user_version，以后改表在下面的 MIGRATIONS 列表末尾追加一个升级函数即可。
   * 首次打开数据库时自动导入旧版 credentials*.dat（密文原样搬），导入后改名 .migrated 留作备份。
   * 非 Windows 环境（没有 DPAPI）不保存密码，只保存账号 / 期货公司，不会退化成明文存储。
 

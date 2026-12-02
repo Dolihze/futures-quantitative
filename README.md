@@ -70,6 +70,7 @@ futures-quantitative/
 │   ├── setup.mjs             # 首次准备：装前端依赖、装 Python 依赖、打包后端
 │   ├── dev-frontend.mjs      # beforeDevCommand：清理残留 Vite 后启动前端
 │   ├── build-backend.mjs     # 调 PyInstaller 打包后端 -> src-tauri/backend-dist/
+│   ├── backup_data.py        # 命令行：数据整体导出 / 导入（见「数据备份与迁移」）
 │   └── gen-icon.py           # 生成应用图标
 ├── requirements.txt          # Python 依赖
 └── package.json              # npm 脚本
@@ -171,7 +172,14 @@ npm run backend:build
 | `/api/depth/footprint` | GET | 深度行情：足迹图数据（K 线 + 每个价位的买 / 卖 / 中性成交量 + 大单列表），参数 `depthId` `period` `day` `bigOrder`（大单阈值，手，默认 100）；文件没有 BS 列返回 400 |
 | `/api/depth/book` | GET | 深度行情：某时刻历史盘口，参数 `depthId` + `index`（tick 序号，推荐）或 `ts`（毫秒时间戳，取不晚于它的最后一笔；时间戳重复时只会命中最后一笔） |
 | `/api/depth/ticks` | GET | 深度行情：一段连续 tick（含盘口），参数 `depthId` `start` `count`（≤1000），用于回放预取 |
-
+| `/api/backup/estimate` | GET | 数据备份：各类数据的数量和大小（导出前展示）+ 不会导出的内容及原因 |
+| `/api/backup/export` | POST | 数据备份：启动后台导出（JSON `includeDepth`，是否带行情），返回 `taskId` / `fileName`；同时只允许一个导出 / 导入任务（否则 409 + `busy`） |
+| `/api/backup/task` | GET | 导出 / 导入任务进度：`?id=taskId`（不带 id 返回最近的任务，没有则 404 + `noTask`），返回 `status`（running / done / error）、`done` / `total` / `current`，完成时带 `result` |
+| `/api/backup/download` | GET | 下载导出任务生成的 zip（`?id=taskId`，流式） |
+| `/api/backup/inspect` | POST | 数据导入第 1 步：上传导出包并预检（multipart，字段 `file`），只校验、**不改任何数据**，返回 `uploadId` 和包内容概况；包不合法返回 400 和原因 |
+| `/api/backup/import` | POST | 数据导入第 2 步：用预检过的包正式导入（JSON `uploadId`、`mode` = `merge` 合并 / `replace` 覆盖），后台执行，返回 `taskId`；一个预检只能导入一次 |
+| `/api/backup/upload` | DELETE | 预检后取消：删除服务器暂存的导出包（`?id=uploadId`） |
+| `/api/settings/<key>` | GET / PUT | 用户设置（自选合约 `depth.watchlist`、交易设置 `trading.settings`），存数据库；GET 返回 `exists` 区分「从未保存」和「保存成了空」 |
 > 前端所有请求路径都必须以 `/api` 开头，否则不会被 Vite 代理转发。
 
 ## 交易复盘
@@ -312,6 +320,73 @@ npm run backend:build
 - 红涨绿跌：盘口里买盘（多方）为红、卖盘（空方）为绿，与全站一致。
 - 测试：`python tests/test_depth_market.py`。改动 `backend/core/depth_market.py` / `backend/routes/depth_routes.py` 后需重新执行 `npm run backend:build`。
 
+## 数据备份与迁移
+
+换电脑、重装系统、或者只是想备份时，可以把本机的数据整体导出成一个压缩包，在另一台电脑上导入。入口：**数据库 → 「数据备份与迁移」标签页**；也可以用命令行（见下）。
+
+### 数据都放在哪
+
+全部在 `%LOCALAPPDATA%\futures-quantitative\`（开发版、安装版共用）：
+
+| 内容 | 位置 |
+|---|---|
+| 设置（自选合约、交易设置、跟单参数） | `settings.db` |
+| 跟单记录（永久保留） / 跟单运行日志（30 天） | `copy_records.db` / `copy_logs.db` |
+| 复盘解析缓存 / 最近使用 | `review_trades.db` / `recent.db` |
+| 登录凭据（密码用 Windows DPAPI 加密） | `credentials.db` |
+| 未结束的反网格轮次 | `copy_rounds.db` |
+| 复盘导入的 Excel 原文件 | `review_files\` |
+| 历史行情库（tick 的 npz + 台账） | `depth_files\` |
+
+旧版本把行情库和复盘文件放在后端 exe 旁边，升级后第一次启动会自动搬过来（见「深度行情 → 保存位置」）。
+
+### 导出什么、不导出什么
+
+| | |
+|---|---|
+| **导出** | 设置、跟单记录、跟单日志、最近使用、复盘解析缓存、复盘原文件；**历史行情数据可选**（体积大，每次导出时勾选，默认不带） |
+| **不导出：登录凭据** | 密码用「本机的这个 Windows 用户」加密，换电脑 / 换用户都无法解开；明文导出又不安全。**到新电脑重新登录即可** |
+| **不导出：未结束的反网格轮次** | 它对应的是账户里当前真实存在的仓位，属于运行状态；搬到别的电脑 / 时间点去「接管」不存在或已变化的仓位，有害无益 |
+| 不导出 | 日志文件、崩溃日志、交易日历缓存（都可以重新生成） |
+
+导出包是一个 zip，里面有 `manifest.json`（格式版本、软件版本、导出时间、各数据库的表结构版本）、`db/*.db`（用 SQLite 的 `VACUUM INTO` 取的一致快照：**软件运行中导出也是安全的**）、`review_files/`、可选的 `depth_files/store/`。
+
+### 导入怎么处理本机已有的数据
+
+导入分两步，**第一步不改任何数据**：先选包 -> 检查并显示包里有什么 -> 你选方式 -> 确认后才真正导入。
+
+| 方式 | 效果 | 适合 |
+|---|---|---|
+| **合并**（默认，推荐） | 两边的数据都保留；同一项设置两边不一样时以导出包为准；跟单记录 / 日志按内容去重；本机已有的同名文件**不会被覆盖** | 新旧两台电脑的数据要合到一起；同一个包导入两次也不会让记录翻倍 |
+| **覆盖** | 设置、跟单记录、日志、最近使用、复盘缓存以导出包为准，本机这些数据被替换（会二次确认） | 新电脑初始化 |
+
+两种方式都**不会删除**本机的复盘文件和行情文件（体积大、删了无法恢复）。
+
+### 安全措施
+
+- **导入前自动备份**：把本机现有的数据库和复盘文件（不含行情）打成 `backups\导入前自动备份_时间.zip`，只留最近 5 个；备份失败就取消导入，本机数据不动。导错了可以用这个备份再导入一次恢复。
+- **校验导出包**：必须是本软件的包；格式和各库表结构版本不能高于本软件（来自更新版本的软件会提示先升级）；zip 里每个路径都必须在固定布局内，拒绝 `..`、绝对路径、盘符等；成员数量和解压体积有上限（防 zip 炸弹）。
+- **数据库整库事务**：中途出错整个库回滚，保持导入前的样子；文件逐个原子写入（先写临时文件再改名，大小对不上就拒绝）。
+- **跟单运行中不允许导入**（会改配置和记录），请先停止跟单。
+- 数据库用 SQL 写进运行中的库，而不是替换文件，所以导入后**不需要重启软件**，界面和缓存会自动刷新。
+
+### 命令行
+
+不开界面也能导出 / 导入，适合新电脑初始化或定时备份（`scripts/backup_data.py`）：
+
+```bash
+python scripts/backup_data.py export 备份.zip                 # 导出（不含行情）
+python scripts/backup_data.py export 备份.zip --with-depth    # 导出，并带上历史行情
+python scripts/backup_data.py inspect 备份.zip                # 只看包里有什么，不改任何数据
+python scripts/backup_data.py import 备份.zip                 # 导入，默认合并
+python scripts/backup_data.py import 备份.zip --replace       # 导入，覆盖
+```
+
+导入前要输入 `yes` 确认（`--yes` 跳过，用于脚本）；检测到软件后端在运行（默认端口 5000 或 `BACKEND_PORT`）会拒绝，`--yes` 也不能绕过。打包版端口是随机的、检测不到，所以导入前请自己确认软件已关闭。数据位置沿用软件本体的规则（`LOCALAPPDATA` / `DEPTH_FILES_DIR` / `REVIEW_FILES_DIR`）。退出码：0 成功，1 失败，2 参数错误。
+
+### 实测
+
+用真实的行情库（4508 份、约 729MB）和 22 个复盘文件，在沙盒里做了完整往返：带行情导出约 29 秒（包 729MB，npz 已经是压缩格式所以用「仅存储」，不重复压缩）；不带行情约 0.5MB、瞬间完成；在空白环境导入约 2 秒，逐字节比对与原数据一致，行情库台账重建后 CRC 校验无错误；同一个包再导入一次为空操作。以上是在我的开发机上的耗时，换机器会有差异。
 ## 构建发布
 
 ```bash
