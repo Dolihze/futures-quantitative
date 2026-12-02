@@ -9,14 +9,12 @@
 
 文件名统一以 DEMO_ 开头（DEMO_交易明细_2026-07.xlsx），--clean 只删这个前缀，不会碰你真正导入的文件。
 
-写到哪里：后端的复盘文件夹是「它的 exe 所在目录/review_files」。默认写入当前存在的这些位置，并逐个打印出来，
-每个目录里你自己导入的文件也会列出来，方便确认写对了地方：
-    npm run dev             -> src-tauri/target/debug/backend-dist/review_files
-    tauri build             -> src-tauri/target/release/backend-dist/review_files
-都找不到时（还没运行过 npm run dev），请先运行一次，或用 --out 指定目录。
-安装版不在仓库里，请用 --out 指定安装目录下的 backend-dist/review_files。
-直接 `python backend/app.py` 读的是项目根目录的 review_files/，这里不会写它；需要的话用 --out review_files。
-这些目录都在 .gitignore 里（src-tauri/target/、review_files/），不会被提交。
+写到哪里：后端的复盘文件夹是 %LOCALAPPDATA%\futures-quantitative\review_files（开发版、安装版共用，
+位置规则见 backend/core/data_dirs.py）。默认写入这里，并打印出来，目录里你自己导入的文件也会列出来，
+方便确认写对了地方。设置了环境变量 REVIEW_FILES_DIR 时，后端读的是它，这里也跟着写它；也可以用 --out 指定目录。
+旧版本把复盘文件夹放在后端 exe 旁边（src-tauri/target/debug/backend-dist/review_files 等），升级后第一次启动后端
+会自动搬到上面的位置，所以不用再往旧位置写。
+这些目录都在仓库之外，不会被提交。
 
 格式与期货公司结算单的「成交明细」一致（见 backend/core/review.py 的 COLUMN_ALIASES / DETAIL_SHEET_NAMES）：
   - 多个工作表：「资金状况」（无关，用来测试选表逻辑）+「成交明细」（真正被解析）
@@ -55,30 +53,20 @@ PRODUCTS = [
 MAX_LOTS = {"IF2612": 1, "cu2612": 3}
 
 
-# 后端的「复盘文件夹」是它的 exe 所在目录下的 review_files（backend/config.py 的 BASE_DIR）。
-# `npm run dev` 时 Tauri 把 src-tauri/backend-dist 复制到 src-tauri/target/debug/backend-dist 再启动 exe，
-# 所以实际读写的是下面这个目录；`tauri build` 的 release 同理。
-# 不写项目根目录的 review_files/：只有直接 `python backend/app.py` 才会读它，日常用不到，写了只会多出一个没人读的目录
-# （要这样用，请自己指定 --out 或环境变量 REVIEW_FILES_DIR）。
-def candidate_dirs():
-    return [
-        ("npm run dev (debug)", os.path.join(ROOT, "src-tauri", "target", "debug", "backend-dist", "review_files")),
-        ("tauri build (release)", os.path.join(ROOT, "src-tauri", "target", "release", "backend-dist", "review_files")),
-    ]
+# 后端的「复盘文件夹」位置由 backend/core/data_dirs.py 决定：环境变量 REVIEW_FILES_DIR > %LOCALAPPDATA%\futures-quantitative\review_files。
+# 这里直接复用它，保证脚本写的目录和后端读的目录永远是同一个。
+def default_dir():
+    sys.path.insert(0, ROOT)
+    from backend.core import data_dirs
+    return data_dirs.review_dir()
 
 
 def target_dirs(out=None):
-    """要写入的目录列表：--out > 环境变量 REVIEW_FILES_DIR > 自动探测。
-
-    自动探测：只写「你确实运行过的」那种后端——它的 backend-dist 目录已经存在才写，不会凭空创建目录。
-    一个都找不到时返回空列表，由调用方提示先运行一次 `npm run dev`。
-    """
+    """要写入的目录列表：--out > 后端当前使用的复盘文件夹（环境变量 REVIEW_FILES_DIR 或 AppData 默认位置）。"""
     if out:
         return [("--out", out)]
     env = os.environ.get("REVIEW_FILES_DIR")
-    if env:
-        return [("REVIEW_FILES_DIR", env)]
-    return [(label, path) for label, path in candidate_dirs() if os.path.isdir(os.path.dirname(path))]
+    return [("REVIEW_FILES_DIR" if env else "AppData 默认位置", default_dir())]
 
 
 def trading_days(year, month):
@@ -252,15 +240,11 @@ def main(argv=None):
     ap.add_argument("--months", type=int, default=4, help="生成几个月（从上个月往前数），默认 4")
     ap.add_argument("--seed", type=int, default=2026, help="随机种子，相同种子生成相同数据，默认 2026")
     ap.add_argument("--out", default=None,
-                    help="输出目录（只写这一处）。不指定时自动写入 npm run dev / tauri build 的后端数据目录，见脚本顶部说明")
+                    help="输出目录（只写这一处）。不指定时写入后端当前使用的复盘文件夹，见脚本顶部说明")
     ap.add_argument("--clean", action="store_true", help="只删除之前生成的 DEMO_ 文件，不生成")
     args = ap.parse_args(argv)
 
     targets = target_dirs(args.out)
-    if not targets:
-        print("[demo] 没找到后端的数据目录：src-tauri/target/{debug,release}/backend-dist 都还不存在。\n"
-              "[demo] 请先运行一次 `npm run dev`（会生成 debug 目录），或用 --out 指定目录。")
-        return 1
     if args.clean:
         for label, directory in targets:
             removed = clean(directory)

@@ -11,12 +11,12 @@ import os
 import threading
 import time
 
-from backend import config
-from backend.core import depth_market
+from backend.core import data_dirs, depth_market
 from backend.services import calendar_service, tick_cache, tick_store
 
-# 导入过的 tick 数据放在这个文件夹（位置规则同 review_files，已加入 .gitignore）；环境变量 DEPTH_FILES_DIR 可改（测试用）
-DEPTH_FILES_DIRNAME = 'depth_files'
+# 导入过的 tick 数据放在这个文件夹。位置规则见 backend/core/data_dirs.py：默认在 %LOCALAPPDATA%\futures-quantitative\depth_files
+# （旧版本放在后端 exe 旁边，启动时自动搬迁）；环境变量 DEPTH_FILES_DIR 可改（测试用）
+DEPTH_FILES_DIRNAME = data_dirs.DEPTH_DIRNAME
 DEPTH_EXTS = ('.csv',)   # 可导入 / 可迁移的源文件类型
 DEPTH_MAX_UPLOAD = 500 * 1024 * 1024   # tick 文件很大，单个上限 500MB
 DEPTH_MAX_ARCHIVE_UPLOAD = 10 * 1024 * 1024 * 1024   # 全量行情压缩包（含所有品种的多个月数据），上限 10GB
@@ -26,7 +26,7 @@ MIGRATE_FLUSH_EVERY = 20   # 迁移时每处理这么多个文件把台账落盘
 
 
 def depth_files_dir():
-    return os.environ.get('DEPTH_FILES_DIR') or os.path.join(config.BASE_DIR, DEPTH_FILES_DIRNAME)
+    return data_dirs.depth_dir()
 
 
 # ---------------------------------------------------------------------------

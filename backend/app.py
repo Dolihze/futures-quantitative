@@ -14,7 +14,7 @@ from flask_cors import CORS  # noqa: E402
 
 from backend import config  # noqa: E402
 from backend.errors import ApiError  # noqa: E402
-from backend.core import app_log, copy_trading  # noqa: E402
+from backend.core import app_log, copy_trading, data_dirs  # noqa: E402
 from backend.routes import init_runtime as routes_init_runtime  # noqa: E402
 from backend.routes import register_blueprints  # noqa: E402
 from backend.services import depth_service  # noqa: E402
@@ -185,6 +185,10 @@ def main():
     app_log.install()          # 之后的所有 print / 异常堆栈同步写入日志文件（界面「导出日志」用）
     _enable_crash_log()
     port = config.get_port()   # 先校验端口，配置错误时尽早退出
+    # 数据目录搬迁：行情库 / 复盘文件 / 日历缓存从旧位置（exe 旁边）搬到 %LOCALAPPDATA%。
+    # 只放在真正的入口里（不放 init_runtime）：测试会调用 init_runtime，不能让测试进程去动真实数据。
+    # 必须同步完成并早于 init_runtime 和 Flask 接请求：搬完之前不能有任何代码读写这些目录
+    data_dirs.migrate_all()
     init_runtime()
     print("[Backend] Flask 后端启动中...")
     print(f"[Backend] 监听地址: http://{config.HOST}:{port}")

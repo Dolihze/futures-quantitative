@@ -7,17 +7,17 @@ import threading
 import uuid
 from collections import OrderedDict
 
-from backend import config
-from backend.core import review, review_store
+from backend.core import data_dirs, review, review_store
 
 # 解析后的交易记录放在内存缓存里（reviewId 是临时的，sidecar 重启即失效）。
 # 最多保留最近 5 份，避免反复切换文件导致内存无限增长。
 REVIEW_CACHE = OrderedDict()
 REVIEW_CACHE_MAX = 5
 
-# 导入过的交易记录文件保存在这个文件夹里（开发模式 = 项目根目录，打包后 = 可执行文件同级目录）。
-# 里面是个人交易数据，已加入 .gitignore。环境变量 REVIEW_FILES_DIR 可以改位置（测试用）。
-REVIEW_FILES_DIRNAME = 'review_files'
+# 导入过的交易记录文件保存在这个文件夹里。位置规则见 backend/core/data_dirs.py：
+# 默认在 %LOCALAPPDATA%\futures-quantitative\review_files（旧版本放在后端 exe 旁边，启动时自动搬迁）。
+# 里面是个人交易数据。环境变量 REVIEW_FILES_DIR 可以改位置（测试用）。
+REVIEW_FILES_DIRNAME = data_dirs.REVIEW_DIRNAME
 REVIEW_EXTS = ('.xlsx', '.xls', '.csv')
 
 # 每个文件的解析结果缓存：name -> ((size, mtime_ns), ReviewResult | 错误说明 str)。
@@ -30,7 +30,7 @@ _REVIEW_ALL_CACHE = {"sig": None, "id": None, "warnings": [], "skipped": [], "fi
 
 
 def review_files_dir():
-    return os.environ.get('REVIEW_FILES_DIR') or os.path.join(config.BASE_DIR, REVIEW_FILES_DIRNAME)
+    return data_dirs.review_dir()
 
 
 def safe_review_path(name):

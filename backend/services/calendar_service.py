@@ -3,7 +3,7 @@
 数据源：新浪财经交易日历，经 akshare 的 tool_trade_date_hist_sina() 取得（需联网）。
 期货日盘的休市日与它一致；节假日前的夜盘是否开放属于数据内容，不在这里判断。
 
-缓存：拉到的日历写进 BASE_DIR/.trading_calendar.json（含拉取时间）。
+缓存：拉到的日历写进 %LOCALAPPDATA%\futures-quantitative\.trading_calendar.json（含拉取时间；位置见 core/data_dirs.py）。
 - 缓存 CACHE_TTL 内直接用，不联网；
 - 过期后联网刷新，刷新失败（断网 / 接口变动）就继续用旧缓存，并标记 stale=True；
 - 既没有缓存又拉取失败：返回 None，调用方降级（不判断缺失交易日），不让整个页面报错。
@@ -14,9 +14,9 @@ import os
 import threading
 import time
 
-from backend import config
+from backend.core import data_dirs
 
-CACHE_NAME = '.trading_calendar.json'
+CACHE_NAME = data_dirs.CALENDAR_NAME
 CACHE_TTL = 24 * 3600        # 日历一天内不会变，一天刷新一次足够
 MIN_PLAUSIBLE_DAYS = 1000    # 拉回来的日历少于这个数视为异常（真实有 8000+ 个），不覆盖缓存
 
@@ -28,7 +28,7 @@ _last_fail = 0.0             # 上次联网失败的时间
 
 
 def cache_path():
-    return os.environ.get('TRADING_CALENDAR_FILE') or os.path.join(config.BASE_DIR, CACHE_NAME)
+    return data_dirs.calendar_file()
 
 
 def _fetch():
