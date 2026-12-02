@@ -3,7 +3,7 @@
 为什么要存：反网格开的仓位在账户里，但「哪几手是反网格的、均价多少、止损价多少、什么时候收盘平仓」
 只在内存里。软件一重启这些全丢，仓位就没人管了（没有止损、没有收盘平仓）。
 
-存放位置：%LOCALAPPDATA%\\futures-quantitative\\copy_rounds.db（与 copy_logs.db、copy_config.json 同目录）。
+存放位置：%LOCALAPPDATA%\\futures-quantitative\\copy_rounds.db（与 copy_logs.db、settings.db 同目录）。
 
 按交易账号隔离（broker + username）：换了账号登录，绝不能把别的账号的轮次恢复到当前账号上。
 

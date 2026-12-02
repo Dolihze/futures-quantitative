@@ -1,6 +1,6 @@
 """跟单运行日志的本地数据库（SQLite）。
 
-日志写进 %LOCALAPPDATA%\\futures-quantitative\\copy_logs.db（与 copy_config.json 同目录，不在项目目录里），
+日志写进 %LOCALAPPDATA%\\futures-quantitative\\copy_logs.db（与 settings.db 等其它数据库同目录，不在项目目录里），
 关闭客户端后不会丢失；启动时自动清理超过保留期的旧日志。
 
 原则：日志只是辅助信息，任何数据库错误都只打印，绝不向外抛，不能影响跟单本身。
