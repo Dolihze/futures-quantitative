@@ -217,3 +217,325 @@ def export_backup(dest_path, include_depth=False, progress=None):
         raise
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# 导入：校验
+# ---------------------------------------------------------------------------
+_SAFE_MEMBER = re.compile(
+    r"^(manifest\.json"
+    r"|db/[A-Za-z0-9_.\-]+\.db"
+    r"|review_files/[^/\\]+"
+    r"|depth_files/store/[^/\\]+\.npz)$")
+
+
+def _check_member_name(name):
+    """zip 成员路径必须落在白名单布局内：不允许绝对路径、盘符、.. 、反斜杠、多余层级（防路径穿越）。"""
+    if (name.startswith("/") or "\\" in name or ":" in name or ".." in name.split("/")
+            or not _SAFE_MEMBER.match(name)):
+        raise BackupError(f"导出包里有不认识的内容（{name[:80]}），已拒绝导入")
+
+
+def read_manifest(zip_path):
+    """读取并校验导出包的清单。返回 manifest 字典；包不合法抛 BackupError（带给用户看的原因）。"""
+    if not zipfile.is_zipfile(zip_path):
+        raise BackupError("这不是有效的导出包（不是 zip 文件，或文件已损坏）")
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_MEMBERS:
+                raise BackupError("导出包里的文件数量异常，已拒绝导入")
+            total = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                _check_member_name(info.filename)
+                if info.file_size > MAX_MEMBER_BYTES:
+                    raise BackupError(f"导出包里的文件过大（{info.filename}），已拒绝导入")
+                total += info.file_size
+            if total > MAX_TOTAL_BYTES:
+                raise BackupError("导出包解压后体积异常，已拒绝导入")
+            try:
+                mi = zf.getinfo(MANIFEST_NAME)
+            except KeyError:
+                raise BackupError("这不是本软件的导出包（缺少 manifest.json）")
+            if mi.file_size > MAX_MANIFEST_BYTES:
+                raise BackupError("导出包清单异常，已拒绝导入")
+            manifest = json.loads(zf.read(MANIFEST_NAME).decode("utf-8"))
+    except (zipfile.BadZipFile, OSError, ValueError, UnicodeDecodeError) as e:
+        raise BackupError(f"导出包无法读取：{e}")
+    if not isinstance(manifest, dict) or manifest.get("app") != APP_NAME:
+        raise BackupError("这不是本软件的导出包")
+    fv = manifest.get("formatVersion")
+    if not isinstance(fv, int) or fv < 1:
+        raise BackupError("导出包的格式版本无效")
+    if fv > FORMAT_VERSION:
+        raise BackupError(f"导出包来自更新版本的软件（格式 v{fv}），请先升级本软件再导入")
+    dbs = manifest.get("databases")
+    if not isinstance(dbs, dict):
+        raise BackupError("导出包清单缺少数据库信息")
+    names = {i.filename for i in infos}
+    for fname, info in dbs.items():
+        if fname not in BACKUP_DBS:
+            raise BackupError(f"导出包里有不认识的数据库：{fname}")
+        if f"{DB_DIR}/{fname}" not in names:
+            raise BackupError(f"导出包缺少数据库文件：{fname}")
+        store = BACKUP_DBS[fname][0]
+        sv = info.get("schemaVersion") if isinstance(info, dict) else None
+        if not isinstance(sv, int) or sv < 0:
+            raise BackupError(f"导出包里 {fname} 的表结构版本无效")
+        if sv > len(store.MIGRATIONS):
+            raise BackupError(f"导出包里 {fname} 来自更新版本的软件，请先升级本软件再导入")
+    return manifest
+
+
+def describe_package(zip_path):
+    """导入前给界面看的概况（不改任何数据）：manifest + 各类数据数量 + 与本机的重叠情况。"""
+    manifest = read_manifest(zip_path)
+    with zipfile.ZipFile(zip_path) as zf:
+        names = zf.namelist()
+    review = [n[len(REVIEW_DIR) + 1:] for n in names if n.startswith(REVIEW_DIR + "/")]
+    local_review = {n for n, _p in _list_review_files()}
+    return {
+        "manifest": manifest,
+        "reviewFiles": {"count": len(review), "overlap": len([n for n in review if n in local_review])},
+        "depthFiles": {"count": len([n for n in names if n.startswith(DEPTH_STORE_DIR + "/")])},
+        "running": bool(copy_trading.engine.running),
+    }
+
+# ---------------------------------------------------------------------------
+# 导入：自动备份
+# ---------------------------------------------------------------------------
+def auto_backup_before_import():
+    """导入前把本机现有的小文件（各数据库 + 复盘文件，不含行情）备份成一个 zip，返回备份路径。
+
+    备份失败就抛 BackupError：宁可不导入，也不能在没有退路的情况下改动本机数据。"""
+    folder = backup_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"导入前自动备份_{time.strftime('%Y%m%d_%H%M%S')}.zip")
+        i = 2
+        while os.path.exists(path):
+            path = os.path.join(folder, f"导入前自动备份_{time.strftime('%Y%m%d_%H%M%S')}_{i}.zip")
+            i += 1
+        export_backup(path, include_depth=False)
+    except Exception as e:  # noqa: BLE001
+        raise BackupError(f"导入前自动备份失败，已取消导入（本机数据未改动）：{e}")
+    _prune_backups(folder)
+    return path
+
+
+def _prune_backups(folder):
+    try:
+        files = sorted((f for f in os.listdir(folder) if f.startswith("导入前自动备份_") and f.endswith(".zip")))
+        for old in files[:max(0, len(files) - BACKUPS_KEEP)]:
+            os.remove(os.path.join(folder, old))
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# 导入：数据库合并 / 覆盖
+# ---------------------------------------------------------------------------
+# 每个库、每张表的合并规则。merge：两边都保留，主键冲突时以导出包为准；replace：先清空本机表，再写入导出包的内容。
+# 带自增 id 的表（copy_records / run_logs）不能按 id 合并（两台电脑的 id 会撞车），所以不带 id 写入，由本机重新分配，
+# 并用「内容相同」去重，保证同一个包重复导入不会让记录翻倍。
+def _cols(conn, schema, table):
+    return [r[1] for r in conn.execute(f"PRAGMA {schema}.table_info({table})")]
+
+
+def _merge_keyed(conn, table, replace):
+    """主键表：replace=True 先清空；然后 INSERT OR REPLACE（导出包的行覆盖同主键的本机行，本机独有的行保留）。"""
+    cols = [c for c in _cols(conn, "imp", table) if c in set(_cols(conn, "main", table))]
+    if not cols:
+        return 0
+    col_sql = ", ".join(cols)
+    if replace:
+        conn.execute(f"DELETE FROM main.{table}")
+    cur = conn.execute(f"INSERT OR REPLACE INTO main.{table} ({col_sql}) SELECT {col_sql} FROM imp.{table}")
+    return cur.rowcount
+
+
+def _merge_autoinc(conn, table, key_cols, replace):
+    """自增 id 表：不带 id 写入；已有「内容完全相同」的行就不重复写（同一个包导入两次不会翻倍）。"""
+    local = set(_cols(conn, "main", table))
+    cols = [c for c in _cols(conn, "imp", table) if c in local and c != "id"]
+    if replace:
+        conn.execute(f"DELETE FROM main.{table}")
+    col_sql = ", ".join(cols)
+    same = " AND ".join(f"m.{c} IS i.{c}" for c in key_cols)
+    cur = conn.execute(
+        f"INSERT INTO main.{table} ({col_sql}) SELECT {', '.join('i.' + c for c in cols)} FROM imp.{table} i "
+        f"WHERE NOT EXISTS (SELECT 1 FROM main.{table} m WHERE {same}) ORDER BY i.id")
+    return cur.rowcount
+
+
+# 库文件名 -> [(表名, 处理函数, 参数)]
+_PLAN = {
+    "settings.db": [("settings", "keyed")],
+    "recent.db": [("recent_items", "keyed")],
+    "review_trades.db": [("review_files", "keyed"), ("review_trades", "keyed")],
+    "copy_records.db": [("copy_records", "autoinc",
+                         ("ts", "day", "broker", "username", "symbol", "src_action", "src_volume", "src_price",
+                          "action", "volume", "price", "status", "message", "vt_orderids"))],
+    "copy_logs.db": [("run_logs", "autoinc", ("ts", "level", "msg"))],
+}
+
+
+def _import_one_db(fname, snap_path, mode):
+    """把导出包里的一个库快照写进运行中的本机库（SQL 方式，不替换文件）。返回写入的行数 {表: 行数}。
+
+    整个库在一个事务里：中途出错整体回滚，本机库保持导入前的样子。"""
+    store = BACKUP_DBS[fname][0]
+    replace = mode == REPLACE
+    counts = {}
+    with _store_lock(store):
+        conn = store._connect()
+        conn.execute("ATTACH DATABASE ? AS imp", (snap_path,))
+        try:
+            old = conn.isolation_level
+            conn.isolation_level = None
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    for entry in _PLAN[fname]:
+                        table, kind = entry[0], entry[1]
+                        if not conn.execute("SELECT 1 FROM imp.sqlite_master WHERE type='table' AND name=?",
+                                            (table,)).fetchone():
+                            continue
+                        if kind == "keyed":
+                            counts[table] = _merge_keyed(conn, table, replace)
+                        else:
+                            counts[table] = _merge_autoinc(conn, table, entry[2], replace)
+                    conn.execute("COMMIT")
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+            finally:
+                conn.isolation_level = old
+        finally:
+            conn.execute("DETACH DATABASE imp")
+    return counts
+
+# ---------------------------------------------------------------------------
+# 导入：文件（复盘原文件 / 行情库）
+# ---------------------------------------------------------------------------
+def _extract(zf, member, dest):
+    """把一个成员流式解压到 dest（先写 .tmp 再改名，中途失败不留半个文件），并校验写出的字节数 = 声明的大小。"""
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".tmp"
+    size = 0
+    try:
+        with zf.open(member) as src, open(tmp, "wb") as out:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_MEMBER_BYTES:
+                    raise BackupError(f"导出包里的文件过大（{member.filename}），已中止导入")
+                out.write(chunk)
+        if size != member.file_size:
+            raise BackupError(f"导出包里的文件不完整（{member.filename}）")
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _import_files(zf, prefix, target_dir, mode, progress, stats, label):
+    """把包里 prefix/ 下的文件放进 target_dir。
+
+    merge：本机已有同名文件就保留本机的（行情 npz / 复盘文件同名即同一份数据，不重复覆盖）；
+    replace：先收集再整体写入，同名覆盖；包里没有的本机文件保持不动——文件类数据体积大、
+            删除不可恢复，覆盖模式只对「数据库」做整表替换，文件一律不删。"""
+    members = [i for i in zf.infolist() if not i.is_dir() and i.filename.startswith(prefix + "/")]
+    for info in members:
+        rel = info.filename[len(prefix) + 1:]
+        dest = os.path.join(target_dir, *rel.split("/"))
+        if os.path.exists(dest) and mode == MERGE:
+            stats[label + "Skipped"] += 1
+        else:
+            _extract(zf, info, dest)
+            stats[label + "Written"] += 1
+        progress(label)
+
+
+def _refresh_runtime_state():
+    """导入完成后让运行中的程序读到新数据：丢弃进程内缓存、让引擎重新载入配置 / 记录 / 日志。"""
+    from backend.services import kline_store, review_service, tick_store
+    tick_store.reset_state()                       # 行情台账：下次访问时与目录对账、自动补全新增的 npz
+    try:
+        kline_store.clear_cache()
+    except Exception:  # noqa: BLE001
+        pass
+    review_service._PARSED_CACHE.clear()
+    review_service._REVIEW_ALL_CACHE.update(sig=None, id=None, warnings=[], skipped=[], fileCount=0)
+    review_service.REVIEW_CACHE.clear()
+    eng = copy_trading.engine
+    eng.load_saved_config()                        # 未运行时才生效（导入时本来就要求未运行）
+    eng.load_saved_logs(purge=False)               # 只重新载入：清理是启动时的事，不能顺手删掉刚导入的日志
+    eng.load_saved_records()
+
+
+# ---------------------------------------------------------------------------
+# 导入：主流程
+# ---------------------------------------------------------------------------
+_import_lock = threading.Lock()      # 同一时刻只允许一个导入；也和导入前备份、写库互斥
+
+
+def import_backup(zip_path, mode=MERGE, progress=None):
+    """把导出包导入本机。返回结果字典（给界面展示）；任何校验 / 备份失败抛 BackupError，且本机数据未被改动。
+
+    步骤：校验包 -> 拒绝跟单运行中 -> 导入前自动备份 -> 文件（复盘 / 行情）-> 各数据库 -> 刷新缓存。
+    数据库是整库事务（失败整体回滚）；文件逐个原子写入（失败时已写入的文件保留，它们是同名即同数据，无害）。"""
+    if mode not in MODES:
+        raise BackupError("导入方式无效")
+    if not _import_lock.acquire(blocking=False):
+        raise BackupError("已有一个导入正在进行，请等它完成")
+    try:
+        manifest = read_manifest(zip_path)
+        if copy_trading.engine.running:
+            raise BackupError("跟单正在运行，请先停止跟单再导入（导入会改动跟单配置和记录）")
+        report = lambda d, t, label: progress(d, t, label) if progress else None   # noqa: E731
+
+        with zipfile.ZipFile(zip_path) as zf:
+            names = zf.namelist()
+            n_review = len([n for n in names if n.startswith(REVIEW_DIR + "/") and not n.endswith("/")])
+            n_depth = len([n for n in names if n.startswith(DEPTH_STORE_DIR + "/") and not n.endswith("/")])
+            total = 1 + n_review + n_depth + len(manifest["databases"]) + 1
+            state = {"done": 0}
+
+            def tick(label):
+                state["done"] += 1
+                report(state["done"], total, label)
+
+            backup_path = auto_backup_before_import()
+            tick("已备份本机现有数据")
+
+            stats = {"reviewWritten": 0, "reviewSkipped": 0, "depthWritten": 0, "depthSkipped": 0}
+            _import_files(zf, REVIEW_DIR, data_dirs.review_dir(), mode, lambda _l: tick("复盘文件"), stats, "review")
+            _import_files(zf, DEPTH_STORE_DIR, os.path.join(data_dirs.depth_dir(), "store"), mode,
+                          lambda _l: tick("行情数据"), stats, "depth")
+
+            tmp_dir = tempfile.mkdtemp(prefix="backup_import_")
+            db_counts = {}
+            try:
+                for fname in manifest["databases"]:
+                    snap = os.path.join(tmp_dir, fname)
+                    _extract(zf, zf.getinfo(f"{DB_DIR}/{fname}"), snap)
+                    db_counts[fname] = _import_one_db(fname, snap, mode)
+                    tick(fname)
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        _refresh_runtime_state()
+        tick("刷新缓存")
+        return {"mode": mode, "backupPath": backup_path, "manifest": manifest, "files": stats, "databases": db_counts,
+                "credentialsNotice": EXCLUDED_DBS["credentials.db"]}
+    finally:
+        _import_lock.release()

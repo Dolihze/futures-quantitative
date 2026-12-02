@@ -395,9 +395,12 @@ class CopyEngine:
         log_store.add(now, level, msg)      # 同时写入数据库，关闭客户端后不丢
         print(f"[Copy] {msg}")
 
-    def load_saved_logs(self):
-        """启动软件时：清理超过保留期的旧日志，并把最近的日志载入内存供界面展示。"""
-        log_store.purge_old()
+    def load_saved_logs(self, purge=True):
+        """启动软件时：清理超过保留期的旧日志，并把最近的日志载入内存供界面展示。
+
+        purge=False：只重新载入、不清理（导入数据后刷新界面用——清理是启动时的职责，不能把刚导入的日志顺手删掉）。"""
+        if purge:
+            log_store.purge_old()
         entries = [
             {"ts": r["ts"], "time": time.strftime("%H:%M:%S", time.localtime(r["ts"])),
              "level": r["level"], "msg": r["msg"]}
