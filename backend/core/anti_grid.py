@@ -7,8 +7,9 @@
   * 首单价 base = 我方首单的真实成交均价（成交回报未到时退回委托价估计）
   * 加仓：最新价相对 base 每朝有利方向再走 step_ticks 跳加 1 批（累计：base ± step×1, step×2, ...）
   * 止损：最新价朝不利方向到达「持仓均价 - sign × stop_ticks 跳」，全部平仓；加仓后均价移动，止损价随之移动
-  * 收盘：未止损则在 11:30、15:00、23:00 全部平仓（CLOSE_TIMES）。每轮开仓时就算好自己的截止时刻，
-    之后比较「现在 >= 截止时刻」，不依赖恰好落在某一分钟，错过也会在下个轮询补平
+  * 收盘：未止损则在 11:30、15:00 和该品种的夜盘收盘时点全部平仓（多数品种 23:00，有色 01:00，贵金属 / 原油 02:30，
+    没有夜盘的品种没有这一项，国债下午 15:15；取自品种时段表 trading_sessions.close_times，查不到才用 CLOSE_TIMES）。
+    每轮开仓时就算好自己的截止时刻，之后比较「现在 >= 截止时刻」，不依赖恰好落在某一分钟，错过也会在下个轮询补平
   * 平仓一律用涨跌停模拟的市价单；本轮结束后（止损 / 收盘）不再重开，直到对方下一笔新的首笔开仓
   * 停止跟单只是不再开新轮；已有持仓仍由监控线程继续管理（止损 / 收盘）直至平掉
   * 引擎暂停（账号断连等）期间不加仓，止损和收盘平仓仍会尝试
@@ -23,7 +24,8 @@ import math
 import threading
 import time
 
-# 收盘全部平仓的时点（本地时间 HH:MM）。夜盘 23:00 在当晚内，11:30、15:00 在白天
+# 收盘全部平仓的默认时点（本地时间 HH:MM）：查不到品种时段表时的兜底。夜盘 23:00 在当晚内，11:30、15:00 在白天。
+# 正常情况下按品种取（见 close_times_of），各品种夜盘收盘时间不同
 CLOSE_TIMES = ("11:30", "15:00", "23:00")
 
 STEP_TICKS_MIN, STEP_TICKS_MAX = 1, 1000
@@ -107,17 +109,34 @@ def add_trigger(base, tick, sign, step_ticks, level):
     return base + sign * step_ticks * level * tick
 
 
-def next_close_deadline(now_ts):
-    """从 now_ts（时间戳）起，下一个收盘平仓的绝对时刻（时间戳）。
+def close_times_of(symbol=None):
+    """该品种每天的收盘平仓时点 [(时, 分)]。不传品种、或品种时段表查不到 / 出错，退回默认的 CLOSE_TIMES。
+
+    时点取自 trading_sessions.close_times：夜盘收盘按品种（23:00 / 01:00 / 02:30），没有夜盘的品种没有夜盘这一项，
+    国债下午 15:15。夜盘收盘跨零点（01:00 / 02:30）时落在凌晨，排在一天的最前面。"""
+    if symbol:
+        try:
+            from backend.core import trading_sessions   # 延迟导入：本模块不依赖行情库 / 数据库，测试里也不必初始化它
+            times = trading_sessions.close_times(symbol)
+            if times:
+                return times
+        except Exception:   # 时段表读不了不能让实盘平仓失灵：兜底用默认时点
+            pass
+    return [(int(s[:2]), int(s[3:])) for s in CLOSE_TIMES]
+
+
+def next_close_deadline(now_ts, symbol=None):
+    """从 now_ts（时间戳）起，下一个收盘平仓的绝对时刻（时间戳）。symbol 决定用哪个品种的收盘时点。
 
     每一轮在开仓时就确定自己的截止时刻，之后只比较「现在 >= 截止时刻」：
     即使监控线程被下单等待卡住、或错过了那一分钟，下一次轮询仍会补平，不会漏掉收盘平仓。
-    开仓时刻恰好在某个收盘时点之后，就取之后最近的一个（15:01 开的单对应 23:00，23:30 开的单对应次日 11:30）。"""
+    开仓时刻恰好在某个收盘时点之后，就取之后最近的一个（15:01 开的单对应夜盘收盘，夜盘收盘之后开的单对应次日 11:30）。
+    夜盘收盘跨零点（有色 01:00、贵金属 / 原油 02:30）时，21:05 开的单截止在次日凌晨：
+    候选时刻按「今天、明天」两天展开，取其中晚于现在的最早一个，所以凌晨 00:30 开的单会取当天的 01:00 / 02:30。"""
     base = time.localtime(now_ts)
     best = None
     for day_offset in (0, 1):
-        for hhmm in CLOSE_TIMES:
-            h, m = int(hhmm[:2]), int(hhmm[3:])
+        for h, m in close_times_of(symbol):
             t = time.mktime((base.tm_year, base.tm_mon, base.tm_mday + day_offset, h, m, 0, 0, 0, -1))
             if t > now_ts and (best is None or t < best):
                 best = t
@@ -144,7 +163,7 @@ class Round:
         self.add_paused = False           # 连续失败达上限：本轮不再加仓（止损 / 收盘照常）
         self.last_add_try = 0.0           # 上次尝试加仓的时间，用于失败后退避
         self.created = time.time()
-        self.close_deadline = next_close_deadline(self.created)   # 到这一刻仍未止损就全部平仓
+        self.close_deadline = next_close_deadline(self.created, symbol)   # 到这一刻仍未止损就全部平仓（按品种的夜盘收盘时间）
         self.empty_ticks = 0              # 连续几次对账发现账户无持仓（见 AntiGrid._reconcile）
         self.last_fill_ts = 0.0           # 最近一次登记成交（开仓 / 平仓部分成交）的时间，对账要避开这段时间
         # ---- 成交台账：区分「本策略自己的成交」与「外部成交（手动 / 其他策略）」----
@@ -176,7 +195,7 @@ class Round:
         r.level = int(d.get("level") or 0)
         r.entries = [(float(p), int(v)) for p, v in d.get("entries") or []]
         r.created = float(d.get("created") or time.time())
-        r.close_deadline = float(d.get("close_deadline") or next_close_deadline(r.created))
+        r.close_deadline = float(d.get("close_deadline") or next_close_deadline(r.created, r.symbol))
         r.first_fill_ts = d.get("first_fill_ts")
         r.add_paused = bool(d.get("add_paused"))
         r.order_ids = set(d.get("order_ids") or [])

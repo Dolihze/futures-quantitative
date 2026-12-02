@@ -308,9 +308,54 @@ def sorted_strategies() -> list[StrategyDef]:
     return sorted(STRATEGIES.values(), key=lambda s: (s.created, s.id), reverse=True)
 
 
+# ---------------------------------------------------------------------------
+# 轮次：每个连续交易时段开一轮且仅一轮，收盘全部平仓。各品种的开仓 / 收盘时点不同：
+#   商品大多 09:05 / 13:35 / 21:05 开仓，11:30 / 15:00 / 23:00 收盘；有色夜盘 01:00 收，贵金属 / 原油 02:30 收；
+#   没有夜盘的品种没有 21:05 这一轮；中金所股指 09:35 / 13:05 开仓，国债下午 15:15 收盘。
+# 时点全部取自 data/trading_sessions.json 的品种时段表（trading_sessions.round_plan），这里不再写死。
+# K 线时间是结束时间，09:05 即 09:04~09:05 这根 1 分钟线。
+# ---------------------------------------------------------------------------
+class _Rounds:
+    """一个品种的全部轮次，策略用它判断「这根 K 线是不是某一轮的开仓点」和「这一轮到哪根收盘」。"""
+
+    def __init__(self, symbol: str):
+        from backend.core import trading_sessions   # 延迟导入：本模块其余部分不依赖它
+        self.plan = trading_sessions.round_plan(symbol)
+        self.by_open = {r["open"]: r for r in self.plan}
+
+    def at(self, bars: list[dict], i: int) -> Optional[dict]:
+        """bars[i] 恰好是某一轮的开仓点（开盘后第 5 分钟）就返回这一轮，否则 None。"""
+        return self.by_open.get(_hhmm(bars[i]["time"]))
+
+    @staticmethod
+    def is_close(rnd: dict, bars: list[dict], i: int, j: int) -> bool:
+        """bars[j]（j > i）是不是 bars[i] 开出的这一轮的收盘那根。
+
+        日内的轮次直接比 HH:MM。夜盘收盘在次日凌晨（01:00 / 02:30）时，K 线日历日会跨零点，
+        收盘点「00:xx ~ 02:30」要在开仓之后第一次出现、且日历日比开仓那天晚的那根才算，
+        否则 21:05 开的单会被当天 01:00 之前的任何 K 线误平（夜盘开仓当天 21:05 之后不会出现 01:00）。"""
+        t = bars[j]["time"]
+        if _hhmm(t) != rnd["close"]:
+            return False
+        if not rnd["night"]:
+            return True
+        # 夜盘：收盘在 23:xx 当晚（与开仓同一日历日）或跨零点后的次日凌晨（日历日更晚）
+        if rnd["close"] >= "20:00":
+            return t[:10] == bars[i]["time"][:10]
+        return t[:10] > bars[i]["time"][:10]
+
+
+# 策略说明里统一的轮次文案（各策略共用，避免每处都写死 21:05 / 23:00）
+ROUNDS_NOTE = (
+    "夜盘一轮按品种适配：夜盘收盘时间各品种不同（多数 23:00，有色 01:00，贵金属 / 原油 02:30），"
+    "没有夜盘的品种没有 21:05 这一轮；中金所股指日盘 09:30 开盘（09:35 / 13:05 开仓），国债下午 15:15 收盘。"
+)
+ROUNDS_CLOSE_TEXT = (
+    "11:30 / 15:00 / 夜盘收盘时点全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）；"
+    "夜盘收盘按品种：多数 23:00、有色 01:00、贵金属 / 原油 02:30，无夜盘品种无此轮，国债下午轮 15:15"
+)
+
 REV_TP_SL_TICKS = 50  # 反转信号：固定止盈 / 止损（跳）
-# 开仓时点 -> 该轮的收盘平仓时点。K 线时间是结束时间，09:05 即 09:04~09:05 这根 1 分钟线
-REV_ROUNDS = {"09:05": "11:30", "13:35": "15:00", "21:05": "23:00"}
 
 
 @register(
@@ -319,14 +364,15 @@ REV_ROUNDS = {"09:05": "11:30", "13:35": "15:00", "21:05": "23:00"}
     name="反转信号",
     description=(
         f"每天 09:05、13:35、21:05 各开一轮且仅开一轮：该时点出现指标红柱做多、绿柱做空，"
-        f"固定 {REV_TP_SL_TICKS} 跳止盈止损；既未止盈也未止损，则分别在 11:30、15:00、23:00 收盘全部平仓。"
+        f"固定 {REV_TP_SL_TICKS} 跳止盈止损；既未止盈也未止损，则分别在 11:30、15:00、夜盘收盘时点收盘全部平仓。"
+        f"{ROUNDS_NOTE}"
     ),
     category="反转",
     period="1",
     params={
         "开仓时点": "09:05 / 13:35 / 21:05，每轮仅一次，红柱做多、绿柱做空",
         "止盈止损": f"各 {REV_TP_SL_TICKS} 跳",
-        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "收盘平仓": ROUNDS_CLOSE_TEXT,
         "指标": "同花顺反转指标",
     },
     managed=True,
@@ -335,22 +381,22 @@ def strategy_reversal(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> 
     """反转信号：每轮只在开仓时点那一根 K 线检查指标，红柱做多、绿柱做空，没信号则本轮不开仓。
 
     开仓价为该根收盘价；之后逐根检查止盈 / 止损（各 50 跳，同一根同时触及按止损，保守），
-    走到该轮收盘时点（11:30 / 15:00 / 23:00）那根 K 线按收盘价全部平仓；
+    走到该轮收盘时点（按品种：11:30 / 15:00 / 夜盘收盘）那根 K 线按收盘价全部平仓；
     收盘时点之前数据就结束则按最后一根收盘价强平。
     """
     var9, var9l = reversal_indicator(bars)
     n = len(bars)
     tick = ctx.tick_size
     dist = REV_TP_SL_TICKS * tick
+    rounds = _Rounds(ctx.symbol)
     fills: list[dict] = []
     i = 0
     while i < n:
-        open_hhmm = _hhmm(bars[i]["time"])
+        rnd = rounds.at(bars, i)
         base = bars[i]["close"]
-        if open_hhmm not in REV_ROUNDS or not base or base <= 0:
+        if rnd is None or not base or base <= 0:
             i += 1
             continue
-        close_hhmm = REV_ROUNDS[open_hhmm]
         # 旧前端的绿柱判据写成 var9 < -0.1，而 VAR9 恒 >= 0，导致永远不会做空；
         # 图上绿柱画的是 -VAR9，意图是 VAR9 > 0.1，这里按意图修正。
         green = not _isnan(var9[i]) and var9[i] > 0.1
@@ -373,7 +419,7 @@ def strategy_reversal(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> 
                 px = max(tp, b["open"]) if sign > 0 else min(tp, b["open"])
                 exit_idx, exit_price, exit_reason = j, px, "止盈"
                 break
-            if _hhmm(b["time"]) == close_hhmm:
+            if rounds.is_close(rnd, bars, i, j):
                 exit_idx, exit_price, exit_reason = j, b["close"], "收盘平仓"
                 break
         fills.append({
@@ -390,8 +436,7 @@ def strategy_reversal(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> 
 # ---------------------------------------------------------------------------
 # 反网格：顺势加仓（多 / 空两个方向共用同一套逻辑）
 # ---------------------------------------------------------------------------
-# (开仓时点, 收盘平仓时点)：K 线时间是结束时间，09:05 即 09:04~09:05 这根 1 分钟线，用它的收盘价开首单
-GW_ROUNDS = (("09:05", "11:30"), ("13:35", "15:00"), ("21:05", "23:00"))
+# 每轮的开仓 / 收盘时点见 _Rounds（按品种）。K 线时间是结束时间，09:05 即 09:04~09:05 这根 1 分钟线，用它的收盘价开首单
 # 加仓和止损都按「跳」（= 该品种的最小变动价位 tick_size）计，与杠杆 / 保证金率无关。
 # 例：燃料油 1 跳 = 1 元/吨，30 跳 = 30 元；沪金 1 跳 = 0.02 元/克，30 跳 = 0.6 元。
 GW_STEP_TICKS = 30   # 价格相对首单价每朝有利方向走 30 跳加 1 手（累计：30、60、90 跳 …）
@@ -416,8 +461,8 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side, label: str) -> list
     """反网格的共用实现。side='long' 每一笔都开多，side='short' 每一笔都开空，其余逻辑完全一致
     （空头是多头的镜像：有利方向 = 价格下跌，不利方向 = 价格上涨，用 sign 统一表达）。
 
-    side 也可以是函数 side(bars, i) -> 'long' | 'short' | None：每一轮在开仓时点（下标 i）才决定方向，
-    返回 None 表示本轮不开仓（「带判断的反网格策略」用它按前 5 分钟走势定方向）。
+    side 也可以是函数 side(bars, i, rnd) -> 'long' | 'short' | None：每一轮在开仓时点（下标 i）才决定方向，
+    rnd 是这一轮的时点信息；返回 None 表示本轮不开仓（「带判断的反网格策略」用它按前 5 分钟走势定方向）。
 
     按跳计算（1 跳 = ctx.tick_size）：
       加仓价 = 首单价 + sign × 30 跳 × 下一级（累计，第 k 次加仓在首单价 ± 30×k 跳）；
@@ -427,14 +472,14 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side, label: str) -> list
          （开盘已跳空越过止损价则按开盘价）。
       2. 加仓：多头 high / 空头 low 触及加仓价就以该价加 1 手（开盘已跳空越过则按开盘价）；
          一根 K 线走过多级就连续加到位。每次加仓后止损价向有利方向移动，立刻再核对本根 K 线的不利极值。
-      3. 收盘：走到该轮的收盘时点（11:30 / 15:00 / 23:00）那根 K 线，以收盘价全部平仓。
+             3. 收盘：走到该轮的收盘时点（按品种：11:30 / 15:00 / 夜盘收盘）那根 K 线，以收盘价全部平仓。
     同一根 K 线内无法判断涨跌先后，保守地先止损、再加仓；止损后本轮结束，不再重开。
     收盘时点之前数据就结束（缺数据 / 取的区间到此为止）则按最后一根收盘价强平。
     """
     fills: list[dict] = []
     n = len(bars)
     tick = ctx.tick_size
-    close_of = dict(GW_ROUNDS)
+    rounds = _Rounds(ctx.symbol)
 
     def hit_stop(b, stop, sign):
         # 不利方向的极值：多头看最低价，空头看最高价
@@ -454,13 +499,12 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side, label: str) -> list
 
     i = 0
     while i < n:
-        open_hhmm = _hhmm(bars[i]["time"])
+        rnd = rounds.at(bars, i)
         base = bars[i]["close"]
-        if open_hhmm not in close_of or not base or base <= 0:
+        if rnd is None or not base or base <= 0:
             i += 1
             continue
-        close_hhmm = close_of[open_hhmm]
-        round_side = side(bars, i) if callable(side) else side
+        round_side = side(bars, i, rnd) if callable(side) else side
         if round_side is None:   # 本轮不开仓
             i += 1
             continue
@@ -474,7 +518,7 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side, label: str) -> list
             if hit_stop(b, stop, sign):
                 exit_idx, exit_price, exit_reason = j, stop_fill(b, stop, sign), "止损"
                 break
-            at_close = _hhmm(b["time"]) == close_hhmm
+            at_close = rounds.is_close(rnd, bars, i, j)
             stopped = False
             while not at_close:   # 收盘那根 K 线只平仓，不再加仓（否则会在收盘价上加一手又立刻平掉）
                 # 已有 k 手时下一级在首单价有利方向 30×k 跳
@@ -514,8 +558,9 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side, label: str) -> list
     description=(
         f"每天 09:05、13:35、21:05 各开一轮：以该时刻收盘价卖出 1 手空单；价格相对首单价每下跌 {GW_STEP_TICKS} 跳就再加 1 手"
         f"（-{GW_STEP_TICKS} 跳加第 2 手，-{GW_STEP_TICKS * 2} 跳加第 3 手，以此类推），越赚越加。"
-        f"持仓均价朝不利方向（上涨）{GW_STOP_TICKS} 跳时全部平仓止损；未止损则分别在 11:30、15:00、23:00 收盘全部平仓。"
+        f"持仓均价朝不利方向（上涨）{GW_STOP_TICKS} 跳时全部平仓止损；未止损则分别在 11:30、15:00、夜盘收盘时点收盘全部平仓。"
         "与「反网格策略（多）」逻辑完全一致，只是每一笔都开空。每轮只做一次，止损后本时段不再开仓；每笔加仓单独记一笔成交。"
+        f"{ROUNDS_NOTE}"
     ),
     category="加仓",
     period="1",
@@ -524,7 +569,7 @@ def _anti_grid(bars: list[dict], ctx: StrategyContext, side, label: str) -> list
         "加仓规则": f"价格相对首单价每下跌 {GW_STEP_TICKS} 跳加 1 手（累计）：-{GW_STEP_TICKS} 跳第 2 手、-{GW_STEP_TICKS * 2} 跳第 3 手 …",
         "止损": f"持仓均价上涨 {GW_STOP_TICKS} 跳，全部平仓（加仓后均价下移，止损价随之下移）",
         "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
-        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "收盘平仓": ROUNDS_CLOSE_TEXT,
         "手数": "首单及每次加仓固定 1 手（不使用页面的「每笔手数」）",
     },
     managed=True,
@@ -541,8 +586,9 @@ def strategy_anti_grid_short(bars: list[dict], ctx: StrategyContext, lots: int =
     description=(
         f"每天 09:05、13:35、21:05 各开一轮：以该时刻收盘价买入 1 手多单；价格相对首单价每上涨 {GW_STEP_TICKS} 跳就再加 1 手"
         f"（+{GW_STEP_TICKS} 跳加第 2 手，+{GW_STEP_TICKS * 2} 跳加第 3 手，以此类推），越赚越加。"
-        f"持仓均价朝不利方向（下跌）{GW_STOP_TICKS} 跳时全部平仓止损；未止损则分别在 11:30、15:00、23:00 收盘全部平仓。"
+        f"持仓均价朝不利方向（下跌）{GW_STOP_TICKS} 跳时全部平仓止损；未止损则分别在 11:30、15:00、夜盘收盘时点收盘全部平仓。"
         "每轮只做一次，止损后本时段不再开仓；每笔加仓单独记一笔成交。"
+        f"{ROUNDS_NOTE}"
     ),
     category="加仓",
     period="1",
@@ -551,7 +597,7 @@ def strategy_anti_grid_short(bars: list[dict], ctx: StrategyContext, lots: int =
         "加仓规则": f"价格相对首单价每上涨 {GW_STEP_TICKS} 跳加 1 手（累计）：+{GW_STEP_TICKS} 跳第 2 手、+{GW_STEP_TICKS * 2} 跳第 3 手 …",
         "止损": f"持仓均价下跌 {GW_STOP_TICKS} 跳，全部平仓（加仓后均价上移，止损价随之上移）",
         "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
-        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "收盘平仓": ROUNDS_CLOSE_TEXT,
         "手数": "首单及每次加仓固定 1 手（不使用页面的「每笔手数」）",
     },
     managed=True,
@@ -561,24 +607,24 @@ def strategy_anti_grid_long(bars: list[dict], ctx: StrategyContext, lots: int = 
     return _anti_grid(bars, ctx, "long", "反网格多")
 
 
-# 带判断的网格：每轮开仓时点 -> 该轮第一根 K 线（开盘后第 1 分钟，K 线时间是结束时间）
-JG_FIRST_BAR = {"09:05": "09:01", "13:35": "13:31", "21:05": "21:01"}
+def _first_bar_index(bars: list[dict], i: int, rnd: dict) -> Optional[int]:
+    """这一轮第一根 1 分钟线（开盘后第 1 分钟，K 线时间是结束时间）的下标；找不到返回 None。
+    它就在开仓 K 线（第 5 分钟）之前的 4 根以内、同一个日历日（夜盘 21:xx 与日盘不会跨日混）。"""
+    day = bars[i]["time"][:10]
+    for k in range(i, max(i - 5, -1), -1):
+        if bars[k]["time"][:10] == day and _hhmm(bars[k]["time"]) == rnd["first"]:
+            return k
+    return None
 
 
-def _judged_side(bars: list[dict], i: int) -> Optional[str]:
+def _judged_side(bars: list[dict], i: int, rnd: dict) -> Optional[str]:
     """按开盘后前 5 分钟自身的走势定方向：开仓时点那根 K 线的收盘价 对比 该轮第一根 K 线的开盘价
     （1 分钟线：09:01 这根的开盘价 = 开盘价，09:05 这根的收盘价 = 开盘后 5 分钟末的价格）。
     上涨 -> 'short'（做空），下跌 -> 'long'（做多），持平 / 找不到第一根 K 线 -> None（本轮不开仓）。
+    rnd 是这一轮的时点（_Rounds.at 的返回值），第一根 K 线随品种而变（股指 09:31 / 13:01）。
     """
-    first_hhmm = JG_FIRST_BAR.get(_hhmm(bars[i]["time"]))
-    if first_hhmm is None:
-        return None
-    day = bars[i]["time"][:10]
-    first = None
-    for k in range(i, max(i - 5, -1), -1):   # 第一根就在开仓 K 线之前的 4 根以内
-        if bars[k]["time"][:10] == day and _hhmm(bars[k]["time"]) == first_hhmm:
-            first = bars[k]
-            break
+    k = _first_bar_index(bars, i, rnd)
+    first = bars[k] if k is not None else None
     if first is None or not first["open"] or first["open"] <= 0:
         return None
     last = bars[i]["close"]
@@ -597,7 +643,8 @@ def _judged_side(bars: list[dict], i: int) -> Optional[str]:
         "每天 09:05、13:35、21:05 各开一轮：先看开盘后前 5 分钟的走势（该轮第一根 1 分钟线开盘价 → 09:05 / 13:35 / 21:05 收盘价）："
         "上涨则做空，下跌则做多，持平则本轮不开仓；开仓后加仓 / 止损 / 收盘平仓规则与「反网格策略」完全一致——"
         f"首单 1 手，价格相对首单价每朝有利方向走 {GW_STEP_TICKS} 跳加 1 手；持仓均价朝不利方向 {GW_STOP_TICKS} 跳全部止损；"
-        "未止损则分别在 11:30、15:00、23:00 收盘全部平仓。每轮只做一次，止损后本时段不再开仓；每笔加仓单独记一笔成交。"
+        "未止损则分别在 11:30、15:00、夜盘收盘时点收盘全部平仓。每轮只做一次，止损后本时段不再开仓；每笔加仓单独记一笔成交。"
+        f"{ROUNDS_NOTE}"
     ),
     category="加仓",
     period="1",
@@ -607,7 +654,7 @@ def _judged_side(bars: list[dict], i: int) -> Optional[str]:
         "加仓规则": f"价格相对首单价每朝有利方向走 {GW_STEP_TICKS} 跳加 1 手（累计）",
         "止损": f"持仓均价朝不利方向走 {GW_STOP_TICKS} 跳，全部平仓（加仓后止损价随均价移动）",
         "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
-        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "收盘平仓": ROUNDS_CLOSE_TEXT,
         "手数": "首单及每次加仓固定 1 手（不使用页面的「每笔手数」）",
     },
     managed=True,
@@ -633,25 +680,24 @@ def _grid_mean_revert(bars: list[dict], ctx: StrategyContext, side, label: str) 
       1. 止盈：先判。多头 high / 空头 low 触及止盈价，就按止盈价全部平仓（开盘已跳空越过则按开盘价）。
       2. 加仓：多头 low / 空头 high 触及加仓价就以该价加 1 手（开盘已跳空越过则按开盘价）；
          一根 K 线走过多级就连续加到位。
-      3. 收盘：走到该轮的收盘时点（11:30 / 15:00 / 23:00）那根 K 线，以收盘价全部平仓。
+       3. 收盘：走到该轮的收盘时点（按品种：11:30 / 15:00 / 夜盘收盘）那根 K 线，以收盘价全部平仓。
     同一根 K 线内无法判断涨跌先后，保守地先止盈、再加仓：止盈只按「这根 K 线开始时」的均价判，
     本根 K 线上刚加的仓不参与本根的止盈判断（要等下一根，不假设价格加完仓又立刻回到新均价的止盈位）。
     没有止损：收盘前不利方向走多远都继续加仓、持有到止盈或收盘。数据在收盘时点之前结束则按最后一根收盘价强平。
-    side 与 _anti_grid 相同：固定方向，或函数 side(bars, i) -> 'long' | 'short' | None（None = 本轮不开仓）。
+    side 与 _anti_grid 相同：固定方向，或函数 side(bars, i, rnd) -> 'long' | 'short' | None（None = 本轮不开仓）。
     """
     fills: list[dict] = []
     n = len(bars)
     tick = ctx.tick_size
-    close_of = dict(GW_ROUNDS)
+    rounds = _Rounds(ctx.symbol)
     i = 0
     while i < n:
-        open_hhmm = _hhmm(bars[i]["time"])
+        rnd = rounds.at(bars, i)
         base = bars[i]["close"]
-        if open_hhmm not in close_of or not base or base <= 0:
+        if rnd is None or not base or base <= 0:
             i += 1
             continue
-        close_hhmm = close_of[open_hhmm]
-        round_side = side(bars, i) if callable(side) else side
+        round_side = side(bars, i, rnd) if callable(side) else side
         if round_side is None:
             i += 1
             continue
@@ -674,7 +720,7 @@ def _grid_mean_revert(bars: list[dict], ctx: StrategyContext, side, label: str) 
             if tp_hit(b, tp):
                 exit_idx, exit_price, exit_reason = j, tp_fill(b, tp), "止盈"
                 break
-            at_close = _hhmm(b["time"]) == close_hhmm
+            at_close = rounds.is_close(rnd, bars, i, j)
             while not at_close:   # 收盘那根 K 线只平仓，不再加仓
                 trigger = base - sign * JM_STEP_TICKS * tick * len(entries)
                 adverse = b["low"] <= trigger if sign > 0 else b["high"] >= trigger
@@ -709,7 +755,8 @@ def _grid_mean_revert(bars: list[dict], ctx: StrategyContext, side, label: str) 
         "每天 09:05、13:35、21:05 各开一轮且仅一轮：先看开盘后前 5 分钟的走势（该轮第一根 1 分钟线开盘价 → 09:05 / 13:35 / 21:05 收盘价）："
         "上涨则做空，下跌则做多，持平则本轮不开仓。首单 1 手；价格相对首单价每朝不利方向走 "
         f"{JM_STEP_TICKS} 跳加 1 手（累计，不设上限）；持仓均价朝有利方向走 {JM_TP_TICKS} 跳全部止盈；"
-        "未止盈则分别在 11:30、15:00、23:00 收盘全部平仓。没有止损；每笔加仓单独记一笔成交。"
+        "未止盈则分别在 11:30、15:00、夜盘收盘时点收盘全部平仓。没有止损；每笔加仓单独记一笔成交。"
+        f"{ROUNDS_NOTE}"
     ),
     category="加仓",
     period="1",
@@ -720,7 +767,7 @@ def _grid_mean_revert(bars: list[dict], ctx: StrategyContext, side, label: str) 
         "止盈": f"持仓均价朝有利方向走 {JM_TP_TICKS} 跳，全部平仓（加仓后均价下移 / 上移，止盈价随之移动）",
         "止损": "不设止损",
         "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
-        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "收盘平仓": ROUNDS_CLOSE_TEXT,
         "手数": "首单及每次加仓固定 1 手（不使用页面的「每笔手数」）",
     },
     managed=True,
@@ -737,9 +784,8 @@ OC_MAX_DROP_TICKS = 50    # 第一个 5 分钟的最低点相对昨收，最多�
 OC_PULL_TICKS = 30        # 第 5 分钟收盘价相对最低点至少拉起这么多跳（含）才买入
 OC_TP_TICKS = 100         # 止盈：从最低点起涨满这么多跳（含）
 OC_SL_TICKS = 20          # 止损：从买入价起亏这么多跳（含）
-# 每轮：开仓时点（第 5 分钟收盘）-> (第一根 1 分钟线时间, 收盘平仓时点)。K 线时间是结束时间：
+# 每轮的第一根 1 分钟线 / 开仓时点 / 收盘时点见 _Rounds。K 线时间是结束时间：
 # 09:01 = 09:00~09:01 这根（真正的开盘后第 1 分钟）；09:00 那根只是 08:59 集合竞价的单个 tick，不算
-OC_ROUNDS = {"09:05": ("09:01", "11:30"), "13:35": ("13:31", "15:00"), "21:05": ("21:01", "23:00")}
 
 
 def _trading_day_of_bar(time_str: str) -> str:
@@ -756,25 +802,30 @@ def _trading_day_of_bar(time_str: str) -> str:
     return d.isoformat()
 
 
-def _prev_close(bars: list[dict], first_idx: int) -> Optional[float]:
+def _prev_close(bars: list[dict], first_idx: int, rounds: "_Rounds") -> Optional[float]:
     """昨收：这一轮所属交易日【之前】，最后一个日盘交易时段里最后一笔成交的收盘价。
 
-    行情数据里没有交易所公布的昨收 / 昨结算，用「上一个交易日 15:00 收盘」代替（和结算价会差几跳）。
-    三个轮次用同一个口径——都是上一个交易日日盘收盘：
-      09:05 轮：前一个交易日的日盘（跳过前一晚的夜盘，它属于今天这个交易日）；
-      13:35 轮：同样是前一个交易日的日盘收盘，而不是今天上午 11:30 的价格；
-      21:05 轮：夜盘属于下一个交易日，昨收就是当天日盘 15:00 的收盘。
-    只认「有成交量」且落在日盘时段（09:01 ~ 15:00）内的 K 线：09:00 是 08:59 集合竞价的单点、
-    15:01 是收盘集合竞价的 1~4 手尾笔（会和 15:00 的收盘差几跳），都不能当收盘。
+    行情数据里没有交易所公布的昨收 / 昨结算，用「上一个交易日日盘收盘」代替（和结算价会差几跳）。
+    每个轮次用同一个口径——都是上一个交易日日盘收盘：
+      日盘轮（09:05 / 13:35）：前一个交易日的日盘（跳过前一晚的夜盘，它属于今天这个交易日）；
+        13:35 轮同样是前一个交易日的日盘收盘，而不是今天上午 11:30 的价格；
+      夜盘轮（21:05）：夜盘属于下一个交易日，昨收就是当天日盘收盘（15:00，国债 15:15）。
+    只认「有成交量」且落在日盘时段（第一轮开盘后第 1 分钟 ~ 最后一轮收盘）内的 K 线：
+    开盘前那一根（商品 09:00，股指 / 国债 09:30）是集合竞价的单点、收盘后 1~4 手的尾笔
+    （商品 15:01，国债 15:16）会和收盘价差几跳，都不能当收盘。夜盘 K 线一律不算（含跨零点的凌晨段）。
     找不到（数据从这个轮次才开始）返回 None，该轮不交易。
     """
     first = bars[first_idx]
     round_day = _trading_day_of_bar(first["time"])           # 这一轮所属的交易日
+    day_rounds = [r for r in rounds.plan if not r["night"]]
+    if not day_rounds:
+        return None
+    day_from, day_to = day_rounds[0]["first"], day_rounds[-1]["close"]
     for k in range(first_idx - 1, -1, -1):
         b = bars[k]
         hhmm = _hhmm(b["time"])
-        if not b.get("volume") or not ("09:01" <= hhmm <= "15:00"):
-            continue                                          # 夜盘 / 0 成交平线 / 15:01 尾笔
+        if not b.get("volume") or not (day_from <= hhmm <= day_to):
+            continue                                          # 夜盘 / 0 成交平线 / 收盘后尾笔
         # 夜盘轮：日盘属于同一个日历日但交易日是「当天」，而该轮所属交易日是「次日」，所以直接取到的就是当天日盘；
         # 日盘轮：必须是更早的交易日，今天上午的日盘（13:35 轮前面的 11:30）不算昨收
         if _trading_day_of_bar(b["time"]) < round_day:
@@ -790,7 +841,8 @@ def _prev_close(bars: list[dict], first_idx: int) -> Optional[float]:
         f"先看昨天收盘价：这 5 分钟内必须先往下走，且最低点比昨收低不超过 {OC_MAX_DROP_TICKS} 跳（≤ {OC_MAX_DROP_TICKS} 跳）；"
         f"然后 5 分钟收 K 时，若收盘价比这 5 分钟的最低点拉起超过 {OC_PULL_TICKS} 跳（≥ {OC_PULL_TICKS} 跳）则买入 1 手多单；"
         f"买入后从最低点涨满 {OC_TP_TICKS} 跳（≥ {OC_TP_TICKS} 跳）止盈，从买入价亏 {OC_SL_TICKS} 跳止损；"
-        "未止盈也未止损，则分别在 11:30、15:00、23:00 收盘全部平仓。每轮只做一次，不满足条件本轮不开仓。"
+        "未止盈也未止损，则分别在 11:30、15:00、夜盘收盘时点收盘全部平仓。每轮只做一次，不满足条件本轮不开仓。"
+        f"{ROUNDS_NOTE}"
     ),
     category="追涨",
     period="1",
@@ -803,7 +855,7 @@ def _prev_close(bars: list[dict], first_idx: int) -> Optional[float]:
         "同一根同时触及": "按止损（保守）",
         "昨收": "上一个交易日日盘最后一笔成交的价格（行情里没有交易所昨收字段，用它代替）",
         "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
-        "收盘平仓": "11:30 / 15:00 / 23:00 全部平仓（依次对应 09:05 / 13:35 / 21:05 的轮次）",
+        "收盘平仓": ROUNDS_CLOSE_TEXT,
         "手数": "固定 1 手（不使用页面的「每笔手数」）",
     },
     managed=True,
@@ -817,35 +869,28 @@ def strategy_open_chase_long(bars: list[dict], ctx: StrategyContext, lots: int =
       3. 必须先下探：low < 昨收，且 昨收 − low ≤ 50 跳；
       4. 买入：第 5 根收盘价 − low ≥ 30 跳，按这根收盘价买入；
       5. 之后逐根检查：先止损（价 ≤ 买入价 − 20 跳，跳空越过按开盘价），再止盈（价 ≥ low + 100 跳，跳空越过按开盘价）；
-         同一根里无法判断先后，保守先止损；走到收盘点（11:30 / 15:00 / 23:00）那根按收盘价平仓；
-         数据在收盘点之前结束则按最后一根收盘价强平。
+          同一根里无法判断先后，保守先止损；走到收盘点（按品种：11:30 / 15:00 / 夜盘收盘）那根按收盘价平仓；
+          数据在收盘点之前结束则按最后一根收盘价强平。
     """
     n = len(bars)
     tick = ctx.tick_size
     eps = tick * 1e-6                       # 浮点容差：0.02 之类的 tick 做乘除会有尾巴，边界上的「≥ / ≤」不能被它误判
+    rounds = _Rounds(ctx.symbol)
     fills: list[dict] = []
     i = 0
     while i < n:
-        open_hhmm = _hhmm(bars[i]["time"])
-        rnd = OC_ROUNDS.get(open_hhmm)
+        rnd = rounds.at(bars, i)
         if rnd is None:
             i += 1
             continue
-        first_hhmm, close_hhmm = rnd
-        day = bars[i]["time"][:10]
-        # 第一根 1 分钟线：就在第 5 分钟线之前的 4 根以内、同一个日历日（夜盘 21:xx 与日盘不会跨日混）
-        first_idx = None
-        for k in range(i, max(i - 5, -1), -1):
-            if bars[k]["time"][:10] == day and _hhmm(bars[k]["time"]) == first_hhmm:
-                first_idx = k
-                break
+        first_idx = _first_bar_index(bars, i, rnd)
         if first_idx is None:
             i += 1
             continue
         window = bars[first_idx:i + 1]
         low = min(b["low"] for b in window)
         buy = bars[i]["close"]
-        prev = _prev_close(bars, first_idx)
+        prev = _prev_close(bars, first_idx, rounds)
         if prev is None or not buy or buy <= 0 or not low or low <= 0:
             i += 1
             continue
@@ -865,7 +910,7 @@ def strategy_open_chase_long(bars: list[dict], ctx: StrategyContext, lots: int =
             if b["high"] >= tp - eps:                     # 跳空高开越过止盈价按开盘价
                 exit_idx, exit_price, exit_reason = j, max(tp, b["open"]), "止盈"
                 break
-            if _hhmm(b["time"]) == close_hhmm:
+            if rounds.is_close(rnd, bars, i, j):
                 exit_idx, exit_price, exit_reason = j, b["close"], "收盘平仓"
                 break
         fills.append({

@@ -68,7 +68,9 @@ def test_registered_as_managed_one_minute_strategy_and_listed_first():
 
 def test_constants_match_the_spec():
     assert (be.OC_MAX_DROP_TICKS, be.OC_PULL_TICKS, be.OC_TP_TICKS, be.OC_SL_TICKS) == (50, 30, 100, 20)
-    assert be.OC_ROUNDS == {"09:05": ("09:01", "11:30"), "13:35": ("13:31", "15:00"), "21:05": ("21:01", "23:00")}
+    # 燃料油：三轮（开仓 / 首根 / 收盘）与原来写死的一致；各品种的差异见 tests/test_rounds_by_product.py
+    assert [(r["open"], r["first"], r["close"]) for r in be._Rounds("FU2611").plan] == [
+        ("09:05", "09:01", "11:30"), ("13:35", "13:31", "15:00"), ("21:05", "21:01", "23:00")]
 
 
 # ---------------------------------------------------------------------------

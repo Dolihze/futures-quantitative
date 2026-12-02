@@ -231,3 +231,63 @@ def remap_trades(trades, old_bars, new_bars):
             continue
         out.append({**t, 'entryIndex': e, 'exitIndex': x})
     return out, hidden
+
+
+# ---------------------------------------------------------------------------
+# 量化回测的「轮次」：每个连续交易时段开一轮，收盘全部平仓
+# ---------------------------------------------------------------------------
+ROUND_OPEN_MINUTES = 5    # 开仓时点 = 该轮开盘后第 5 分钟收盘（K 线 time 是结束时间，09:00 开盘 -> 09:05）
+ROUND_GAP_MINUTES = 15    # 相邻两个时段的间隔不超过它视为同一轮（早盘一 10:15 -> 早盘二 10:30 的小节休息）
+
+
+def _fmt_hm(minutes):
+    """从 0 点起算的分钟数 -> 'HH:MM'（跨零点取模，夜盘 02:30 的 1590 -> '02:30'）。"""
+    m = minutes % 1440
+    return f'{m // 60:02d}:{m % 60:02d}'
+
+
+def round_plan(symbol):
+    """品种每天要开的几轮：[{'open', 'first', 'close', 'night'}, ...]，按一个交易日里的先后排列。
+
+    量化策略统一的「每轮」逻辑：每个连续交易时段（小节休息不算断开）各开一轮且仅一轮——
+      * first：这一轮开盘后第 1 分钟的 K 线（K 线 time 是结束时间，09:00 开盘 -> '09:01'）；
+      * open ：开盘后第 5 分钟的 K 线（'09:05'），在它收盘时判断并开仓；
+      * close：这一轮最后的收盘时点，未止盈 / 止损就在这根 K 线的收盘价全部平仓；
+      * night：True 表示夜盘这一轮（open 在 21:xx，属于下一个交易日）；close 可能在次日凌晨（01:00 / 02:30）。
+    各品种的差异全部来自 data/trading_sessions.json 的时段表：
+      商品大多数 21:05 开夜盘、23:00 收；有色 01:00 收；贵金属 / 原油 02:30 收；没有夜盘的品种没有夜盘这一轮；
+      中金所股指日盘 09:30 开（09:35 开仓）；国债下午 15:15 收。
+    open / first / close 都是 'HH:MM'，由策略拿 K 线时间的 [11:16] 去比。
+    """
+    sessions = get_template(symbol)['sessions']
+    merged = []   # 合并小节休息之后的连续时段：[开盘分钟, 收盘分钟(夜盘跨零点 > 1440), 是否夜盘]
+    for s in sessions:
+        night = s['key'] == 'night'
+        if merged and not night and not merged[-1][2] and s['start'] - merged[-1][1] <= ROUND_GAP_MINUTES:
+            merged[-1][1] = s['end']
+        else:
+            merged.append([s['start'], s['end'], night])
+    plan = []
+    for start, end, night in merged:
+        plan.append({
+            'first': _fmt_hm(start + 1),
+            'open': _fmt_hm(start + ROUND_OPEN_MINUTES),
+            'close': _fmt_hm(end),
+            'night': night,
+        })
+    # 一个交易日里的顺序：日盘先、夜盘最后（夜盘属于下一个交易日，但同一天里它是最后开的那一轮）
+    plan.sort(key=lambda r: r['night'])
+    return plan
+
+
+def close_times(symbol):
+    """品种每天的收盘平仓时点 [(hh, mm)]，按一天里的先后排列（夜盘跨零点的收盘排在凌晨，如 02:30）。
+
+    实盘跟单按它算每一轮的截止时刻：没有夜盘的品种没有 23:00 这一项，有色是 01:00，贵金属 / 原油是 02:30，
+    国债下午是 15:15。小节休息（早盘一 10:15）不算收盘，只有连续时段的最后收盘才算（round_plan 的 close）。
+    """
+    out = set()
+    for r in round_plan(symbol):
+        hh, mm = r['close'].split(':')
+        out.add((int(hh), int(mm)))
+    return sorted(out)

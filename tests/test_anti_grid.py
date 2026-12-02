@@ -1056,6 +1056,69 @@ def test_close_at_each_session_end(fake, monkeypatch, opened, expect_close):
     assert g.status() == []
 
 
+@pytest.mark.parametrize("symbol,opened,expect_close", [
+    # 沪金夜盘 02:30 收：21:05 开的单截止在次日凌晨 02:30，不是 23:00
+    ("au2612", "2026-11-30 21:05:00", "2026-12-01 02:30:00"),
+    ("au2612", "2026-12-01 00:30:00", "2026-12-01 02:30:00"),     # 凌晨开的单取当天的 02:30
+    ("au2612", "2026-12-01 02:31:00", "2026-12-01 11:30:00"),     # 夜盘收盘之后只能等次日早盘
+    ("sc2612", "2026-11-30 21:05:00", "2026-12-01 02:30:00"),
+    # 沪铜夜盘 01:00 收
+    ("cu2612", "2026-11-30 21:05:00", "2026-12-01 01:00:00"),
+    ("cu2612", "2026-12-01 01:01:00", "2026-12-01 11:30:00"),
+    # 螺纹钢 23:00 收（和原来一致）
+    ("rb2610", "2026-11-30 21:05:00", "2026-11-30 23:00:00"),
+    # 没有夜盘的品种：15:00 之后直接等次日 11:30，没有 23:00
+    ("lh2701", "2026-11-30 15:01:00", "2026-12-01 11:30:00"),
+    ("lh2701", "2026-11-30 13:35:00", "2026-11-30 15:00:00"),
+    # 股指日盘 15:00、国债下午 15:15
+    ("IF2606", "2026-11-30 13:05:00", "2026-11-30 15:00:00"),
+    ("T2606", "2026-11-30 13:05:00", "2026-11-30 15:15:00"),
+    ("T2606", "2026-11-30 15:16:00", "2026-12-01 11:30:00"),
+])
+def test_next_close_deadline_follows_the_products_night_close(symbol, opened, expect_close):
+    assert ag.next_close_deadline(_ts(opened), symbol) == _ts(expect_close), (symbol, opened)
+
+
+def test_next_close_deadline_without_symbol_keeps_the_default_times():
+    # 不传品种（旧调用方式）：沿用 11:30 / 15:00 / 23:00
+    assert ag.next_close_deadline(_ts("2026-11-30 15:01:00")) == _ts("2026-11-30 23:00:00")
+    assert ag.close_times_of(None) == [(11, 30), (15, 0), (23, 0)]
+
+
+def test_close_times_fall_back_to_default_when_session_table_unavailable(monkeypatch):
+    from backend.core import trading_sessions
+
+    def boom(symbol):
+        raise RuntimeError("时段表读取失败")
+    monkeypatch.setattr(trading_sessions, "close_times", boom)
+    # 读不了时段表不能让实盘平仓失灵：退回默认时点
+    assert ag.close_times_of("au2612") == [(11, 30), (15, 0), (23, 0)]
+
+
+def test_round_deadline_uses_the_contracts_product(fake, monkeypatch):
+    """实盘一轮：沪金 21:05 开仓，截止 02:30；23:00 过了仍不平仓，02:30 才平。"""
+    monkeypatch.setattr(ag.time, "time", lambda: _ts("2026-11-30 21:05:00"))
+    g, _, _ = make_grid(fake)
+    g.on_signal(sig(symbol="au2612"), "open_long")
+    r = list(g.rounds.values())[0]
+    assert r.close_deadline == _ts("2026-12-01 02:30:00")
+    sent = len(fake.sent)
+    monkeypatch.setattr(ag.time, "time", lambda: _ts("2026-11-30 23:30:00"))
+    g._tick()
+    assert all(s[1] != "close_long" for s in fake.sent[sent:])     # 23:00 不是金的收盘，仍持仓
+    monkeypatch.setattr(ag.time, "time", lambda: _ts("2026-12-01 02:30:00") + 2)
+    g._tick()
+    assert fake.sent[-1][1] == "close_long" and g.status() == []
+
+
+def test_restored_round_without_deadline_uses_the_contracts_product(fake):
+    """旧库里没存 close_deadline 的轮次，恢复时按合约品种补算，不是一律 23:00。"""
+    r = ag.Round.from_dict("au2612.SHFE", 1, {
+        "symbol": "au2612", "step_ticks": 30, "stop_ticks": 50, "volume": 1, "tick": 0.02,
+        "created": _ts("2026-11-30 21:05:00"), "entries": [[1000.0, 1]]})
+    assert r.close_deadline == _ts("2026-12-01 02:30:00")
+
+
 def test_close_never_exceeds_available(fake):
     g, _, _ = make_grid(fake)
     g.on_signal(sig(), "open_long")

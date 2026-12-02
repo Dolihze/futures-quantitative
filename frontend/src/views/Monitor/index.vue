@@ -179,7 +179,7 @@
                            :label="`${p.label}（${p.value}）`" />
               </el-select>
             </el-form-item>
-            <p class="hint">未止损则在 11:30、15:00、23:00 全部平仓。</p>
+            <p class="hint">未止损则在 11:30、15:00 和该品种的夜盘收盘时点（多数 23:00，有色 01:00，贵金属 / 原油 02:30，无夜盘品种没有这一项）全部平仓。</p>
           </el-form>
 
           <template #footer>
@@ -754,7 +754,7 @@ const handleStart = async () => {
 // 软件重启后从数据库恢复、已被接管的反网格持仓（仍在持仓中的）
 const restoredRounds = computed(() => (status.value?.anti_grid_rounds || []).filter((r) => r.restored && r.volume > 0))
 
-// 停止跟单只是不再开新轮；反网格已有的持仓仍由止损 / 收盘规则（11:30、15:00、23:00）管理，直至平仓
+// 停止跟单只是不再开新轮；反网格已有的持仓仍由止损 / 收盘规则（11:30、15:00、该品种夜盘收盘时点）管理，直至平仓
 const gridHoldingRounds = () => (status.value?.anti_grid_rounds || []).filter((r) => r.volume > 0)
 
 const handleStop = async () => {

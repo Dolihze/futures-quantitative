@@ -176,7 +176,7 @@
             </el-popover>
           </div>
         </div>
-        <!-- 该品种的交易时段（日盘 / 夜盘收盘时间各品种不同）；日线不分时段，不显示 -->
+        <!-- 该品种的交易时段（夜盘收盘时间随品种而变）；日线不显示 -->
         <div v-if="fileInfo && sessionText && period !== 1440" class="depth-sessions" :title="sessionText">{{ sessionText }}</div>
 
         <div class="depth-body">
@@ -270,7 +270,7 @@ const fileInfo = ref(null)        // { depthId, filename, symbol, name, tickCoun
 const period = ref(1)
 const day = ref('')
 const bars = ref([])
-const sessions = ref(null)         // 当前合约品种的交易时段（后端随 K 线返回），用于按日盘 / 夜盘分段渲染
+const sessions = ref(null)         // 当前合约品种的交易时段（后端随 K 线返回）
 const sessionText = computed(() => sessionSummary(sessions.value))
 const klineLoading = ref(false)
 

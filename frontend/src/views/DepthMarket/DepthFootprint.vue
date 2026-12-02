@@ -324,7 +324,7 @@ function draw() {
     ctx.lineTo(x + 0.5, yLow)
     ctx.stroke()
 
-    // 列分隔线：下一根是新时段的第一根（夜盘 / 早盘 / 午盘切换）时画成醒目的分界线
+    // 列分隔线：下一根是新时段的第一根时画成加粗的分界线
     const brk = sessionBreakAt.get(i + 1)
     ctx.strokeStyle = brk ? c.divider : c.axisLine
     ctx.lineWidth = brk ? 2 : 1

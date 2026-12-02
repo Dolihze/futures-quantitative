@@ -150,7 +150,7 @@ function buildOption(c) {
       {
         name: 'K线', type: 'candlestick', xAxisIndex: 0, yAxisIndex: 0, data: candle,
         itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN },
-        // 交易时段分界（夜盘 / 早盘 / 午盘…）；选中 K 线的高亮线在 applySelection 里合并进同一个 markLine
+        // 时段分界线；选中 K 线的高亮线在 applySelection 里合并进同一个 markLine
         markLine: { silent: true, symbol: 'none', animation: false, data: sessionMarkLines(bars, props.sessions, c) }
       },
       { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: vols, barMaxWidth: 12 },
