@@ -631,11 +631,14 @@ def summary(td: TickData) -> dict:
 # 多文件合并：同一个合约的多个 CSV（比如每个交易日一个文件）合成一条时间线
 # ---------------------------------------------------------------------------
 def _session_keys(td: TickData) -> np.ndarray:
-    """每个 tick 的去重键「交易日|N 或 D」：N = 夜盘（>= 20:00，或跨零点的凌晨 < 03:00），D = 日盘。
-    夜盘归下一交易日，所以同一交易日的夜盘和日盘可能分别落在相邻两个文件里，必须分开去重。"""
+    """每个 tick 的去重键「交易日|N / T / D」：
+    N = 夜盘前半段（>= 20:00，到 24:00 前），T = 夜盘跨零点的凌晨尾段（< 03:00，黄金/白银到 02:30、有色到 01:00），D = 日盘。
+    夜盘归下一交易日，同一交易日的夜盘前半段、凌晨尾段、日盘可能分别落在相邻的几个文件里
+    （文件按自然日切分：前一天文件含 21:00~24:00，后一天文件含 00:00~02:30 + 日盘），
+    三段是互补而不是重复，必须分开去重；尾段若和前半段共用同一个键，tick 少的那一段会被整段丢掉。"""
     hours = pd.to_datetime(td.ts, unit='ms').hour
-    night = (hours >= 20) | (hours < 3)
-    return np.char.add(np.char.add(td.day.astype(str), '|'), np.where(night, 'N', 'D'))
+    seg = np.where(hours >= 20, 'N', np.where(hours < 3, 'T', 'D'))
+    return np.char.add(np.char.add(td.day.astype(str), '|'), seg)
 
 
 def merge(parts: list) -> TickData:

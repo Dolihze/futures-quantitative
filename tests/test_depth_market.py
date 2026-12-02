@@ -339,6 +339,25 @@ def test_merge_keeps_night_session_split_across_files():
     assert not any("重复出现" in w for w in m.warnings)  # 互补，不算重复
 
 
+def test_merge_keeps_night_tail_after_midnight_split_across_files():
+    # 黄金/白银夜盘到次日 02:30：文件按自然日切，同一个夜盘被切成两段——
+    # 文件 A 末尾 9-21 21:00~24:00（>= 20:00 平移，归交易日 9-22），文件 B 开头 9-22 00:00~02:30（< 20:00 不平移，交易日也是 9-22）。
+    # 两段交易日相同，但分别是夜盘前半段 / 凌晨尾段，互补而不是重复；
+    # 前半段 tick 比尾段多时，尾段不能被当成「重复」整段丢掉（之前夜盘图表就因此在 24:00 截断）。
+    a = dm.parse(csv_bytes(
+        _day_rows("au2611", "2026-9-21", 0, n=3) + _day_rows("au2611", "2026-9-21", 0, n=6, hour=21), HEADER_B), "a.csv")
+    b = dm.parse(csv_bytes(
+        _day_rows("au2611", "2026-9-22", 0, n=2, hour=1) + _day_rows("au2611", "2026-9-22", 0, n=4), HEADER_B), "b.csv")
+    # A 的夜盘（21:00，归 9-22）和 B 的凌晨（01:00，自然日 9-22）交易日相同，但分属夜盘前半段 / 凌晨尾段
+    assert a.days == ["2026-09-21", "2026-09-22"] and b.days == ["2026-09-22"]
+    m = dm.merge([a, b])
+    assert m.count == 3 + 6 + 2 + 4                      # 一笔都不丢（尾段 2 笔 < 前半段 6 笔也要保留）
+    assert (m.day == "2026-09-22").sum() == 6 + 2 + 4
+    assert not any("重复出现" in w for w in m.warnings)
+    hours = sorted({int(str(x)[11:13]) for x in (dm.fmt_ts(t) for t in m.ts)})
+    assert 1 in hours                                    # 凌晨 01:xx 的 tick 还在
+
+
 def test_merge_levels_and_bs_mismatch_degrade():
     with_bs = dm.parse(csv_bytes(_day_rows("fu2701", "2026-9-17", 0), HEADER_B), "a.csv")
     text = "time,last,volume,a1_p,a1_v,b1_p,b1_v\n2026-9-18 9:00,100,5,101,1,99,1\n2026-9-18 9:01,101,9,102,1,100,1\n"

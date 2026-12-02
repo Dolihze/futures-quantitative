@@ -503,6 +503,44 @@ def test_restore_real_time_moves_only_the_evening_back_one_day():
     ]
 
 
+def test_restore_real_time_monday_night_is_last_friday_night_not_sunday():
+    # 周一交易日的夜盘真实发生在上周五晚上（周一前一个交易日是周五，周末不开夜盘）：
+    # 晚上挪 3 天（周一 -> 周五），夜盘延续的凌晨（< 03:00）挪 2 天（周一 -> 周六凌晨），白天不变
+    s = pd.Series(pd.to_datetime(["2026-10-26 21:00:00", "2026-10-26 23:59:59", "2026-10-26 00:30:00",
+                                  "2026-10-26 02:29:00", "2026-10-26 09:20:00", "2026-10-26 14:20:00",
+                                  "2026-10-27 21:00:00", "2026-10-27 00:30:00", None]))
+    out = review._restore_real_time(s)
+    assert [str(t)[:19] if pd.notna(t) else None for t in out] == [
+        "2026-10-23 21:00:00", "2026-10-23 23:59:59",     # 周一夜盘 -> 周五晚上
+        "2026-10-24 00:30:00", "2026-10-24 02:29:00",     # 周一凌晨尾段 -> 周六凌晨
+        "2026-10-26 09:20:00", "2026-10-26 14:20:00",     # 周一白天不变
+        "2026-10-26 21:00:00",                              # 周二夜盘 -> 周一晚上（只挪 1 天）
+        "2026-10-27 00:30:00",                              # 周二凌晨：就是周二当天，不变
+        None,
+    ]
+
+
+def test_trading_day_weekend_rolls_to_monday_and_round_trips_with_restore():
+    # 周五夜盘（含周六凌晨）、周六、周日 -> 下周一；周日夜盘 -> 周二不会有（不开夜盘），按规则 +1 天后是周一
+    for t in ("2026-10-23 21:30:00", "2026-10-23 23:59:00", "2026-10-24 00:00:00", "2026-10-24 02:29:00",
+              "2026-10-24 12:00:00", "2026-10-25 09:00:00", "2026-10-25 21:00:00", "2026-10-26 00:30:00"):
+        assert review.trading_day(_ts(t)) == _ts("2026-10-26"), t
+    assert review.trading_day(_ts("2026-10-23 15:00:00")) == _ts("2026-10-23")     # 周五日盘仍是周五
+    assert review.trading_day(_ts("2026-10-26 21:30:00")) == _ts("2026-10-27")     # 周一夜盘归周二
+    # 结算单里周一的夜盘成交还原成周五晚上，再归类回周一：往返一致，不会凭空多出周日 / 周六交易日
+    restored = review._restore_real_time(pd.Series(pd.to_datetime(
+        ["2026-10-26 21:20:00", "2026-10-26 01:10:00", "2026-10-26 09:20:00"])))
+    assert [review.trading_day(t) for t in restored] == [_ts("2026-10-26")] * 3
+
+
+def test_session_axis_monday_night_segment_starts_on_friday():
+    xs, segs = review.session_axis([_ts("2026-10-23 21:30:00"), _ts("2026-10-24 00:30:00"), _ts("2026-10-26 09:15:00")])
+    assert {s["day"] for s in segs} == {"2026-10-26"}, "周五夜盘 + 周六凌晨 + 周一白天 = 同一个交易日（周一），只有四段"
+    night = next(s for s in segs if s["key"] == "night")
+    assert night["start"].startswith("2026-10-23 21:00"), "周一夜盘段的真实起点是周五晚上，不是周日"
+    assert xs[0] < xs[1] < xs[2], "夜盘 21:30 -> 夜盘延续的凌晨 00:30 -> 早盘，横坐标递增"
+
+
 def test_user_excel_night_session_is_restored_to_the_previous_evening():
     r = review.analyze(make_detail_sheet(_rows_user_excel()), "s.xlsx")
     times = {(row.symbol, row.volume, str(row.time)[:19]) for row in r.records.itertuples()}

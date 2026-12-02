@@ -14,6 +14,7 @@ import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
 # ---------------------------------------------------------------------------
@@ -112,9 +113,19 @@ NIGHT_RESTORE_HOUR = 20
 
 
 def _restore_real_time(t: pd.Series) -> pd.Series:
-    """表里标的是交易日；把晚上（>= 20:00）的夜盘成交还原成前一天的真实日期。凌晨和白天保持不变。"""
-    is_night = t.notna() & (t.dt.hour >= NIGHT_RESTORE_HOUR)
-    return t.where(~is_night, t - pd.Timedelta(days=1))
+    """表里标的是交易日；把夜盘成交还原成真实发生的日期。白天保持不变。
+
+    - 晚上（>= 20:00）：往前挪到上一个自然日；周一的夜盘是上周五晚上，往前挪 3 天（而不是挪到周日）。
+    - 周一的凌晨（< 03:00，夜盘延续）：表里同样标周一，真实发生在周六凌晨，往前挪 2 天；
+      其余工作日的凌晨就是当天，保持不变。
+    """
+    notna = t.notna()
+    monday = notna & (t.dt.dayofweek == 0)
+    is_night = notna & (t.dt.hour >= NIGHT_RESTORE_HOUR)
+    is_tail = monday & (t.dt.hour < NIGHT_TAIL_HOUR)
+    shift = pd.to_timedelta(
+        np.where(is_night, np.where(monday, 3, 1), np.where(is_tail, 2, 0)), unit="D")
+    return t - shift
 
 
 def _to_datetime(series: pd.Series) -> pd.Series:
@@ -539,10 +550,28 @@ def _minutes_of_day(t: pd.Timestamp) -> float:
     return t.hour * 60 + t.minute + t.second / 60
 
 
+def _skip_weekend(d: pd.Timestamp) -> pd.Timestamp:
+    """落在周六 / 周日的日期顺延到下周一（周六 +2 天，周日 +1 天）。"""
+    wd = d.dayofweek   # 周六 5、周日 6
+    return d + pd.Timedelta(days=2 if wd == 5 else 1 if wd == 6 else 0)
+
+
+def _night_date(d: pd.Timestamp) -> pd.Timestamp:
+    """交易日 d 的夜盘开始于哪个自然日：前一天；周一的夜盘是上周五晚上（不是周日）。"""
+    return d - pd.Timedelta(days=3 if d.dayofweek == 0 else 1)
+
+
 def trading_day(t: pd.Timestamp) -> pd.Timestamp:
-    """成交所属的交易日：夜盘（20:00 之后）属于下一天；凌晨（夜盘延续）和白天属于当天。"""
+    """成交所属的交易日：夜盘（20:00 之后）属于下一天；凌晨（夜盘延续）和白天属于当天；
+    落在周六 / 周日的再顺延到下周一。
+
+    周五夜盘（周五 21:00 ~ 周六 02:30）因此整段归下周一：周五 21:00~24:00 先 +1 天落到周六，
+    周六 00:00~02:30 本身就是周六，两者都顺延到周一，和导入行情时的 depth_market._trading_day 一致。
+    """
     d = t.normalize()
-    return d + pd.Timedelta(days=1) if t.hour >= NIGHT_HOUR else d
+    if t.hour >= NIGHT_HOUR:
+        d = d + pd.Timedelta(days=1)
+    return _skip_weekend(d)
 
 
 def session_of(t: pd.Timestamp) -> int:
@@ -584,8 +613,8 @@ def session_axis(times: list[pd.Timestamp]) -> tuple[list[float], list[dict]]:
     for d in days:
         for si, s in enumerate(SESSIONS):
             length = s["end"] - s["start"]
-            # 夜盘的真实日期是交易日的前一天，其余时段是交易日当天
-            base = d - pd.Timedelta(days=1) if s["key"] == "night" else d
+            # 夜盘的真实日期是交易日的前一个自然日（周一的夜盘是上周五晚上，不是周日），其余时段是交易日当天
+            base = _night_date(d) if s["key"] == "night" else d
             segments.append({
                 "day": d.strftime("%Y-%m-%d"), "key": s["key"], "name": s["name"],
                 "x0": round(x, 3), "x1": round(x + length, 3),

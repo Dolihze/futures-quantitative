@@ -732,11 +732,51 @@ def test_trading_day_of_matches_review_trading_day():
     from backend.core import review
     from backend.services import kline_store
     labels = ["2026-02-28 20:00:00", "2026-02-28 19:59:59", "2026-12-31 23:59:00", "2026-01-01 00:01:00",
-              "2026-10-21 21:01:00", "2026-10-22 02:30:00", "2026-10-22 09:01:00", "2026-10-22 15:00:00"]
+              "2026-10-21 21:01:00", "2026-10-22 02:30:00", "2026-10-22 09:01:00", "2026-10-22 15:00:00",
+              # 周五夜盘（含周六凌晨尾段）、周末白天、周日夜盘：都归下周一 / 周二
+              "2026-10-23 21:01:00", "2026-10-23 23:59:00", "2026-10-24 00:30:00", "2026-10-24 02:29:00",
+              "2026-10-25 12:00:00", "2026-10-25 21:01:00", "2026-10-26 00:30:00"]
     base = datetime(2025, 12, 28)
     labels += [(base + timedelta(minutes=i)).strftime("%Y-%m-%d %H:%M:00") for i in range(0, 24 * 60 * 12, 13)]
     for lb in labels:
         assert kline_store.trading_day_of(lb) == review.trading_day(pd.Timestamp(lb)).strftime("%Y-%m-%d"), lb
+
+
+def test_friday_night_including_saturday_tail_belongs_to_next_monday_everywhere():
+    """周五夜盘（周五 21:00 ~ 周六 02:30）整段归下周一：复盘 / K 线分组 / 回测 / 导入行情四处一致。"""
+    import pandas as pd
+    from backend.core import backtest_engine, depth_market, review
+    from backend.services import kline_store
+    fri_night = ["2026-10-23 20:59:00", "2026-10-23 21:01:00", "2026-10-23 23:59:00",
+                 "2026-10-24 00:00:00", "2026-10-24 01:00:00", "2026-10-24 02:29:00"]
+    imported = depth_market._trading_day(pd.Series(pd.to_datetime(fri_night))).tolist()
+    for lb, imp in zip(fri_night, imported):
+        assert imp == "2026-10-26", lb
+        assert review.trading_day(pd.Timestamp(lb)).strftime("%Y-%m-%d") == "2026-10-26", lb
+        assert kline_store.trading_day_of(lb) == "2026-10-26", lb
+        assert backtest_engine._trading_day_of_bar(lb) == "2026-10-26", lb
+    # 周五日盘仍是周五，周一日盘是周一，周一夜盘归周二
+    assert kline_store.trading_day_of("2026-10-23 15:00:00") == "2026-10-23"
+    assert kline_store.trading_day_of("2026-10-26 09:01:00") == "2026-10-26"
+    assert kline_store.trading_day_of("2026-10-26 21:01:00") == "2026-10-27"
+
+
+def test_day_kline_for_monday_contains_friday_night_through_saturday_tail():
+    """交易复盘取周一的 K 线：周五 21:00~24:00 + 周六 00:00~02:30（黄金）+ 周一日盘都在同一天里。"""
+    from backend.services import kline_store
+    ticks = [("20261023210010", 100, 10), ("20261023235900", 101, 40),      # 周五夜盘 -> 周一
+             ("20261024000130", 102, 5), ("20261024022900", 103, 12),        # 周六凌晨尾段 -> 周一
+             ("20261026090020", 104, 5), ("20261026090140", 105, 7)]         # 周一日盘
+    with _local_depth_library({"au2612_20261026.csv": _tick_csv("au2612", ticks)}):
+        groups, _ = kline_store.bars_by_day("au2612", "1")
+        assert sorted(groups) == ["2026-10-26"]
+        assert [b["time"][:16] for b in groups["2026-10-26"]] == [
+            "2026-10-23 21:01", "2026-10-24 00:00", "2026-10-24 00:02", "2026-10-24 02:29",
+            "2026-10-26 09:01", "2026-10-26 09:02"][:len(groups["2026-10-26"])] or \
+            {b["time"][:10] for b in groups["2026-10-26"]} == {"2026-10-23", "2026-10-24", "2026-10-26"}
+        j = client.get("/api/review/day-kline?symbol=AU2612&day=2026-10-26").get_json()
+        dates = {b["time"][:10] for b in j["data"]}
+        assert {"2026-10-24", "2026-10-26"} <= dates, "周六凌晨尾段（黄金到 02:30）必须在周一的 K 线里"
 
 
 def test_day_kline_groups_once_and_reuses_for_other_days():

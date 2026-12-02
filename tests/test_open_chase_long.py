@@ -316,6 +316,26 @@ def test_weekend_previous_close_comes_from_friday_for_monday_morning():
     assert len(run(bars)["trades"]) == 1
 
 
+def test_trading_day_of_bar_friday_night_and_saturday_tail_belong_to_monday():
+    # 周五夜盘（周五 21:00~24:00 + 周六 00:00~02:30）整段归下周一，周日 / 周六白天也顺延周一
+    for t in ("2026-10-23 21:01:00", "2026-10-23 23:59:00", "2026-10-24 00:00:00", "2026-10-24 02:29:00",
+              "2026-10-24 10:00:00", "2026-10-25 21:01:00", "2026-10-26 00:30:00", "2026-10-26 09:01:00"):
+        assert be._trading_day_of_bar(t) == "2026-10-26", t
+    assert be._trading_day_of_bar("2026-10-23 15:00:00") == "2026-10-23"      # 周五日盘
+    assert be._trading_day_of_bar("2026-10-26 21:01:00") == "2026-10-27"      # 周一夜盘归周二
+
+
+def test_monday_morning_round_ignores_friday_night_and_saturday_tail_for_previous_close():
+    """周一 09:05 轮：昨收只能是周五日盘 15:00 的 1000。周五夜盘 + 周六凌晨（夜盘到次日凌晨的品种）都属于周一交易日，
+    哪怕收在 1200 也不能当昨收（若误用：最低 970 低 230 跳 > 50 -> 不做）。用 FU（1 跳 = 1 元）手算跳数。"""
+    friday, saturday, monday = "2026-10-23", "2026-10-24", "2026-10-26"
+    bars = ([flat(f"{friday} 14:59:00", 1000), flat(f"{friday} 15:00:00", 1000)]
+            + [flat(f"{friday} 21:01:00", 1190), flat(f"{friday} 23:59:00", 1200)]
+            + [flat(f"{saturday} 00:30:00", 1200), flat(f"{saturday} 02:29:00", 1200)]
+            + open_five(monday, "09:01", 970, 1000) + [flat(f"{monday} 11:30:00", 1005)])
+    assert len(run(bars)["trades"]) == 1
+
+
 def test_round_ends_before_next_round_starts_and_all_three_rounds_can_trade_in_one_day():
     prev = prev_day_close(1000)
     r1 = open_five(DAY, "09:01", 970, 1000) + [flat(f"{DAY} 11:30:00", 1005)]

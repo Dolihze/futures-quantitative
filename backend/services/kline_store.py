@@ -110,13 +110,17 @@ def _bars_of(contract, period):
 def trading_day_of(time_label):
     """K 线结束时间 'YYYY-MM-DD HH:MM:SS' -> 它所属的交易日 'YYYY-MM-DD'。
 
-    和 review.trading_day 同一口径：20:00 及之后（夜盘）属于下一个交易日，其余（含凌晨夜盘延续）属于当天。
-    直接按字符串计算，不创建 pandas 对象，几万根 K 线分组也只要几十毫秒。
+    和 review.trading_day 同一口径：20:00 及之后（夜盘）属于下一个交易日，其余（含凌晨夜盘延续）属于当天；
+    落在周六 / 周日的再顺延到下周一（周五夜盘含周六凌晨尾段整段归下周一）。
+    直接按字符串 + datetime.date 计算，不创建 pandas 对象，几万根 K 线分组也只要几十毫秒。
     """
-    day = time_label[:10]
+    d = datetime.strptime(time_label[:10], '%Y-%m-%d')
     if int(time_label[11:13]) >= review.NIGHT_HOUR:
-        return (datetime.strptime(day, '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d')
-    return day
+        d += timedelta(days=1)
+    wd = d.weekday()   # 周六 5、周日 6
+    if wd >= 5:
+        d += timedelta(days=7 - wd)
+    return d.strftime('%Y-%m-%d')
 
 
 def bars_by_day(symbol, period):

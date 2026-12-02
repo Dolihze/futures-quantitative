@@ -743,14 +743,17 @@ OC_ROUNDS = {"09:05": ("09:01", "11:30"), "13:35": ("13:31", "15:00"), "21:05": 
 
 
 def _trading_day_of_bar(time_str: str) -> str:
-    """1 分钟线结束时间 -> 所属交易日：20:00 及之后（夜盘）算下一天，其余（含凌晨夜盘延续）算当天。
-    周五夜盘算到周六，这里不折算到周一：只用来比较「是不是更早的交易日」，周六 / 周一都晚于周五，不影响大小判断。"""
-    day = time_str[:10]
+    """1 分钟线结束时间 -> 所属交易日：20:00 及之后（夜盘）算下一天，其余（含凌晨夜盘延续）算当天；
+    落在周六 / 周日的再顺延到下周一（周五夜盘含周六凌晨尾段整段归下周一）。
+    和 review.trading_day / kline_store.trading_day_of / depth_market._trading_day 同一口径
+    （本模块是纯计算模块，不依赖 pandas / review，所以这里单独实现）。"""
+    import datetime as _dt
+    d = _dt.date(int(time_str[:4]), int(time_str[5:7]), int(time_str[8:10]))
     if int(time_str[11:13]) >= 20:
-        y, m, d = int(day[:4]), int(day[5:7]), int(day[8:10])
-        import datetime as _dt
-        return (_dt.date(y, m, d) + _dt.timedelta(days=1)).isoformat()
-    return day
+        d += _dt.timedelta(days=1)
+    if d.weekday() >= 5:                      # 周六 5、周日 6 -> 下周一
+        d += _dt.timedelta(days=7 - d.weekday())
+    return d.isoformat()
 
 
 def _prev_close(bars: list[dict], first_idx: int) -> Optional[float]:
