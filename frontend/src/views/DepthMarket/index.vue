@@ -176,12 +176,15 @@
             </el-popover>
           </div>
         </div>
+        <!-- 该品种的交易时段（日盘 / 夜盘收盘时间各品种不同）；日线不分时段，不显示 -->
+        <div v-if="fileInfo && sessionText && period !== 1440" class="depth-sessions" :title="sessionText">{{ sessionText }}</div>
 
         <div class="depth-body">
           <div class="depth-main">
             <DepthKline
               v-if="viewMode === 'kline'"
               :bars="bars"
+              :sessions="sessions"
               :loading="klineLoading"
               :selected-index="selectedBar"
               :empty-title="fileInfo ? '这个范围没有 K 线' : emptyTitle"
@@ -192,6 +195,7 @@
             <DepthFootprint
               v-else
               :bars="bars"
+              :sessions="sessions"
               :big-orders="bigOrders"
               :big-order="bigOrder"
               :tick-size="tickSize"
@@ -238,6 +242,7 @@ import { useRoute } from 'vue-router'
 import { notify } from '@/utils/notify'
 import { SETTING_DEPTH_WATCHLIST } from '@/api/settings'
 import { createBackendSetting } from '@/utils/backendSetting'
+import { sessionSummary } from '@/utils/tradingSessions'
 import {
   getDepthContracts, openDepthContract,
   getDepthKline, getDepthFootprint, getDepthTicks
@@ -265,6 +270,8 @@ const fileInfo = ref(null)        // { depthId, filename, symbol, name, tickCoun
 const period = ref(1)
 const day = ref('')
 const bars = ref([])
+const sessions = ref(null)         // 当前合约品种的交易时段（后端随 K 线返回），用于按日盘 / 夜盘分段渲染
+const sessionText = computed(() => sessionSummary(sessions.value))
 const klineLoading = ref(false)
 
 // 视图：K 线 / 足迹图。两个视图共用周期、交易日、游标、盘口、回放；足迹图的数据里自带 K 线，bars 直接取它
@@ -541,12 +548,14 @@ async function loadKline() {
       fetchedBigOrder = bigOrder.value
       const res = await getDepthFootprint({ ...params, bigOrder: fetchedBigOrder })
       if (seq !== klineSeq) return
+      sessions.value = res.sessions || null
       bars.value = res.bars || []
       bigOrders.value = res.bigOrders || []
       tickSize.value = res.tickSize || 1
     } else {
       const res = await getDepthKline(params)
       if (seq !== klineSeq) return
+      sessions.value = res.sessions || null
       bars.value = res.bars || []
     }
   } catch (error) {

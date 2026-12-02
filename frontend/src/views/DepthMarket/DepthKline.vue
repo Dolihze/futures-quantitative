@@ -36,8 +36,10 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
+import { axisLabels as sessionAxisLabels, sessionMarkLines } from '@/utils/tradingSessions'
 
 const props = defineProps({
+  sessions: { type: Object, default: null },         // 后端按品种返回的交易时段（见 utils/tradingSessions.js），null = 不分时段
   bars: { type: /** @type {import('vue').PropType<import('@/api/types').DepthKlineBar[]>} */ (Array), default: () => [] },         // [{time, open, high, low, close, volume, position, ticks, ti0, ti1, ...}]
   loading: { type: Boolean, default: false },
   selectedIndex: { type: Number, default: -1 },     // 当前选中（点击/回放所在）的 K 线序号，图上高亮
@@ -74,8 +76,14 @@ const cls = (v) => {
   return v > o ? 'up' : 'down'
 }
 
-// X 轴：多交易日时显示 “MM-DD HH:mm”，单日只显示 “HH:mm”；日线显示日期
+// X 轴：有交易时段信息时，每个时段的第一根显示“MM-DD 时段名 HH:mm”，其余 “HH:mm”；
+// 没有时段信息时退回原样：多交易日 “MM-DD HH:mm”，单日 “HH:mm”；日线显示日期
 function axisLabels(bars) {
+  if (props.sessions && bars.length && bars[0].session != null) {
+    // 夜盘属于下一交易日，跨零点后日历日会变；是否「多日」按交易日（bar.day）判断
+    const multiDay = new Set(bars.map((b) => b.day || b.time.slice(0, 10))).size > 1
+    return sessionAxisLabels(bars, props.sessions, { multiDay })
+  }
   const multiDay = new Set(bars.map((b) => b.time.slice(0, 10))).size > 1
   return bars.map((b) => {
     const t = b.time
@@ -141,7 +149,9 @@ function buildOption(c) {
     series: [
       {
         name: 'K线', type: 'candlestick', xAxisIndex: 0, yAxisIndex: 0, data: candle,
-        itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN }
+        itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN },
+        // 交易时段分界（夜盘 / 早盘 / 午盘…）；选中 K 线的高亮线在 applySelection 里合并进同一个 markLine
+        markLine: { silent: true, symbol: 'none', animation: false, data: sessionMarkLines(bars, props.sessions, c) }
       },
       { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: vols, barMaxWidth: 12 },
       {
@@ -159,17 +169,16 @@ function applySelection() {
   const i = props.selectedIndex
   const bar = props.bars[i]
   const c = chartColors()
+  // 时段分界线和选中线共用 K 线系列的 markLine：整体重设，不能只写选中线（会把分界线冲掉）
+  /** @type {any[]} */
+  const data = sessionMarkLines(props.bars, props.sessions, c)
+  if (bar) {
+    data.push({ xAxis: i, lineStyle: { color: c.accent, type: 'dashed', width: 1 }, label: { show: false } })
+  }
   chart.setOption({
     series: [{
       name: 'K线',
-      markLine: bar
-        ? {
-            silent: true, symbol: 'none', animation: false,
-            lineStyle: { color: c.accent, type: 'dashed', width: 1 },
-            label: { show: false },
-            data: [{ xAxis: i }]
-          }
-        : { data: [] }
+      markLine: { silent: true, symbol: 'none', animation: false, data }
     }]
   })
 }
@@ -199,7 +208,7 @@ function render() {
   applySelection()
 }
 
-watch(() => props.bars, () => {
+watch(() => [props.bars, props.sessions], () => {
   hoverIndex.value = -1
   nextTick(render)
 })

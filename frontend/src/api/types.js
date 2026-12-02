@@ -68,6 +68,8 @@
  * @property {number} [ti0]       该 K 线首个 tick 序号
  * @property {number} [ti1]       该 K 线末个 tick 序号
  * @property {number} [bs]
+ * @property {string} [day]       所属交易日（夜盘归下一交易日）
+ * @property {number} [session]   所属交易时段下标（对应响应里 sessions.sessions[i]）；日线没有
  */
 
 /**
@@ -88,6 +90,8 @@
  * @property {number} close
  * @property {number} volume
  * @property {DepthFootprintLevel[]} levels
+ * @property {string} [day]       所属交易日（夜盘归下一交易日）
+ * @property {number} [session]   所属交易时段下标（对应响应里 sessions.sessions[i]）；日线没有
  */
 
 /**

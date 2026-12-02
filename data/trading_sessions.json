@@ -1,0 +1,169 @@
+{
+  "_meta": {
+    "description": "国内期货各品种交易时段（北京时间）。深度行情 / 策略回测 / 交易复盘的 K 线按这里渲染。",
+    "version": "2026-12-02",
+    "verifiedAt": "2026-12-02",
+    "sources": [
+      "上海期货交易所 交易时间 https://www.shfe.cn/services/calenderandholidays/tradinghours",
+      "广州期货交易所 各品种合约（交易时间 9:00-11:30, 13:30-15:00）https://www.gfex.com.cn",
+      "南华期货 期货交易时间表 2026.11.11",
+      "大地期货 各期货品种交易时间表 2026.02.25",
+      "FuturesClock / MarketsOpen 夜盘分组交叉核对 2026-11-25"
+    ],
+    "notes": [
+      "times 里的时间区间为 [开, 收]；nightTail=true 表示该段收盘时间在次日凌晨（跨零点）。",
+      "夜盘属于下一个交易日；节假日前最后一个交易日晚上不开夜盘，这类日历例外不在此文件里处理。",
+      "交易所临时调整交易时间时以交易所公告为准，修改本文件或在 %LOCALAPPDATA%\\futures-quantitative\\trading_sessions.json 放同名文件覆盖。",
+      "集合竞价（20:55-21:00、08:55-09:00）的撮合 tick 带 20:59 / 08:59 时间戳，K 线归并进随后开盘的那一段，不单独成段。"
+    ]
+  },
+  "defaultTemplate": "night_2300",
+  "templates": {
+    "night_2300": {
+      "name": "商品·夜盘至23:00",
+      "sessions": [
+        { "key": "night", "name": "夜盘", "start": "21:00", "end": "23:00" },
+        { "key": "am1", "name": "早盘一", "start": "09:00", "end": "10:15" },
+        { "key": "am2", "name": "早盘二", "start": "10:30", "end": "11:30" },
+        { "key": "pm", "name": "午盘", "start": "13:30", "end": "15:00" }
+      ]
+    },
+    "night_0100": {
+      "name": "有色·夜盘至次日01:00",
+      "sessions": [
+        { "key": "night", "name": "夜盘", "start": "21:00", "end": "01:00", "nightTail": true },
+        { "key": "am1", "name": "早盘一", "start": "09:00", "end": "10:15" },
+        { "key": "am2", "name": "早盘二", "start": "10:30", "end": "11:30" },
+        { "key": "pm", "name": "午盘", "start": "13:30", "end": "15:00" }
+      ]
+    },
+    "night_0230": {
+      "name": "贵金属/原油·夜盘至次日02:30",
+      "sessions": [
+        { "key": "night", "name": "夜盘", "start": "21:00", "end": "02:30", "nightTail": true },
+        { "key": "am1", "name": "早盘一", "start": "09:00", "end": "10:15" },
+        { "key": "am2", "name": "早盘二", "start": "10:30", "end": "11:30" },
+        { "key": "pm", "name": "午盘", "start": "13:30", "end": "15:00" }
+      ]
+    },
+    "day_only": {
+      "name": "商品·仅日盘",
+      "sessions": [
+        { "key": "am1", "name": "早盘一", "start": "09:00", "end": "10:15" },
+        { "key": "am2", "name": "早盘二", "start": "10:30", "end": "11:30" },
+        { "key": "pm", "name": "午盘", "start": "13:30", "end": "15:00" }
+      ]
+    },
+    "cffex_index": {
+      "name": "中金所·股指期货",
+      "sessions": [
+        { "key": "am", "name": "上午", "start": "09:30", "end": "11:30" },
+        { "key": "pm", "name": "下午", "start": "13:00", "end": "15:00" }
+      ]
+    },
+    "cffex_bond": {
+      "name": "中金所·国债期货",
+      "sessions": [
+        { "key": "am", "name": "上午", "start": "09:30", "end": "11:30" },
+        { "key": "pm", "name": "下午", "start": "13:00", "end": "15:15" }
+      ]
+    }
+  },
+  "products": {
+    "au": { "name": "黄金", "exchange": "SHFE", "template": "night_0230" },
+    "ag": { "name": "白银", "exchange": "SHFE", "template": "night_0230" },
+    "sc": { "name": "原油", "exchange": "INE", "template": "night_0230" },
+
+    "cu": { "name": "沪铜", "exchange": "SHFE", "template": "night_0100" },
+    "al": { "name": "沪铝", "exchange": "SHFE", "template": "night_0100" },
+    "zn": { "name": "沪锌", "exchange": "SHFE", "template": "night_0100" },
+    "pb": { "name": "沪铅", "exchange": "SHFE", "template": "night_0100" },
+    "ni": { "name": "沪镍", "exchange": "SHFE", "template": "night_0100" },
+    "sn": { "name": "沪锡", "exchange": "SHFE", "template": "night_0100" },
+    "ss": { "name": "不锈钢", "exchange": "SHFE", "template": "night_0100" },
+    "ao": { "name": "氧化铝", "exchange": "SHFE", "template": "night_0100" },
+    "ad": { "name": "铸造铝合金", "exchange": "SHFE", "template": "night_0100" },
+    "bc": { "name": "国际铜", "exchange": "INE", "template": "night_0100" },
+
+    "rb": { "name": "螺纹钢", "exchange": "SHFE", "template": "night_2300" },
+    "hc": { "name": "热轧卷板", "exchange": "SHFE", "template": "night_2300" },
+    "fu": { "name": "燃料油", "exchange": "SHFE", "template": "night_2300" },
+    "bu": { "name": "石油沥青", "exchange": "SHFE", "template": "night_2300" },
+    "ru": { "name": "天然橡胶", "exchange": "SHFE", "template": "night_2300" },
+    "br": { "name": "丁二烯橡胶", "exchange": "SHFE", "template": "night_2300" },
+    "sp": { "name": "纸浆", "exchange": "SHFE", "template": "night_2300" },
+    "op": { "name": "胶版印刷纸", "exchange": "SHFE", "template": "night_2300" },
+    "lu": { "name": "低硫燃料油", "exchange": "INE", "template": "night_2300" },
+    "nr": { "name": "20号胶", "exchange": "INE", "template": "night_2300" },
+
+    "a": { "name": "黄大豆1号", "exchange": "DCE", "template": "night_2300" },
+    "b": { "name": "黄大豆2号", "exchange": "DCE", "template": "night_2300" },
+    "m": { "name": "豆粕", "exchange": "DCE", "template": "night_2300" },
+    "y": { "name": "豆油", "exchange": "DCE", "template": "night_2300" },
+    "p": { "name": "棕榈油", "exchange": "DCE", "template": "night_2300" },
+    "c": { "name": "玉米", "exchange": "DCE", "template": "night_2300" },
+    "cs": { "name": "玉米淀粉", "exchange": "DCE", "template": "night_2300" },
+    "rr": { "name": "粳米", "exchange": "DCE", "template": "night_2300" },
+    "i": { "name": "铁矿石", "exchange": "DCE", "template": "night_2300" },
+    "j": { "name": "焦炭", "exchange": "DCE", "template": "night_2300" },
+    "jm": { "name": "焦煤", "exchange": "DCE", "template": "night_2300" },
+    "l": { "name": "聚乙烯", "exchange": "DCE", "template": "night_2300" },
+    "v": { "name": "聚氯乙烯", "exchange": "DCE", "template": "night_2300" },
+    "pp": { "name": "聚丙烯", "exchange": "DCE", "template": "night_2300" },
+    "eg": { "name": "乙二醇", "exchange": "DCE", "template": "night_2300" },
+    "eb": { "name": "苯乙烯", "exchange": "DCE", "template": "night_2300" },
+    "pg": { "name": "液化石油气", "exchange": "DCE", "template": "night_2300" },
+    "bz": { "name": "纯苯", "exchange": "DCE", "template": "night_2300" },
+
+    "cf": { "name": "棉花", "exchange": "CZCE", "template": "night_2300" },
+    "cy": { "name": "棉纱", "exchange": "CZCE", "template": "night_2300" },
+    "sr": { "name": "白糖", "exchange": "CZCE", "template": "night_2300" },
+    "oi": { "name": "菜籽油", "exchange": "CZCE", "template": "night_2300" },
+    "so": { "name": "葵花籽油", "exchange": "CZCE", "template": "night_2300" },
+    "rm": { "name": "菜籽粕", "exchange": "CZCE", "template": "night_2300" },
+    "ta": { "name": "PTA", "exchange": "CZCE", "template": "night_2300" },
+    "ma": { "name": "甲醇", "exchange": "CZCE", "template": "night_2300" },
+    "fg": { "name": "玻璃", "exchange": "CZCE", "template": "night_2300" },
+    "sa": { "name": "纯碱", "exchange": "CZCE", "template": "night_2300" },
+    "pf": { "name": "短纤", "exchange": "CZCE", "template": "night_2300" },
+    "px": { "name": "对二甲苯", "exchange": "CZCE", "template": "night_2300" },
+    "sh": { "name": "烧碱", "exchange": "CZCE", "template": "night_2300" },
+    "pr": { "name": "瓶级聚酯切片", "exchange": "CZCE", "template": "night_2300" },
+    "pl": { "name": "丙烯", "exchange": "CZCE", "template": "night_2300" },
+    "zc": { "name": "动力煤", "exchange": "CZCE", "template": "night_2300" },
+
+    "wr": { "name": "线材", "exchange": "SHFE", "template": "day_only" },
+    "ec": { "name": "集运指数(欧线)", "exchange": "INE", "template": "day_only" },
+    "jd": { "name": "鸡蛋", "exchange": "DCE", "template": "day_only" },
+    "lh": { "name": "生猪", "exchange": "DCE", "template": "day_only" },
+    "fb": { "name": "纤维板", "exchange": "DCE", "template": "day_only" },
+    "bb": { "name": "胶合板", "exchange": "DCE", "template": "day_only" },
+    "lg": { "name": "原木", "exchange": "DCE", "template": "day_only" },
+    "wh": { "name": "强麦", "exchange": "CZCE", "template": "day_only" },
+    "pm": { "name": "普通小麦", "exchange": "CZCE", "template": "day_only" },
+    "ri": { "name": "早籼稻", "exchange": "CZCE", "template": "day_only" },
+    "lr": { "name": "晚籼稻", "exchange": "CZCE", "template": "day_only" },
+    "jr": { "name": "粳稻", "exchange": "CZCE", "template": "day_only" },
+    "rs": { "name": "油菜籽", "exchange": "CZCE", "template": "day_only" },
+    "ap": { "name": "苹果", "exchange": "CZCE", "template": "day_only" },
+    "cj": { "name": "红枣", "exchange": "CZCE", "template": "day_only" },
+    "pk": { "name": "花生", "exchange": "CZCE", "template": "day_only" },
+    "ur": { "name": "尿素", "exchange": "CZCE", "template": "day_only" },
+    "sf": { "name": "硅铁", "exchange": "CZCE", "template": "day_only" },
+    "sm": { "name": "锰硅", "exchange": "CZCE", "template": "day_only" },
+    "si": { "name": "工业硅", "exchange": "GFEX", "template": "day_only" },
+    "lc": { "name": "碳酸锂", "exchange": "GFEX", "template": "day_only" },
+    "ps": { "name": "多晶硅", "exchange": "GFEX", "template": "day_only" },
+    "pt": { "name": "铂", "exchange": "GFEX", "template": "day_only" },
+    "pd": { "name": "钯", "exchange": "GFEX", "template": "day_only" },
+
+    "if": { "name": "沪深300股指", "exchange": "CFFEX", "template": "cffex_index" },
+    "ih": { "name": "上证50股指", "exchange": "CFFEX", "template": "cffex_index" },
+    "ic": { "name": "中证500股指", "exchange": "CFFEX", "template": "cffex_index" },
+    "im": { "name": "中证1000股指", "exchange": "CFFEX", "template": "cffex_index" },
+    "ts": { "name": "2年期国债", "exchange": "CFFEX", "template": "cffex_bond" },
+    "tf": { "name": "5年期国债", "exchange": "CFFEX", "template": "cffex_bond" },
+    "t": { "name": "10年期国债", "exchange": "CFFEX", "template": "cffex_bond" },
+    "tl": { "name": "30年期国债", "exchange": "CFFEX", "template": "cffex_bond" }
+  }
+}

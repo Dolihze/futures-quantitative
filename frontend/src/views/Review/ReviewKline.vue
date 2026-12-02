@@ -12,6 +12,8 @@
       @close="notice = ''"
     />
 
+    <div v-if="sessionText && kline.length" class="kline-sessions" :title="sessionText">{{ sessionText }}</div>
+
     <div class="kline-body">
       <div ref="chartRef" class="kline-chart"></div>
 
@@ -56,6 +58,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 import { getReviewDayTrades, getReviewDayKline } from '@/api'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
+import { axisLabels as sessionAxisLabels, sessionMarkLines, sessionSummary } from '@/utils/tradingSessions'
 
 const props = defineProps({
   reviewId: { type: String, default: '' },
@@ -78,6 +81,8 @@ const notice = ref('')
 const klineUnavailable = ref('')
 const hiddenTrades = ref([])
 const kline = ref([])            // 当前合约当天的 K 线
+const sessions = ref(null)       // 该品种的交易时段（后端随 K 线返回）：横轴按日盘 / 夜盘分段，夜盘收盘时间各品种不同
+const sessionText = computed(() => sessionSummary(sessions.value))
 const hoverIndex = ref(-1)       // 鼠标所在的 K 线序号，-1 表示鼠标不在 K 线区域，右上角的信息面板隐藏
 const hoverBar = computed(() => kline.value[hoverIndex.value] || null)
 const period = ref(1)            // 实际取到的 K 线周期（分钟）
@@ -123,9 +128,11 @@ async function loadKline(my) {
     if (my !== seq) return
     if (!res.available) {
       kline.value = []
+      sessions.value = null
       klineUnavailable.value = res.message || '没有 K 线数据'
     } else {
       kline.value = res.data
+      sessions.value = res.sessions || null
       period.value = res.period || 1
       // K 线取自本地历史行情库（数据库管理里导入的 tick），由后端聚合成 1 分钟线；
       // 周期不是 1 分钟时要告诉用户现在看到的不是 1 分钟线。
@@ -351,13 +358,18 @@ function drawChart() {
     return k >= ends[0] - 2 * periodMs && k <= ends[ends.length - 1] + periodMs
   }
 
-  const labels = bars.map((b, i) => {
-    const t = b.time
-    const hm = t.slice(11, 16)
-    // 夜盘的第一根（日期和上一根不同）带上日期，方便看出跨日
-    const newDay = i === 0 || t.slice(0, 10) !== bars[i - 1].time.slice(0, 10)
-    return newDay ? `${t.slice(5, 10)}\n${hm}` : hm
-  })
+  // 横轴标签：有交易时段信息时，每个时段（夜盘 / 早盘一 / 早盘二 / 午盘）的第一根标出时段名，其余只有时间；
+  // 这是单个交易日的图，时段第一根不带日期。没有时段信息时退回按日历日带日期
+  const hasSession = sessions.value && bars[0].session != null
+  const labels = hasSession
+    ? sessionAxisLabels(bars, sessions.value, { multiDay: false })
+    : bars.map((b, i) => {
+        const t = b.time
+        const hm = t.slice(11, 16)
+        // 夜盘的第一根（日期和上一根不同）带上日期，方便看出跨日
+        const newDay = i === 0 || t.slice(0, 10) !== bars[i - 1].time.slice(0, 10)
+        return newDay ? `${t.slice(5, 10)}\n${hm}` : hm
+      })
 
   // 开仓点和平仓点同色，颜色由这笔交易的方向决定：做多红、做空绿
   const sideColor = (side) => (side === '多' ? UP : DOWN)
@@ -479,6 +491,8 @@ function drawChart() {
         {
           name: 'K线',
           type: 'candlestick',
+          // 交易时段分界线（夜盘 | 早盘一 | 早盘二 | 午盘）；silent，不挡订单悬停
+          markLine: { silent: true, symbol: 'none', animation: false, data: sessionMarkLines(bars, sessions.value, c) },
           // K 线不响应鼠标：悬停时不高亮（ECharts 默认会把边框加粗）、没有跟随鼠标的提示框，鼠标指针也保持普通箭头
           // （ZRender 里图形的 cursor 默认是 pointer，只要被命中指针就会变小手；silent 的图形不会被命中）。
           // K 线的信息在右上角固定的面板里显示，靠 bindKlineHover 监听整个画布的 mousemove 取得，不需要蜡烛被命中。

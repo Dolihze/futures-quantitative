@@ -260,6 +260,34 @@ def test_footprint_api():
     assert client.get("/api/depth/footprint?depthId=nope").status_code == 410
 
 
+def test_kline_and_footprint_api_apply_product_sessions():
+    # a（豆一）夜盘 21:00-23:00；ROWS_B 的 08:59 是日盘集合竞价撮合，归早盘一，不能当时段外丢掉
+    did = _upload(csv_bytes(ROWS_B, HEADER_B), "fp.csv").get_json()["depthId"]
+    j = client.get(f"/api/depth/kline?depthId={did}&period=1").get_json()
+    assert j["sessions"]["hasNight"] is True and j["sessions"]["known"] is True
+    assert [b["time"][11:] for b in j["bars"]] == ["08:59", "09:00", "09:01"]
+    assert all(b["session"] == 1 for b in j["bars"]) and j.get("droppedBars", 0) == 0
+    f = client.get(f"/api/depth/footprint?depthId={did}&period=1").get_json()
+    assert [b["session"] for b in f["bars"]] == [1, 1, 1] and len(f["bigOrders"]) == 2
+    # 日线按交易日聚合，不分时段：不带 session / 不剔除，但仍带时段描述
+    d = client.get(f"/api/depth/kline?depthId={did}&period=1440").get_json()
+    assert d["sessions"]["hasNight"] is True and all("session" not in b for b in d["bars"])
+
+
+def test_kline_api_drops_night_bars_for_day_only_product():
+    # lh（生猪）无夜盘：夜盘时段的 K 线剔除
+    rows = [
+        "LH2609,lh2609,生猪,20260916210000000,100,100,100,100,5,1000,10,1,101,1,99",
+        "LH2609,lh2609,生猪,20260917090000000,100,100,100,100,3,1000,10,1,101,1,99",
+        "LH2609,lh2609,生猪,20260917090030000,100,101,101,100,220,1000,10,1,102,1,100",
+    ]
+    did = _upload(csv_bytes(rows), "lh.csv").get_json()["depthId"]
+    j = client.get(f"/api/depth/kline?depthId={did}&period=1").get_json()
+    assert j["sessions"]["hasNight"] is False
+    assert [b["time"][11:] for b in j["bars"]] == ["09:00"]
+    assert j["droppedBars"] == 1
+
+
 # ---------------------------------------------------------------------------
 # 合约合并 / 合约索引
 # ---------------------------------------------------------------------------

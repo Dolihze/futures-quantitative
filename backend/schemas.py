@@ -88,6 +88,50 @@ class BacktestRecentSymbol(ApiResult):
     recent: list[str] = []       # 记录后的最新列表，最新在前
 
 
+class SessionDef(_Model):
+    """品种的一个交易时段（北京时间）。nightTail=True 表示收盘在次日凌晨（跨零点）。"""
+    key: str            # night / am1 / am2 / pm / am（中金所）
+    name: str           # 夜盘 / 早盘一 / 早盘二 / 午盘 / 上午 / 下午
+    start: str          # 'HH:MM'
+    end: str            # 'HH:MM'
+    startMin: int       # 从 0 点起算的分钟数
+    endMin: int         # 同上；跨零点的段 > 1440
+    nightTail: bool
+
+
+class SessionInfo(_Model):
+    """某个品种的交易时段，K 线按它剔除时段外的数据并画分界线。known=False：品种未收录，按默认模板。"""
+    product: str
+    productName: str
+    exchange: str
+    known: bool
+    template: str
+    templateName: str
+    hasNight: bool
+    sessions: list[SessionDef]
+
+
+class SessionResult(SessionInfo, ApiResult):
+    pass
+
+
+class SessionProduct(_Model):
+    product: str
+    name: str
+    exchange: str
+    template: str
+    templateName: str
+    hasNight: bool
+    sessions: list[str]   # ['21:00-23:00', '09:00-10:15', ...]
+
+
+class SessionsAll(ApiResult):
+    products: list[SessionProduct]
+    meta: dict[str, Any]   # 数据来源 / 核对日期
+    source: str            # bundled（内置）/ user（用户自定义文件覆盖）
+    default: str
+
+
 class KlineBar(_Model):
     time: str  # 'YYYY-MM-DD HH:mm:ss'
     open: float
@@ -95,6 +139,7 @@ class KlineBar(_Model):
     low: float
     close: float
     volume: float
+    session: Optional[int] = None   # 所属交易时段的下标（对应 sessions.sessions[i]）
 
 
 class BacktestKline(ApiResult):
@@ -102,6 +147,8 @@ class BacktestKline(ApiResult):
     symbol: str
     symbolName: str
     count: int
+    sessions: Optional[SessionInfo] = None
+    droppedBars: Optional[int] = None   # 被剔除的时段外 K 线根数
 
 
 class BacktestCoverage(_Model):
@@ -167,6 +214,9 @@ class BacktestRun(ApiResult):
     equity: list[EquityPoint]
     kline: list[KlineBar]
     coverage: BacktestCoverage
+    sessions: Optional[SessionInfo] = None
+    droppedBars: Optional[int] = None    # 被剔除的时段外 K 线根数
+    hiddenTrades: Optional[int] = None   # 成交落在时段外 K 线之后、图上无法显示的笔数（成交明细里仍有）
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +343,8 @@ class ReviewDayKline(ApiResult):
     period: Optional[int] = None
     count: Optional[int] = None
     partial: Optional[bool] = None
+    sessions: Optional[SessionInfo] = None
+    droppedBars: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -452,4 +504,6 @@ RESPONSES: dict[tuple[str, str], type[BaseModel]] = {
     ("GET", "/api/depth/contracts"): DepthContracts,
     ("GET", "/api/depth/files"): DepthFiles,
     ("GET", "/api/calendar/trading-days"): CalendarTradingDays,
+    ("GET", "/api/sessions"): SessionResult,
+    ("GET", "/api/sessions/all"): SessionsAll,
 }

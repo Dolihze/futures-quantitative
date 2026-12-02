@@ -2170,6 +2170,68 @@
         }
       }
     },
+    "/api/sessions": {
+      "get": {
+        "operationId": "get_sessions_sessions_of_symbol",
+        "summary": "某个合约 / 品种的交易时段。参数：symbol（fu2611 / SHFE.fu2611 / au / ag2612.SHFE 均可）。",
+        "tags": [
+          "sessions"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/all": {
+      "get": {
+        "operationId": "get_sessions_sessions_all",
+        "summary": "全部品种的交易时段摘要（含数据来源 / 核对日期）。",
+        "tags": [
+          "sessions"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionsAll"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/{key}": {
       "get": {
         "operationId": "get_settings_get_setting",
@@ -2576,6 +2638,29 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "droppedBars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Droppedbars"
           }
         },
         "required": [
@@ -2953,6 +3038,41 @@
           },
           "coverage": {
             "$ref": "#/components/schemas/BacktestCoverage"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "droppedBars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Droppedbars"
+          },
+          "hiddenTrades": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hiddentrades"
           }
         },
         "required": [
@@ -4081,6 +4201,18 @@
           "volume": {
             "title": "Volume",
             "type": "number"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session"
           }
         },
         "required": [
@@ -4301,6 +4433,29 @@
             ],
             "default": null,
             "title": "Partial"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "droppedBars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Droppedbars"
           }
         },
         "required": [
@@ -5261,6 +5416,337 @@
           "saved"
         ],
         "title": "SavedCredentials",
+        "type": "object"
+      },
+      "SessionDef": {
+        "description": "品种的一个交易时段（北京时间）。nightTail=True 表示收盘在次日凌晨（跨零点）。",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "startMin": {
+            "title": "Startmin",
+            "type": "integer"
+          },
+          "endMin": {
+            "title": "Endmin",
+            "type": "integer"
+          },
+          "nightTail": {
+            "title": "Nighttail",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "start",
+          "end",
+          "startMin",
+          "endMin",
+          "nightTail"
+        ],
+        "title": "SessionDef",
+        "type": "object"
+      },
+      "SessionInfo": {
+        "description": "某个品种的交易时段，K 线按它剔除时段外的数据并画分界线。known=False：品种未收录，按默认模板。",
+        "properties": {
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "productName": {
+            "title": "Productname",
+            "type": "string"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "known": {
+            "title": "Known",
+            "type": "boolean"
+          },
+          "template": {
+            "title": "Template",
+            "type": "string"
+          },
+          "templateName": {
+            "title": "Templatename",
+            "type": "string"
+          },
+          "hasNight": {
+            "title": "Hasnight",
+            "type": "boolean"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionDef"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "product",
+          "productName",
+          "exchange",
+          "known",
+          "template",
+          "templateName",
+          "hasNight",
+          "sessions"
+        ],
+        "title": "SessionInfo",
+        "type": "object"
+      },
+      "SessionProduct": {
+        "properties": {
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "template": {
+            "title": "Template",
+            "type": "string"
+          },
+          "templateName": {
+            "title": "Templatename",
+            "type": "string"
+          },
+          "hasNight": {
+            "title": "Hasnight",
+            "type": "boolean"
+          },
+          "sessions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "product",
+          "name",
+          "exchange",
+          "template",
+          "templateName",
+          "hasNight",
+          "sessions"
+        ],
+        "title": "SessionProduct",
+        "type": "object"
+      },
+      "SessionResult": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expired"
+          },
+          "exists": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exists"
+          },
+          "fileMissing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filemissing"
+          },
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "productName": {
+            "title": "Productname",
+            "type": "string"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "known": {
+            "title": "Known",
+            "type": "boolean"
+          },
+          "template": {
+            "title": "Template",
+            "type": "string"
+          },
+          "templateName": {
+            "title": "Templatename",
+            "type": "string"
+          },
+          "hasNight": {
+            "title": "Hasnight",
+            "type": "boolean"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionDef"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "success",
+          "product",
+          "productName",
+          "exchange",
+          "known",
+          "template",
+          "templateName",
+          "hasNight",
+          "sessions"
+        ],
+        "title": "SessionResult",
+        "type": "object"
+      },
+      "SessionsAll": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expired"
+          },
+          "exists": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exists"
+          },
+          "fileMissing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filemissing"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/SessionProduct"
+            },
+            "title": "Products",
+            "type": "array"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "default": {
+            "type": "string",
+            "title": "Default"
+          }
+        },
+        "required": [
+          "success",
+          "products",
+          "meta",
+          "source",
+          "default"
+        ],
+        "title": "SessionsAll",
         "type": "object"
       },
       "SkippedFile": {

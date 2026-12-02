@@ -531,6 +531,29 @@ def test_day_kline_reads_one_minute_bars_from_local_library():
     assert (first["open"], first["high"], first["low"], first["close"], first["volume"]) == (100, 102, 100, 102, 25)
 
 
+def test_day_kline_marks_sessions_and_drops_out_of_session_bars_per_product():
+    # fu（夜盘 21:00-23:00）：夜盘和日盘都保留，每根带 session 下标；23:00 之后（时段外）的 K 线被剔除
+    fu = [("20261021210010", 100, 10), ("20261021225930", 102, 25), ("20261021230130", 101, 40),
+          ("20261022090020", 103, 5), ("20261022090140", 104, 12)]
+    with _local_depth_library({"fu2611_20261022.csv": _tick_csv("fu2611", fu)}):
+        j = client.get("/api/review/day-kline?symbol=FU2611&day=2026-10-22").get_json()
+    assert j["sessions"]["product"] == "fu" and j["sessions"]["hasNight"] is True
+    assert [s["key"] for s in j["sessions"]["sessions"]] == ["night", "am1", "am2", "pm"]
+    assert [b["time"][11:16] for b in j["data"]] == ["21:01", "23:00", "09:01", "09:02"]
+    assert [b["session"] for b in j["data"]] == [0, 0, 1, 1]
+    assert j["droppedBars"] == 1
+
+
+def test_day_kline_day_only_product_has_no_night_bars():
+    # lh（生猪）没有夜盘：夜盘时段的 K 线不应出现在图上，日盘照常
+    lh = [("20261021210010", 100, 10), ("20261022090020", 103, 5), ("20261022090140", 104, 12)]
+    with _local_depth_library({"lh2701_20261022.csv": _tick_csv("lh2701", lh)}):
+        j = client.get("/api/review/day-kline?symbol=lh2701&day=2026-10-22").get_json()
+    assert j["sessions"]["hasNight"] is False
+    assert [b["time"][11:16] for b in j["data"]] == ["09:01", "09:02"]
+    assert j["droppedBars"] == 1
+
+
 def test_day_kline_unavailable_when_library_lacks_contract_or_day():
     one_day = _tick_csv("fu2611", [("20261104090010", 100, 10), ("20261104090120", 101, 20)])
     with _local_depth_library({"fu2611_20261104.csv": one_day}):

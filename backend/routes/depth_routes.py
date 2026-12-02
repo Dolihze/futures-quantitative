@@ -4,6 +4,7 @@ import os
 from flask import Blueprint, jsonify, request
 
 from backend.core import depth_market
+from backend.core import trading_sessions
 from backend.errors import ApiError, bad_request, not_found, wrap_errors
 from backend.services import depth_archive as archive
 from backend.services import depth_service as svc
@@ -275,7 +276,28 @@ def depth_kline():
         result = depth_market.build_kline(td, period, request.args.get('day') or None)
     except ValueError as e:
         raise bad_request(str(e))
+    _apply_sessions(td, result)
     return jsonify({"success": True, **result})
+
+
+def _apply_sessions(td, result, big_orders=None):
+    """按合约品种的交易时段处理 K 线：剔除时段外的 K 线，给每根加 session（时段下标），并附上时段描述。
+
+    日线（1440）按交易日聚合，不分时段，不处理。bar['time'] 是 K 线开始时间。
+    过滤后 K 线序号会变，足迹图的大单用的是 K 线序号（bar），这里同步重映射；时段外的大单丢弃。
+    """
+    desc = trading_sessions.describe(td.symbol)
+    result['sessions'] = desc
+    if result.get('period') == 1440:
+        return
+    old = result['bars']
+    kept, dropped, _ = trading_sessions.filter_and_mark(td.symbol, old, bar_end=False)
+    result['bars'] = kept
+    result['droppedBars'] = dropped
+    if big_orders is not None and dropped:
+        by_ti0 = {b['ti0']: i for i, b in enumerate(kept)}   # 每根 K 线的首个 tick 序号唯一，用它建旧序号 -> 新序号
+        remap = {old_i: by_ti0.get(b['ti0']) for old_i, b in enumerate(old)}
+        result['bigOrders'] = [{**o, 'bar': remap[o['bar']]} for o in big_orders if remap.get(o['bar']) is not None]
 
 
 @bp.route('/api/depth/footprint')
@@ -293,6 +315,7 @@ def depth_footprint():
         result = depth_market.build_footprint(td, period, request.args.get('day') or None, big_order)
     except ValueError as e:
         raise bad_request(str(e))
+    _apply_sessions(td, result, big_orders=result.get('bigOrders', []))
     return jsonify({"success": True, **result})
 
 

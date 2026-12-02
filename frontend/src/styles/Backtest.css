@@ -398,6 +398,16 @@
   margin-bottom: 10px;
 }
 
+/* 该品种的交易时段说明（图上按它分日盘 / 夜盘） */
+.kline-sessions {
+  margin-bottom: 6px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .detail-equity {
   width: 100%;
   height: clamp(200px, 31vh, 400px);   /* 900px 窗口 ≈ 280px */

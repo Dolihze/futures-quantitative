@@ -55,8 +55,10 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
+import { axisLabels as sessionAxisLabels, sessionBreaks } from '@/utils/tradingSessions'
 
 const props = defineProps({
+  sessions: { type: Object, default: null },    // 后端按品种返回的交易时段（见 utils/tradingSessions.js），null = 不分时段
   // 后端 footprint 的 bars：[{ time, open, high, low, close, volume, levels: [{price, buy, sell, neutral}] }]
   bars: { type: /** @type {import('vue').PropType<import('@/api/types').DepthFootprintBar[]>} */ (Array), default: () => [] },
   // 大单列表：[{ bar, index, price, volume, side, bs }]。阈值过滤在前端做，调阈值不用重新请求
@@ -88,7 +90,7 @@ let raf = 0
 // colW：每根 K 线的列宽（像素）；rowH：每个价位的行高（像素）；
 // offsetX：第 0 根 K 线左边缘相对画布的像素；priceTop：画布顶部对应的价格
 const view = { colW: 96, rowH: 18, offsetX: 0, priceTop: 0 }
-const PAD = { left: 8, right: 64, top: 30, bottom: 26 }   // 右侧留给价格轴，底部给时间轴
+const PAD = { left: 8, right: 64, top: 30, bottom: 36 }   // 右侧留给价格轴，底部给时间轴（时段第一根的标签有两行）
 
 const hoverInfo = ref(null)
 const bigOrder = computed(() => props.bigOrder)
@@ -99,8 +101,10 @@ let levelMaps = []
 let priceMin = 0
 let priceMax = 0
 let globalMaxVol = 1      // 全局单价位最大成交量，色块深浅按它归一化（每根 K 线内部归一会让小量 K 线也很深，误导）
+let sessionBreakAt = new Map()   // K 线序号 -> 时段分界（该序号是新时段的第一根）
 
 function prepare() {
+  sessionBreakAt = new Map(sessionBreaks(props.bars, props.sessions).map((b) => [b.index, b]))
   levelMaps = []
   let lo = Infinity
   let hi = -Infinity
@@ -320,9 +324,10 @@ function draw() {
     ctx.lineTo(x + 0.5, yLow)
     ctx.stroke()
 
-    // 列分隔线
-    ctx.strokeStyle = c.axisLine
-    ctx.lineWidth = 1
+    // 列分隔线：下一根是新时段的第一根（夜盘 / 早盘 / 午盘切换）时画成醒目的分界线
+    const brk = sessionBreakAt.get(i + 1)
+    ctx.strokeStyle = brk ? c.divider : c.axisLine
+    ctx.lineWidth = brk ? 2 : 1
     ctx.beginPath()
     ctx.moveTo(Math.round(x + w) + 0.5, plotTop)
     ctx.lineTo(Math.round(x + w) + 0.5, plotBottom)
@@ -399,12 +404,16 @@ function drawAxes(c, i0, i1, pTop, pBottom) {
   ctx.textAlign = 'center'
   ctx.textBaseline = 'top'
   const every = Math.max(1, Math.ceil(54 / view.colW))
-  const multiDay = new Set(props.bars.map((b) => b.time.slice(0, 10))).size > 1
+  const hasSession = props.sessions && props.bars.length && props.bars[0].session != null
+  const multiDay = new Set(props.bars.map((b) => (hasSession ? b.day : null) || b.time.slice(0, 10))).size > 1
+  const labels = hasSession ? sessionAxisLabels(props.bars, props.sessions, { multiDay }) : null
   for (let i = i0; i <= i1; i++) {
-    if (i % every !== 0) continue
+    const isBreak = sessionBreakAt.has(i)
+    if (i % every !== 0 && !isBreak) continue   // 时段第一根始终标出
     const t = props.bars[i].time
-    const label = t.length <= 10 ? t : multiDay ? t.slice(5) : t.slice(11)
-    ctx.fillText(label, xOfBar(i) + view.colW / 2, plotBottom + 6)
+    const label = labels ? labels[i] : t.length <= 10 ? t : multiDay ? t.slice(5) : t.slice(11)
+    // 带时段名的标签有两行（日期/时段名 + 时间），逐行画
+    label.split('\n').forEach((line, k) => ctx.fillText(line, xOfBar(i) + view.colW / 2, plotBottom + 4 + k * 11))
   }
 
   // 轴与绘图区之间的分隔线

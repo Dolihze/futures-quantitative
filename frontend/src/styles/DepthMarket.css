@@ -350,6 +350,17 @@
   margin-left: 4px;
 }
 
+/* 该品种的交易时段说明（图上按它分日盘 / 夜盘）；上提 8px 贴近工具栏分隔线 */
+.depth-sessions {
+  flex-shrink: 0;
+  margin: -8px 0 8px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* K 线 + 盘口：左大右小 */
 .depth-body {
   flex: 1;

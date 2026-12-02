@@ -148,7 +148,7 @@ export function runBacktest(params) {
 // 量化回测详情：只取某合约某周期的 K 线（不重跑回测），用于「K线与买卖点」切换显示周期
 /**
  * @param {import('./types').BacktestParams} params
- * @returns {Promise<ApiResult & { data: import('./types').BacktestKlineBar[], symbol: string, symbolName: string, count: number }>}
+ * @returns {Promise<import('./types').BacktestKline>}
  */
 export function getBacktestKline(params) {
   return http({
@@ -256,7 +256,7 @@ export function getReviewDayTrades(params) {
 // 交易复盘：某个合约在某个交易日的 1 分钟 K 线（取自本地历史行情库，需先在数据库管理导入该合约的 tick）
 /**
  * @param {{ symbol: string, day: string }} params
- * @returns {Promise<ApiResult & { available?: boolean, symbol?: string, day?: string, period?: number, data: import('./types').BacktestKlineBar[], count?: number, partial?: boolean }>}
+ * @returns {Promise<import('./types').ReviewDayKline>}
  */
 export function getReviewDayKline(params) {
   return http({

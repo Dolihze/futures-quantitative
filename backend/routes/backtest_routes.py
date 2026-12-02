@@ -5,7 +5,7 @@
 """
 from flask import Blueprint, jsonify, request
 
-from backend.core import backtest_engine, recent_store
+from backend.core import backtest_engine, recent_store, trading_sessions
 from backend.errors import bad_request, not_found, wrap_errors
 from backend.services import backtest_service, kline_store
 
@@ -81,8 +81,11 @@ def get_kline_data():
     bars = backtest_engine.slice_recent_days(backtest_service.fetch_backtest_bars(symbol, period), days)
     if not bars:
         raise not_found('未获取到数据')
-    return jsonify({'success': True, 'data': bars, 'symbol': symbol,
-                    'symbolName': backtest_engine.contract_name(symbol), 'count': len(bars)})
+    # 显示用：按品种交易时段剔除时段外的 K 线（回测 K 线的 time 是结束时间），并给每根标 session
+    shown, dropped, desc = trading_sessions.filter_and_mark(symbol, bars, bar_end=True)
+    return jsonify({'success': True, 'data': shown, 'symbol': symbol,
+                    'symbolName': backtest_engine.contract_name(symbol), 'count': len(shown),
+                    'sessions': desc, 'droppedBars': dropped})
 
 
 @bp.route('/api/backtest/strategies')
@@ -144,7 +147,14 @@ def backtest_run():
     if not bars:
         raise not_found('未获取到K线数据')
     result = backtest_engine.run_backtest(bars, strategy, symbol, lots)
-    result.update(success=True, days=days, period=sdef.period, kline=bars,
+    # 回测用全部 K 线（策略依赖完整数据）；只在显示层按品种交易时段剔除时段外的 K 线，
+    # 成交的 entryIndex / exitIndex 同步重映射到显示 K 线的序号（时间字段 entryTime / exitTime 不变）
+    shown, dropped, desc = trading_sessions.filter_and_mark(symbol, bars, bar_end=True)
+    if dropped:
+        result['trades'], hidden = trading_sessions.remap_trades(result['trades'], bars, shown)
+        result['hiddenTrades'] = hidden
+    result.update(success=True, days=days, period=sdef.period, kline=shown,
+                  sessions=desc, droppedBars=dropped,
                   symbolName=backtest_engine.contract_name(symbol),
                   coverage=backtest_engine.data_coverage(all_bars, days))
     return jsonify(result)
