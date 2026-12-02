@@ -6,10 +6,11 @@
 
 原则同 log_store：这只是辅助体验，任何数据库错误都只打印，绝不向外抛，不能影响回测本身。
 """
-import os
 import sqlite3
 import threading
 import time
+
+from backend.core import db
 
 DB_FILENAME = "recent.db"
 MAX_RECENT = 3
@@ -21,24 +22,10 @@ _conn_path = None
 
 
 def db_path():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "futures-quantitative", DB_FILENAME)
+    return db.db_path(DB_FILENAME)
 
 
-def _connect():
-    """取得（必要时建立）连接。调用方须持有 _lock。路径变化（如测试改了 LOCALAPPDATA）时重连。"""
-    global _conn, _conn_path
-    path = db_path()
-    if _conn is not None and _conn_path == path:
-        return _conn
-    if _conn is not None:
-        try:
-            _conn.close()
-        except sqlite3.Error:
-            pass
-        _conn = None
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False, timeout=5)
+def _v1(conn):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS recent_items ("
         " kind TEXT NOT NULL,"
@@ -46,9 +33,16 @@ def _connect():
         " used_at REAL NOT NULL,"
         " PRIMARY KEY (kind, value))"
     )
-    conn.commit()
-    _conn, _conn_path = conn, path
-    return conn
+
+
+MIGRATIONS = [_v1]
+
+
+def _connect():
+    """取得（必要时建立）连接。调用方须持有 _lock。路径变化（如测试改了 LOCALAPPDATA）时重连。"""
+    global _conn, _conn_path
+    _conn, _conn_path = db.open_connection(DB_FILENAME, MIGRATIONS, _conn, _conn_path)
+    return _conn
 
 
 def touch(kind, value):

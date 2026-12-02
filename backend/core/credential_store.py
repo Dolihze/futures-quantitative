@@ -30,7 +30,8 @@ import threading
 import time
 from ctypes import wintypes
 
-APP_DIRNAME = "futures-quantitative"
+from backend.core import db
+
 DB_FILENAME = "credentials.db"
 FILENAME = "credentials.dat"   # 旧版 JSON 文件名，仅用于一次性导入
 # DPAPI 附加熵：不同用途的数据互不通用，也避免被其它程序直接用 CryptUnprotectData 解开
@@ -40,8 +41,7 @@ _IS_WINDOWS = sys.platform == "win32"
 
 
 def db_path():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, APP_DIRNAME, DB_FILENAME)
+    return db.db_path(DB_FILENAME)
 
 
 # ----------------------------------------------------------------------------
@@ -103,46 +103,29 @@ _conn = None
 _conn_path = None
 
 
+def _v1(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS credentials ("
+        " slot TEXT NOT NULL,"                      # 用途：'' = 登录页；'monitor' = 量化监控的被监控账号
+        " broker TEXT NOT NULL,"
+        " username TEXT NOT NULL,"
+        " password_enc TEXT NOT NULL DEFAULT '',"   # DPAPI 密文（base64），绝不存明文
+        " used_at REAL NOT NULL,"                   # 最近一次保存时间，用于排序
+        " PRIMARY KEY (slot, broker, username))"
+    )
+
+
+# 表结构升级步骤：第 i 个函数把库从版本 i 升到 i+1。以后改表只需在末尾追加一个函数
+MIGRATIONS = [_v1]
+
+
 def _connect():
     """取得（必要时建立）连接并确保表结构 / 旧数据迁移完成。调用方须持有 _lock。
     路径变化（如测试改了 LOCALAPPDATA）时重连。"""
     global _conn, _conn_path
-    path = db_path()
-    if _conn is not None and _conn_path == path:
-        return _conn
-    if _conn is not None:
-        try:
-            _conn.close()
-        except sqlite3.Error:
-            pass
-        _conn = None
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False, timeout=5)
-    try:
-        _migrate_schema(conn)
-        _import_legacy_files(conn)
-    except Exception:
-        conn.close()
-        raise
-    _conn, _conn_path = conn, path
-    return conn
-
-
-def _migrate_schema(conn):
-    """按 PRAGMA user_version 逐版本升级表结构。以后改表只需追加一个 `if version < N` 分支。"""
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version < 1:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS credentials ("
-            " slot TEXT NOT NULL,"                      # 用途：'' = 登录页；'monitor' = 量化监控的被监控账号
-            " broker TEXT NOT NULL,"
-            " username TEXT NOT NULL,"
-            " password_enc TEXT NOT NULL DEFAULT '',"   # DPAPI 密文（base64），绝不存明文
-            " used_at REAL NOT NULL,"                   # 最近一次保存时间，用于排序
-            " PRIMARY KEY (slot, broker, username))"
-        )
-        conn.execute("PRAGMA user_version = 1")
-    conn.commit()
+    _conn, _conn_path = db.open_connection(DB_FILENAME, MIGRATIONS, _conn, _conn_path,
+                                           after_migrate=_import_legacy_files)
+    return _conn
 
 
 def _legacy_records(path):

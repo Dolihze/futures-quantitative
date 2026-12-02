@@ -13,10 +13,11 @@
   * 只存「未结束」的轮次；轮次结束（止损 / 收盘 / 手动平掉）时删除对应记录。
 """
 import json
-import os
 import sqlite3
 import threading
 import time
+
+from backend.core import db
 
 DB_FILENAME = "copy_rounds.db"
 # 超过这么多天没更新的记录视为遗留垃圾（正常轮次最长跨一个夜盘 + 周末），启动时清理
@@ -28,24 +29,10 @@ _conn_path = None
 
 
 def db_path():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "futures-quantitative", DB_FILENAME)
+    return db.db_path(DB_FILENAME)
 
 
-def _connect():
-    """取得（必要时建立）连接。调用方须持有 _lock。路径变化（如测试改了 LOCALAPPDATA）时重连。"""
-    global _conn, _conn_path
-    path = db_path()
-    if _conn is not None and _conn_path == path:
-        return _conn
-    if _conn is not None:
-        try:
-            _conn.close()
-        except sqlite3.Error:
-            pass
-        _conn = None
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False, timeout=5)
+def _v1(conn):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS anti_grid_rounds ("
         " broker TEXT NOT NULL,"
@@ -56,9 +43,16 @@ def _connect():
         " updated REAL NOT NULL,"
         " PRIMARY KEY (broker, username, vt_symbol, sign))"
     )
-    conn.commit()
-    _conn, _conn_path = conn, path
-    return conn
+
+
+MIGRATIONS = [_v1]
+
+
+def _connect():
+    """取得（必要时建立）连接。调用方须持有 _lock。路径变化（如测试改了 LOCALAPPDATA）时重连。"""
+    global _conn, _conn_path
+    _conn, _conn_path = db.open_connection(DB_FILENAME, MIGRATIONS, _conn, _conn_path)
+    return _conn
 
 
 def save(broker, username, vt_symbol, sign, data):

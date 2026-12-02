@@ -17,12 +17,13 @@
 调用方回退到直接解析 Excel，不能因为库坏了就让复盘不可用。
 """
 import json
-import os
 import sqlite3
 import threading
 import time
 
 import pandas as pd
+
+from backend.core import db
 
 DB_FILENAME = "review_trades.db"
 
@@ -35,24 +36,10 @@ _conn_path = None
 
 
 def db_path():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "futures-quantitative", DB_FILENAME)
+    return db.db_path(DB_FILENAME)
 
 
-def _connect():
-    """取得（必要时建立）连接。调用方须持有 _lock。路径变化（如测试改了 LOCALAPPDATA）时重连。"""
-    global _conn, _conn_path
-    path = db_path()
-    if _conn is not None and _conn_path == path:
-        return _conn
-    if _conn is not None:
-        try:
-            _conn.close()
-        except sqlite3.Error:
-            pass
-        _conn = None
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False, timeout=5)
+def _v1(conn):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS review_files ("
         " name TEXT PRIMARY KEY,"
@@ -85,9 +72,21 @@ def _connect():
         " PRIMARY KEY (file_name, row_no))"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_review_trades_time ON review_trades(time)")
-    conn.commit()
-    _conn, _conn_path = conn, path
-    return conn
+
+
+def _v2(conn):
+    # time 索引没有任何查询用到（读明细只按 file_name + row_no），只会拖慢导入写入
+    conn.execute("DROP INDEX IF EXISTS idx_review_trades_time")
+
+
+MIGRATIONS = [_v1, _v2]
+
+
+def _connect():
+    """取得（必要时建立）连接。调用方须持有 _lock。路径变化（如测试改了 LOCALAPPDATA）时重连。"""
+    global _conn, _conn_path
+    _conn, _conn_path = db.open_connection(DB_FILENAME, MIGRATIONS, _conn, _conn_path)
+    return _conn
 
 
 def _num(v):
