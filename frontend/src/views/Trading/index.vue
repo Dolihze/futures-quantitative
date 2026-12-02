@@ -469,6 +469,8 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessageBox, ClickOutside as vClickOutside } from 'element-plus'
 import { notify } from '@/utils/notify'
+import { SETTING_TRADING } from '@/api/settings'
+import { createBackendSetting } from '@/utils/backendSetting'
 // 交易相关接口走入口层：真实账号请求后端 CTP；调试模式（跳过登录进入）用前端假数据，见 api/trading.js
 import {
   getAccount,
@@ -597,7 +599,7 @@ const contractLabel = (name, symbol) => {
   return `${n}（${s}）`
 }
 
-// ---- 交易设置：交易委托确认（下单 / 撤单 / 反手）、开仓自动止损止盈（存在 localStorage，各账号 / 调试模式共用）----
+// ---- 交易设置：交易委托确认（下单 / 撤单 / 反手）、开仓自动止损止盈（存后端数据库，localStorage 只作本地副本，各账号 / 调试模式共用）----
 // 默认全部需要确认、不自动止损止盈：用户主动关闭才会直接执行。
 // 下单确认 = 买多 / 卖空 / 平多 / 平空（含持仓行上的「平仓」）。
 const SETTINGS_KEY = 'trading.settings'
@@ -620,11 +622,11 @@ const toTicks = (v, fallback) => {
   return Number.isInteger(n) && n >= 0 && n <= GUARD_MAX_TICKS ? n : fallback
 }
 
-// 读取并逐项校验：存储内容缺项 / 损坏 / 类型不对时，缺的部分用默认值，不会让页面报错
-const loadSettings = () => {
+// 把一份保存的设置（来自本地或后端）逐项校验后合并进默认值：缺项 / 损坏 / 类型不对时，缺的部分用默认值，不会让页面报错
+const normalizeSettings = (saved) => {
   const base = defaultSettings()
   try {
-    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}
+    saved = saved || {}
     for (const i of CONFIRM_ITEMS) {
       if (typeof saved.confirm?.[i.key] === 'boolean') base.confirm[i.key] = saved.confirm[i.key]
     }
@@ -636,25 +638,52 @@ const loadSettings = () => {
       base.guard.takeProfitTicks = GUARD_DEFAULT_PROFIT_TICKS
     }
   } catch (error) {
-    // 存储被清理 / 内容损坏：用默认设置
+    // 内容损坏：用默认设置
   }
   return base
 }
 
-const settings = reactive(loadSettings())
+// 本地副本（localStorage）：页面一打开就要同步拿到设置；后端数据到达后以后端为准（见下面的 settingsSync）
+const readLocalSettings = () => {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY)
+    return raw === null ? undefined : JSON.parse(raw)
+  } catch (error) {
+    return undefined // 存储被清理 / 内容损坏：当作没有
+  }
+}
+
+const settings = reactive(normalizeSettings(readLocalSettings()))
 const settingsVisible = ref(false)
 
-watch(
-  settings,
-  () => {
+const currentSettings = () => ({
+  confirm: { ...settings.confirm },
+  guard: { ...settings.guard },
+  version: SETTINGS_VERSION
+})
+
+// 交易设置存后端数据库：清理 WebView 数据、整体导出 / 迁移都不会丢。
+// 后端没有而本地有旧值时，一次性迁移上去；后端不可用时继续用本地值，不会拿默认值覆盖后端已保存的设置
+const settingsSync = createBackendSetting({
+  key: SETTING_TRADING,
+  readLocal: readLocalSettings,
+  writeLocal: (v) => {
     try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings, version: SETTINGS_VERSION }))
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(v))
     } catch (error) {
       // 存储不可用：本次会话内仍然有效，只是不会持久化
     }
   },
-  { deep: true }
-)
+  apply: (v) => {
+    const next = normalizeSettings(v)
+    Object.assign(settings.confirm, next.confirm)
+    Object.assign(settings.guard, next.guard)
+  },
+  snapshot: currentSettings,
+  onSaveError: () => notify.error('交易设置保存失败，重启后可能恢复为之前的设置')
+})
+
+watch(settings, () => settingsSync.save(), { deep: true })
 
 const resetSettings = () => {
   const d = defaultSettings()
@@ -1351,9 +1380,11 @@ const closeModal = () => {
 // 合约、委托、持仓；暂时没有会话（后端启动稍慢等）时静默重试，等会话就绪后自动接上
 onMounted(() => {
   startAccountPolling()
+  settingsSync.start()
 })
 
 onUnmounted(() => {
+  settingsSync.dispose()
   disposed = true
   stopAccountPolling()
   stopTradingPolling()
