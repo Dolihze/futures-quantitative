@@ -1,133 +1,182 @@
 <template>
   <div class="db-content backup-panel">
+    <!-- ============ 导入对话框：选包 -> 检查 -> 选模式 -> 导入（与另外两个 Tab 的导入对话框一致） ============ -->
+    <el-dialog v-model="importVisible" title="导入数据" width="520px" class="db-import-dialog"
+               append-to-body :close-on-click-modal="!importBusy && !inspectBusy" :close-on-press-escape="!importBusy && !inspectBusy"
+               @closed="onDialogClosed">
+      <!-- 第 1 步：选择导出包 -->
+      <template v-if="!inspected">
+        <el-upload
+          drag
+          :auto-upload="false"
+          :show-file-list="false"
+          accept=".zip"
+          :limit="1"
+          :disabled="importBusy || inspectBusy"
+          :on-change="onPickFile"
+          class="db-upload bk-upload"
+        >
+          <div class="db-upload-text">
+            <div class="db-upload-main">拖拽导出包到此处，或 <em>点击选择</em></div>
+            <div class="db-upload-tip">选择本软件导出的 .zip 压缩包。先检查内容，确认后才会真正导入；导入前会自动备份本机现有的数据。</div>
+          </div>
+        </el-upload>
+        <div v-if="inspectBusy" class="db-bulk-status bk-status">
+          <el-progress :percentage="inspectPercent" :stroke-width="14" :format="() => `${inspectPercent}%`"
+                       :indeterminate="inspectPercent >= 100" :duration="2" />
+          <div class="db-bulk-progress-text">{{ inspectPercent >= 100 ? '正在检查导出包...' : `正在读取 ${inspectPercent}%` }}</div>
+        </div>
+        <div v-if="inspectError" class="db-bulk-status bk-status">
+          <div class="db-bulk-fail"><span>检查失败</span><span>{{ inspectError }}</span></div>
+        </div>
+      </template>
+
+      <!-- 第 2 步：确认内容和处理方式 -->
+      <template v-else>
+        <div class="bk-pkg">
+          <div class="bk-pkg-title" :title="inspected.fileName">🗄 {{ inspected.fileName }}</div>
+          <div class="bk-pkg-meta">
+            <span>导出时间：{{ inspected.manifest.exportedAt }}</span>
+            <span>软件版本：{{ inspected.manifest.appVersion }}</span>
+          </div>
+          <div class="bk-pkg-tags">
+            <span class="bk-tag">设置 / 跟单记录 / 跟单日志</span>
+            <span class="bk-tag">
+              复盘文件 {{ inspected.reviewFiles.count }} 个<template v-if="inspected.reviewFiles.overlap">（{{ inspected.reviewFiles.overlap }} 个本机已有）</template>
+            </span>
+            <span class="bk-tag" :class="{ off: !inspected.manifest.includesDepth }">
+              {{ inspected.manifest.includesDepth ? `行情数据 ${inspected.depthFiles.count} 份` : '不含行情数据' }}
+            </span>
+          </div>
+        </div>
+
+        <div v-if="inspected.running" class="bk-banner warn">
+          本机的跟单正在运行，导入会改动跟单配置和记录。请先到「量化监控」停止跟单，再回来导入。
+        </div>
+
+        <div class="bk-mode-title">本机已有数据时怎么处理？</div>
+        <el-radio-group v-model="mode" :disabled="importBusy" class="bk-radios">
+          <el-radio value="merge" class="bk-radio" :class="{ active: mode === 'merge' }">
+            <b>合并（推荐）</b>
+            <span class="bk-radio-desc">两边的数据都保留；同一项设置两边不一样时，以导出包为准。已有的同名文件不会被覆盖。</span>
+          </el-radio>
+          <el-radio value="replace" class="bk-radio" :class="{ active: mode === 'replace' }">
+            <b>覆盖</b>
+            <span class="bk-radio-desc">设置、跟单记录等以导出包为准，本机这些数据会被替换（导入前会自动备份）。本机的复盘和行情文件不会被删除。适合新电脑初始化。</span>
+          </el-radio>
+        </el-radio-group>
+
+        <div class="bk-banner">导入不包含登录密码，导入后请在登录页重新登录。</div>
+
+        <div v-if="importBusy" class="db-bulk-status bk-status">
+          <el-progress :percentage="importPercent" :stroke-width="14" :format="() => `${importPercent}%`"
+                       :indeterminate="importPercent >= 100" :duration="2" />
+          <div class="db-bulk-progress-text">{{ importText }}</div>
+        </div>
+      </template>
+
+      <template #footer>
+        <el-button :disabled="importBusy" @click="onCancelClick">{{ inspected ? '返回重选' : (importResult ? '关闭' : '取消') }}</el-button>
+        <el-button v-if="inspected" type="primary" :loading="importBusy"
+                   :disabled="inspected.running || exportBusy" @click="confirmImport">
+          {{ importBusy ? '导入中...' : (mode === 'replace' ? '覆盖导入' : '合并导入') }}
+        </el-button>
+      </template>
+    </el-dialog>
+
     <!-- ============ 导出 ============ -->
-    <div class="db-panel">
+    <div class="db-panel bk-panel">
       <div class="db-panel-head">
         <span>导出数据（换电脑 / 备份）</span>
+        <span class="db-total" v-if="estimate">
+          共 {{ exportCount }} 项 · 预计 {{ formatSize(exportSize) }}
+        </span>
+        <el-button size="small" type="primary" plain :loading="exportBusy" :disabled="!estimate || importBusy" @click="startExport">
+          {{ exportBusy ? '导出中…' : '导出数据' }}
+        </el-button>
       </div>
-      <div class="bk-body">
-        <p class="bk-intro">把本机的复盘记录、跟单记录、自选合约、各项设置打成一个压缩包。换了电脑后，在新电脑的这个页面导入即可恢复。</p>
 
-        <div v-if="estimate" class="bk-list">
-          <div class="bk-item">
-            <span class="bk-name">设置、跟单记录、跟单日志、最近使用</span>
-            <span class="bk-size">{{ formatSize(smallDbSize) }}</span>
-          </div>
-          <div class="bk-item">
-            <span class="bk-name">复盘交易记录文件（{{ estimate.reviewFiles.count }} 个）</span>
-            <span class="bk-size">{{ formatSize(estimate.reviewFiles.size) }}</span>
-          </div>
-          <div class="bk-item" :class="{ muted: !includeDepth }">
-            <el-checkbox v-model="includeDepth" :disabled="exportBusy || !estimate.depthFiles.count">
-              历史行情数据（{{ estimate.depthFiles.count }} 份）
-            </el-checkbox>
-            <span class="bk-size">{{ formatSize(estimate.depthFiles.size) }}</span>
-          </div>
-        </div>
-        <div v-else class="bk-hint">{{ estimateError || '正在统计数据量...' }}</div>
-
-        <div v-if="includeDepth && estimate && estimate.depthFiles.size > 500 * 1048576" class="bk-warn">
-          行情数据较大，打包和保存会花一些时间，请耐心等待。
-        </div>
-
-        <div class="bk-notice">
-          <b>不会导出登录密码。</b>密码用本机的 Windows 账户加密，换电脑后无法解开，请在新电脑上重新登录。
-          未平仓的反网格轮次属于运行状态，也不会导出。
-        </div>
-
-        <div class="bk-actions">
-          <el-button type="primary" :loading="exportBusy" :disabled="!estimate || importBusy" @click="startExport">
-            {{ exportBusy ? '导出中...' : '导出数据' }}
-          </el-button>
-          <span v-if="exportBusy" class="bk-progress-text">{{ exportText }}</span>
-        </div>
-        <el-progress v-if="exportBusy" :percentage="exportPercent" :stroke-width="8" :show-text="false"
-                     :indeterminate="exportPercent >= 100" :duration="2" class="bk-progress" />
-        <div v-if="exportResult" class="bk-result ok">{{ exportResult }}</div>
-        <div v-if="exportError" class="bk-result error">{{ exportError }}</div>
+      <div class="db-ledger-tip">
+        把本机的复盘记录、跟单记录、自选合约、各项设置打成一个压缩包。换了电脑后，在新电脑的这个页面导入即可恢复。
+        <b>不会导出登录密码</b>（密码用本机的 Windows 账户加密，换电脑后无法解开，请在新电脑上重新登录）；未平仓的反网格轮次属于运行状态，也不会导出。
       </div>
+
+      <div v-if="!estimate" class="db-empty">{{ estimateError || '正在统计数据量...' }}</div>
+
+      <div v-else class="db-table">
+        <div class="db-row db-row-head bk-row">
+          <span class="c-check">导出</span>
+          <span class="c-symbol">数据内容</span>
+          <span class="c-num">数量</span>
+          <span class="c-num">大小</span>
+        </div>
+
+        <div class="db-row db-row-item bk-row bk-static">
+          <span class="c-check"><el-checkbox :model-value="true" disabled /></span>
+          <span class="c-symbol"><b>⚙ 设置与跟单数据</b><small>设置、跟单记录、跟单日志、最近使用</small></span>
+          <span class="c-num">{{ (estimate.databases || []).length }} 个库</span>
+          <span class="c-num">{{ formatSize(smallDbSize) }}</span>
+        </div>
+
+        <div class="db-row db-row-item bk-row bk-static">
+          <span class="c-check"><el-checkbox :model-value="true" disabled /></span>
+          <span class="c-symbol"><b>📄 历史交易记录</b><small>复盘用的成交明细文件</small></span>
+          <span class="c-num">{{ estimate.reviewFiles.count }} 个</span>
+          <span class="c-num">{{ formatSize(estimate.reviewFiles.size) }}</span>
+        </div>
+
+        <div class="db-row db-row-item bk-row" :class="{ selected: includeDepth, disabled: !estimate.depthFiles.count }"
+             @click="toggleDepth">
+          <span class="c-check" @click.stop>
+            <el-checkbox v-model="includeDepth" :disabled="exportBusy || !estimate.depthFiles.count" />
+          </span>
+          <span class="c-symbol"><b>🗄 历史行情数据</b><small>{{ estimate.depthFiles.count ? '可选，体积通常很大' : '本机还没有行情数据' }}</small></span>
+          <span class="c-num">{{ estimate.depthFiles.count }} 份</span>
+          <span class="c-num">{{ formatSize(estimate.depthFiles.size) }}</span>
+        </div>
+      </div>
+
+      <div v-if="includeDepth && estimate && estimate.depthFiles.size > 500 * 1048576" class="bk-banner warn bk-inline">
+        行情数据较大，打包和保存会花一些时间，请耐心等待。
+      </div>
+
+      <div v-if="exportBusy" class="db-bulk-status bk-status bk-inline">
+        <el-progress :percentage="exportPercent" :stroke-width="14" :format="() => `${exportPercent}%`"
+                     :indeterminate="exportPercent >= 100" :duration="2" />
+        <div class="db-bulk-progress-text">{{ exportText }}</div>
+      </div>
+      <div v-if="exportResult" class="bk-banner ok bk-inline">{{ exportResult }}</div>
+      <div v-if="exportError" class="bk-banner error bk-inline">{{ exportError }}</div>
     </div>
 
     <!-- ============ 导入 ============ -->
-    <div class="db-panel">
+    <div class="db-panel bk-panel">
       <div class="db-panel-head">
         <span>导入数据（从另一台电脑恢复）</span>
+        <el-button class="bk-head-btn" size="small" type="primary" plain :loading="importBusy" :disabled="exportBusy"
+                   @click="openImport">
+          {{ importBusy ? '导入中…' : '导入数据' }}
+        </el-button>
       </div>
-      <div class="bk-body">
-        <p class="bk-intro">选择之前导出的压缩包。先检查内容，确认后才会真正导入；导入前会自动备份本机现有的数据。</p>
 
-        <template v-if="!inspected">
-          <el-upload
-            drag
-            :auto-upload="false"
-            :show-file-list="false"
-            accept=".zip"
-            :limit="1"
-            :disabled="importBusy"
-            :on-change="onPickFile"
-            class="db-upload bk-upload"
-          >
-            <div class="db-upload-text">
-              <div class="db-upload-main">拖拽导出包到此处，或 <em>点击选择</em></div>
-              <div class="db-upload-tip">选择本软件导出的 .zip 压缩包</div>
-            </div>
-          </el-upload>
-          <el-progress v-if="inspectBusy" :percentage="inspectPercent" :stroke-width="8"
-                       :show-text="false" :indeterminate="inspectPercent >= 100" :duration="2" class="bk-progress" />
-          <div v-if="inspectBusy" class="bk-hint">{{ inspectPercent >= 100 ? '正在检查导出包...' : `正在读取 ${inspectPercent}%` }}</div>
-          <div v-if="inspectError" class="bk-result error">{{ inspectError }}</div>
-        </template>
+      <div class="db-ledger-tip">
+        选择之前导出的 .zip 压缩包。会先检查包内容，由你确认后才真正导入；导入前自动备份本机现有数据，不会删除本机已有的复盘和行情文件。
+      </div>
 
-        <template v-else>
-          <div class="bk-pkg">
-            <div class="bk-pkg-title">{{ inspected.fileName }}</div>
-            <div class="bk-pkg-line">导出时间：{{ inspected.manifest.exportedAt }}　软件版本：{{ inspected.manifest.appVersion }}</div>
-            <div class="bk-pkg-line">
-              包含：设置、跟单记录、跟单日志、最近使用；复盘文件 {{ inspected.reviewFiles.count }} 个<template v-if="inspected.reviewFiles.overlap">（其中 {{ inspected.reviewFiles.overlap }} 个本机已有同名文件）</template>；
-              <template v-if="inspected.manifest.includesDepth">行情数据 {{ inspected.depthFiles.count }} 份</template>
-              <template v-else>不含行情数据</template>
-            </div>
-          </div>
+      <div v-if="importBusy && !importVisible" class="db-bulk-status bk-status bk-inline">
+        <el-progress :percentage="importPercent" :stroke-width="14" :format="() => `${importPercent}%`"
+                     :indeterminate="importPercent >= 100" :duration="2" />
+        <div class="db-bulk-progress-text">{{ importText }}</div>
+      </div>
 
-          <div v-if="inspected.running" class="bk-warn bk-block">
-            本机的跟单正在运行，导入会改动跟单配置和记录。请先到「量化监控」停止跟单，再回来导入。
-          </div>
-
-          <div class="bk-mode">
-            <div class="bk-mode-title">本机已有数据时怎么处理？</div>
-            <el-radio-group v-model="mode" :disabled="importBusy" class="bk-radios">
-              <el-radio value="merge" class="bk-radio">
-                <b>合并（推荐）</b>
-                <span class="bk-radio-desc">两边的数据都保留；同一项设置两边不一样时，以导出包为准。已有的同名文件不会被覆盖。</span>
-              </el-radio>
-              <el-radio value="replace" class="bk-radio">
-                <b>覆盖</b>
-                <span class="bk-radio-desc">设置、跟单记录等以导出包为准，本机这些数据会被替换（导入前会自动备份）。本机的复盘和行情文件不会被删除。适合新电脑初始化。</span>
-              </el-radio>
-            </el-radio-group>
-          </div>
-
-          <div class="bk-notice">
-            导入不包含登录密码，导入后请在登录页重新登录。
-          </div>
-
-          <div class="bk-actions">
-            <el-button :disabled="importBusy" @click="cancelInspect">取消</el-button>
-            <el-button type="primary" :loading="importBusy" :disabled="inspected.running || exportBusy" @click="confirmImport">
-              {{ importBusy ? '导入中...' : (mode === 'replace' ? '覆盖导入' : '合并导入') }}
-            </el-button>
-            <span v-if="importBusy" class="bk-progress-text">{{ importText }}</span>
-          </div>
-          <el-progress v-if="importBusy" :percentage="importPercent" :stroke-width="8" :show-text="false"
-                       :indeterminate="importPercent >= 100" :duration="2" class="bk-progress" />
-        </template>
-
-        <div v-if="importResult" class="bk-result ok">
-          <div>{{ importResult.summary }}</div>
-          <div class="bk-result-sub">导入前的本机数据已自动备份到：{{ importResult.backupPath }}</div>
-          <div class="bk-result-sub">{{ importResult.credentialsNotice }}</div>
-        </div>
-        <div v-if="importError" class="bk-result error">{{ importError }}</div>
+      <div v-if="importResult" class="bk-result-card">
+        <div class="bk-result-title">✓ {{ importResult.summary }}</div>
+        <div v-if="importResult.backupPath" class="bk-result-line">导入前的本机数据已自动备份到：{{ importResult.backupPath }}</div>
+        <div class="bk-result-line">{{ importResult.credentialsNotice }}</div>
+      </div>
+      <div v-else-if="importError" class="bk-banner error bk-inline">{{ importError }}</div>
+      <div v-else-if="!importBusy" class="db-empty bk-empty">
+        还没有导入记录。点上方“导入数据”选择导出包，检查通过后选择合并或覆盖即可恢复。
       </div>
     </div>
   </div>
@@ -163,6 +212,18 @@ const exportResult = ref('')
 const exportError = ref('')
 // 各小数据库的总大小（行情和复盘文件单独列）
 const smallDbSize = computed(() => (estimate.value?.databases || []).reduce((s, d) => s + d.size, 0))
+// 本次将导出的项目数 / 预计大小（随「历史行情数据」勾选变化）
+const exportCount = computed(() => (estimate.value ? 2 + (includeDepth.value ? 1 : 0) : 0))
+const exportSize = computed(() => {
+  const e = estimate.value
+  if (!e) return 0
+  return smallDbSize.value + e.reviewFiles.size + (includeDepth.value ? e.depthFiles.size : 0)
+})
+
+const toggleDepth = () => {
+  if (exportBusy.value || !estimate.value?.depthFiles.count) return
+  includeDepth.value = !includeDepth.value
+}
 
 const loadEstimate = async () => {
   try {
@@ -227,6 +288,7 @@ const startExport = async () => {
 }
 
 // ---------------- 导入 ----------------
+const importVisible = ref(false)
 const inspected = ref(null)     // 预检结果；有值表示进入「确认」步骤
 const inspectBusy = ref(false)
 const inspectPercent = ref(0)
@@ -238,6 +300,23 @@ const importPercent = ref(0)
 const importText = ref('')
 const importResult = ref(null)
 const importError = ref('')
+
+const openImport = () => {
+  inspectError.value = ''
+  importVisible.value = true
+}
+
+// 对话框关闭后：丢掉没确认的预检结果（通知后端删掉暂存包）
+const onDialogClosed = () => {
+  inspectError.value = ''
+  if (inspected.value && !importBusy.value) cancelInspect()
+}
+
+// 第一步点「取消 / 关闭」直接关对话框；第二步点「返回重选」回到选文件
+const onCancelClick = () => {
+  if (inspected.value) cancelInspect()
+  else importVisible.value = false
+}
 
 const onPickFile = async (uploadFile) => {
   const file = uploadFile.raw
@@ -288,6 +367,7 @@ const confirmImport = async () => {
   try {
     const started = await startBackupImport(info.uploadId, mode.value)
     inspected.value = null          // 后端已取走这个包：不能再用同一个 uploadId
+    importVisible.value = false     // 进度和结果回到面板里显示
     const task = await waitTask(started.taskId, (t) => {
       importPercent.value = t.total ? Math.min(99, Math.round((t.done / t.total) * 100)) : 0
       importText.value = t.current ? `正在导入：${t.current}` : '正在导入...'
@@ -309,6 +389,7 @@ const confirmImport = async () => {
     // 失败后回到「选文件」步骤：后端已取走（或已作废）这个包，用户需要重新选择
     importError.value = errText(e, '导入失败')
     inspected.value = null
+    importVisible.value = false
   } finally {
     importBusy.value = false
   }
@@ -362,138 +443,229 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* 公共样式（面板 / 表格 / 上传区 / 进度）复用 Database.css，这里只放备份页独有的部分 */
+@import '@/styles/Database.css';
+
+/* 两个面板各占内容高度，整页内容多时在页内滚动（不像另外两个 Tab 那样让单个列表撑满） */
 .backup-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  gap: 0;
   overflow-y: auto;
-  min-height: 0;
 }
-.bk-body {
-  padding: 14px 18px 18px;
+
+.backup-panel > .db-panel.bk-panel {
+  display: block;
+  flex: none;
 }
-.bk-intro {
-  margin: 0 0 12px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.6;
+
+/* 导出清单表：勾选 / 数据内容 / 数量 / 大小 */
+.bk-row {
+  grid-template-columns: 56px minmax(220px, 3fr) 100px 110px;
 }
-.bk-list {
-  border: 1px solid var(--border-color, #e4e7ed);
-  border-radius: 6px;
-  margin-bottom: 12px;
+
+.bk-row .c-symbol small {
+  flex: 1;
 }
-.bk-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 9px 14px;
-  font-size: 13px;
+
+.bk-row.bk-static {
+  cursor: default;
 }
-.bk-item + .bk-item {
-  border-top: 1px solid var(--border-color, #e4e7ed);
+
+.bk-row.bk-static:hover {
+  background: transparent;
 }
-.bk-item.muted .bk-size {
-  opacity: 0.55;
+
+.bk-row.selected {
+  background: rgba(var(--primary-rgb), 0.1);
 }
-.bk-size {
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
+
+.bk-row.disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
-.bk-notice {
-  margin: 12px 0;
+
+.db-panel-head .bk-head-btn {
+  margin-left: auto;
+}
+
+/* 面板内的提示条 / 进度 / 结果：与表格保持同样的左右留白 */
+.bk-inline {
+  margin: 12px 0 0;
+}
+
+.bk-status {
+  flex: none;
+  margin-top: 12px;
+}
+
+/* 提示条（蓝：说明；黄：警告；绿：成功；红：失败） */
+.bk-banner {
+  margin: 12px 0 0;
   padding: 9px 12px;
   border-radius: 6px;
-  background: rgba(64, 158, 255, 0.08);
+  background: rgba(var(--primary-rgb), 0.08);
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.6;
+  word-break: break-all;
 }
-.bk-warn {
-  margin: 8px 0;
-  padding: 9px 12px;
-  border-radius: 6px;
+
+.bk-banner.warn {
   background: rgba(230, 162, 60, 0.12);
-  color: #b07219;
-  font-size: 12px;
+  color: #e6a23c;
+}
+
+.bk-banner.ok {
+  background: rgba(103, 194, 58, 0.1);
+  color: var(--down);
+}
+
+.bk-banner.error {
+  background: rgba(245, 108, 108, 0.1);
+  color: var(--up);
+}
+
+/* 导入结果卡片 */
+.bk-result-card {
+  padding: 12px 14px;
+  border: 1px solid rgba(103, 194, 58, 0.35);
+  border-radius: 8px;
+  background: rgba(103, 194, 58, 0.08);
+}
+
+.bk-result-title {
+  color: var(--down);
+  font-size: 13px;
+  font-weight: 600;
   line-height: 1.6;
 }
-.bk-block {
-  margin: 12px 0;
-}
-.bk-hint {
-  margin: 8px 0;
+
+.bk-result-line {
+  margin-top: 4px;
   color: var(--text-secondary);
   font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
 }
-.bk-actions {
+
+.bk-empty {
+  padding: 22px 8px;
+}
+
+</style>
+
+<style>
+/* 导入对话框挂载在 body 下，样式不能 scoped */
+.db-import-dialog .bk-banner {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: rgba(var(--primary-rgb), 0.08);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.db-import-dialog .bk-banner.warn {
+  margin: 12px 0 0;
+  background: rgba(230, 162, 60, 0.12);
+  color: #e6a23c;
+}
+
+.db-import-dialog .bk-status {
+  margin-top: 12px;
+}
+
+/* 对话框内：导出包信息卡片 */
+.db-import-dialog .bk-pkg {
+  padding: 12px 14px;
+  border: 1px solid var(--border-panel);
+  border-radius: 8px;
+  background: rgba(var(--primary-rgb), 0.04);
+}
+
+.db-import-dialog .bk-pkg-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-body);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.db-import-dialog .bk-pkg-meta {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 8px;
-}
-.bk-progress-text {
-  color: var(--text-secondary);
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 6px;
+  color: var(--text-muted);
   font-size: 12px;
 }
-.bk-progress {
+
+.db-import-dialog .bk-pkg-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 10px;
 }
-.bk-result {
-  margin-top: 12px;
-  padding: 9px 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.6;
-  word-break: break-all;
-}
-.bk-result.ok {
-  background: rgba(103, 194, 58, 0.1);
-  color: #4a8f2a;
-}
-.bk-result.error {
-  background: rgba(245, 108, 108, 0.1);
-  color: #c45656;
-}
-.bk-result-sub {
-  margin-top: 4px;
+
+.db-import-dialog .bk-tag {
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: rgba(var(--primary-rgb), 0.12);
+  color: var(--primary);
   font-size: 12px;
-  opacity: 0.9;
 }
-.bk-pkg {
-  margin-bottom: 12px;
-  padding: 10px 14px;
-  border: 1px solid var(--border-color, #e4e7ed);
-  border-radius: 6px;
+
+.db-import-dialog .bk-tag.off {
+  background: rgba(127, 127, 127, 0.15);
+  color: var(--text-muted);
 }
-.bk-pkg-title {
-  font-weight: 600;
-  font-size: 14px;
-  margin-bottom: 4px;
-  word-break: break-all;
-}
-.bk-pkg-line {
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.7;
-}
-.bk-mode-title {
+
+.db-import-dialog .bk-mode-title {
+  margin: 14px 0 8px;
+  color: var(--text-body);
   font-size: 13px;
   font-weight: 600;
-  margin-bottom: 8px;
 }
-.bk-radios {
+
+/* 合并 / 覆盖：两张可点选的卡片 */
+.db-import-dialog .bk-radios {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
 }
-.bk-radio {
+
+.db-import-dialog .bk-radio {
+  box-sizing: border-box;
+  width: 100%;
   height: auto;
+  margin-right: 0;
+  padding: 10px 14px;
   align-items: flex-start;
   white-space: normal;
+  border: 1px solid var(--border-panel);
+  border-radius: 8px;
+  transition: border-color 0.15s, background 0.15s;
 }
-.bk-radio-desc {
+
+.db-import-dialog .bk-radio:hover {
+  border-color: rgba(var(--primary-rgb), 0.5);
+}
+
+.db-import-dialog .bk-radio.active {
+  border-color: var(--primary);
+  background: rgba(var(--primary-rgb), 0.07);
+}
+
+.db-import-dialog .bk-radio .el-radio__label {
+  display: block;
+  white-space: normal;
+}
+
+.db-import-dialog .bk-radio-desc {
   display: block;
   margin-top: 2px;
   color: var(--text-secondary);
