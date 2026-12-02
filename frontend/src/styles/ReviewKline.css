@@ -28,16 +28,6 @@
 .kline-notice :deep(.el-alert__close-btn) {
   color: var(--amber);
 }
-/* 该品种的交易时段说明（图上按它分日盘 / 夜盘） */
-.kline-sessions {
-  flex-shrink: 0;
-  margin: 0 0 6px;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: 12px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
 /* 鼠标所在 K 线的信息面板：固定在图表右上角，半透明黑底、没有边框、直角（订单提示框是 ECharts 自带的，带蓝色边框）。
    pointer-events: none：不挡鼠标，否则鼠标移到面板上会被当成离开图表，面板自己就闪没了 */
 .kline-info {

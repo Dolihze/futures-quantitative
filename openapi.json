@@ -2638,29 +2638,6 @@
           "count": {
             "title": "Count",
             "type": "integer"
-          },
-          "sessions": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SessionInfo"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "droppedBars": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Droppedbars"
           }
         },
         "required": [
@@ -3038,41 +3015,6 @@
           },
           "coverage": {
             "$ref": "#/components/schemas/BacktestCoverage"
-          },
-          "sessions": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SessionInfo"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "droppedBars": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Droppedbars"
-          },
-          "hiddenTrades": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Hiddentrades"
           }
         },
         "required": [
@@ -4433,29 +4375,6 @@
             ],
             "default": null,
             "title": "Partial"
-          },
-          "sessions": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SessionInfo"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "droppedBars": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Droppedbars"
           }
         },
         "required": [
@@ -5460,58 +5379,6 @@
           "nightTail"
         ],
         "title": "SessionDef",
-        "type": "object"
-      },
-      "SessionInfo": {
-        "description": "某个品种的交易时段，K 线按它剔除时段外的数据并画分界线。known=False：品种未收录，按默认模板。",
-        "properties": {
-          "product": {
-            "title": "Product",
-            "type": "string"
-          },
-          "productName": {
-            "title": "Productname",
-            "type": "string"
-          },
-          "exchange": {
-            "title": "Exchange",
-            "type": "string"
-          },
-          "known": {
-            "title": "Known",
-            "type": "boolean"
-          },
-          "template": {
-            "title": "Template",
-            "type": "string"
-          },
-          "templateName": {
-            "title": "Templatename",
-            "type": "string"
-          },
-          "hasNight": {
-            "title": "Hasnight",
-            "type": "boolean"
-          },
-          "sessions": {
-            "items": {
-              "$ref": "#/components/schemas/SessionDef"
-            },
-            "title": "Sessions",
-            "type": "array"
-          }
-        },
-        "required": [
-          "product",
-          "productName",
-          "exchange",
-          "known",
-          "template",
-          "templateName",
-          "hasNight",
-          "sessions"
-        ],
-        "title": "SessionInfo",
         "type": "object"
       },
       "SessionProduct": {

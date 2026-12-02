@@ -5,7 +5,7 @@ import traceback
 import pandas as pd
 from flask import Blueprint, jsonify, request
 
-from backend.core import review, trading_sessions
+from backend.core import review
 from backend.errors import ApiError, bad_request, not_found
 from backend.services import kline_store
 from backend.services import review_service as svc
@@ -287,8 +287,5 @@ def review_day_kline():
         return jsonify({"success": True, "available": False, "data": [],
                         "message": f"本地行情库里 {code} 没有 {target} 的数据（库内范围：{have}），"
                                    f"{kline_store.IMPORT_HINT}"})
-    # 按品种交易时段剔除时段外的 K 线（K 线 time 是结束时间），并给每根标 session，前端据此画时段分隔
-    shown, dropped, desc = trading_sessions.filter_and_mark(code, day_bars, bar_end=True)
     return jsonify({"success": True, "available": True, "symbol": code, "day": target,
-                    "period": 1, "data": shown, "count": len(shown), "partial": False,
-                    "sessions": desc, "droppedBars": dropped})
+                    "period": 1, "data": day_bars, "count": len(day_bars), "partial": False})

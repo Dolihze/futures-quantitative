@@ -21,8 +21,22 @@ function isBreak(prev, cur) {
   return !overnight(prev, cur)   // 同一时段、日历日不同：连续两天的同一时段（如两天的早盘一）
 }
 
+// 交易日：优先用后端给的 bar.day（深度行情有）；回测 / 复盘的 K 线没有这个字段，按和后端相同的口径推算：
+// 20:00 及之后（夜盘）算下一个自然日，落在周六 / 周日的顺延到周一
+function tradingDayOf(time) {
+  const [y, m, d] = time.slice(0, 10).split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  if (hour(time) >= 20) dt.setUTCDate(dt.getUTCDate() + 1)
+  const dow = dt.getUTCDay()   // 周日 0、周六 6
+  if (dow === 6) dt.setUTCDate(dt.getUTCDate() + 2)
+  else if (dow === 0) dt.setUTCDate(dt.getUTCDate() + 1)
+  return dt.toISOString().slice(0, 10)
+}
+const dayOf = (b) => b.day || tradingDayOf(b.time)
+
 // 时段切换点 [{ index, name, major }]。
-// major：夜盘与日盘之间、跨交易日的分界（画实线并标时段名）；午休、小节休息等同一交易日内的分界只画虚线。
+// major：只有跨交易日的分界才画实线并标时段名；同一交易日内的分界（夜盘 -> 早盘、午休、小节休息）
+// 一律只画淡虚线，时段名已经在横轴标签里了。单日视图因此不会出现孤零零的实线 + 竖排时段名。
 export function sessionBreaks(bars, desc) {
   const defs = desc?.sessions || []
   if (!bars?.length || !defs.length || bars[0].session == null || bars[0].time.length <= 10) return []
@@ -33,14 +47,14 @@ export function sessionBreaks(bars, desc) {
     if (!def) continue
     const prev = bars[i - 1]
     if (prev && !isBreak(prev, cur)) continue
-    const prevDef = prev ? defs[prev.session] : null
-    const major = !prev || def.key === 'night' || prevDef?.key === 'night' || cur.time.slice(0, 10) !== prev.time.slice(0, 10)
+    const major = !prev || dayOf(cur) !== dayOf(prev)
     out.push({ index: i, name: def.name, major })
   }
   return out
 }
 
 // 横轴标签：时段第一根「MM-DD\n时段名 HH:mm」，其余 HH:mm。multiDay=false（只看一个交易日）时不带日期。
+// 最左边第一根（序号 0）不带时段名（如“夜盘”），只留时间；多日时保留日期。
 // 日线（time 只有日期）原样返回日期。time 是开始时间还是结束时间只影响显示的数字，这里不做判断。
 export function axisLabels(bars, desc, { multiDay = true } = {}) {
   const breaks = new Map(sessionBreaks(bars, desc).map((b) => [b.index, b]))
@@ -50,6 +64,7 @@ export function axisLabels(bars, desc, { multiDay = true } = {}) {
     const hm = t.slice(11, 16)
     const br = breaks.get(i)
     if (!br) return hm
+    if (i === 0) return multiDay ? `${t.slice(5, 10)}\n${hm}` : hm
     return multiDay ? `${t.slice(5, 10)}\n${br.name} ${hm}` : `${br.name}\n${hm}`
   })
 }

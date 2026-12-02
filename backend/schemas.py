@@ -147,8 +147,6 @@ class BacktestKline(ApiResult):
     symbol: str
     symbolName: str
     count: int
-    sessions: Optional[SessionInfo] = None
-    droppedBars: Optional[int] = None   # 被剔除的时段外 K 线根数
 
 
 class BacktestCoverage(_Model):
@@ -214,9 +212,6 @@ class BacktestRun(ApiResult):
     equity: list[EquityPoint]
     kline: list[KlineBar]
     coverage: BacktestCoverage
-    sessions: Optional[SessionInfo] = None
-    droppedBars: Optional[int] = None    # 被剔除的时段外 K 线根数
-    hiddenTrades: Optional[int] = None   # 成交落在时段外 K 线之后、图上无法显示的笔数（成交明细里仍有）
 
 
 # ---------------------------------------------------------------------------
@@ -343,8 +338,6 @@ class ReviewDayKline(ApiResult):
     period: Optional[int] = None
     count: Optional[int] = None
     partial: Optional[bool] = None
-    sessions: Optional[SessionInfo] = None
-    droppedBars: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------

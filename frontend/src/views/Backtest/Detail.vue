@@ -92,8 +92,6 @@
             show-icon
             :closable="false"
           />
-          <!-- 该品种的交易时段（日盘 / 夜盘收盘时间各品种不同）；图上按它剔除时段外的 K 线并画分界线 -->
-          <div v-if="sessionText" class="kline-sessions" :title="sessionText">{{ sessionText }}</div>
           <div ref="klineRef" class="detail-kline"></div>
         </section>
 
@@ -189,7 +187,6 @@ import { chartColors, onThemeChange } from '@/utils/chartTheme'
 import { fmtMoney, fmtRatio, pnlClass, sideText } from './format'
 import { buildDayOptions, clampDays } from './range'
 import { mapTrades } from './klineMap'
-import { axisLabels as sessionAxisLabels, sessionMarkLines, sessionSummary } from '@/utils/tradingSessions'
 
 // K 线图可切换的显示周期（分钟），与后端 BACKTEST_PERIODS 一致
 const PERIOD_OPTIONS = [
@@ -249,9 +246,6 @@ const viewPeriod = ref('')
 const klineLoading = ref(false)
 const viewBars = ref([]) // 当前图上显示的 K 线（升序）
 const klineNotice = ref('')
-// 品种交易时段：回测接口和 K 线接口都会返回；图上按它剔除时段外 K 线、画日盘 / 夜盘分界
-const sessions = ref(null)
-const sessionText = computed(() => sessionSummary(sessions.value))
 let klineSeq = 0
 
 // 图上用的成交点：显示周期 = 回测周期时用原始下标，其余按时间映射；hiddenTrades = 落在显示范围之外画不出来的笔数
@@ -274,7 +268,6 @@ async function loadViewBars() {
   klineNotice.value = ''
   if (viewPeriod.value === strategyPeriod.value) {
     viewBars.value = result.value.kline
-    sessions.value = result.value.sessions || null
     return
   }
   klineLoading.value = true
@@ -284,7 +277,6 @@ async function loadViewBars() {
     if (my !== klineSeq) return
     if (!res.success || !res.data?.length) throw new Error(res.message || '未获取到K线数据')
     viewBars.value = res.data
-    sessions.value = res.sessions || null
     const { hidden } = mapTrades(result.value.trades, res.data)
     if (hidden > 0) {
       klineNotice.value = `${viewPeriod.value}分钟线数据范围有限，有 ${hidden} 笔交易发生在这段 K 线之外，图上没有显示（成交明细里仍有）。`
@@ -294,7 +286,6 @@ async function loadViewBars() {
     // 取不到就退回回测周期，保证图和买卖点始终一致
     viewPeriod.value = strategyPeriod.value
     viewBars.value = result.value.kline
-    sessions.value = result.value.sessions || null
     klineNotice.value = `${e?.response?.data?.message || e?.message || '加载失败'}，已切回回测周期`
   } finally {
     if (my === klineSeq) klineLoading.value = false
@@ -322,8 +313,7 @@ async function load() {
       klineLoading.value = false
       viewPeriod.value = String(res.period || res.strategy?.period || '')
       viewBars.value = res.kline
-      sessions.value = res.sessions || null
-      klineNotice.value = res.hiddenTrades ? `有 ${res.hiddenTrades} 笔交易发生在该品种交易时段之外的 K 线上，图上没有显示（成交明细里仍有）。` : ''
+      klineNotice.value = ''
       availableDays.value = res.coverage?.availableDays || 0
       // 所选天数超出可得数据时，选中项落到「全部」（结果本来就是全部数据，不必重新请求）
       requestedDays.value = params.days
@@ -421,13 +411,9 @@ function renderKline() {
     { coord: [t.exitIndex, t.exitPrice] }
   ])
 
-  // 横轴标签：有交易时段信息时，每个时段的第一根带「日期 + 时段名」，其余只有 HH:mm；否则退回「日期\nHH:mm」
-  const hasSession = sessions.value && bars.length && bars[0].session != null
-  const sessionLabels = hasSession ? sessionAxisLabels(bars, sessions.value, { multiDay: true }) : null
   const axisLabelFmt = (idx) => {
     const t = bars[idx]?.time
     if (!t) return ''
-    if (sessionLabels) return sessionLabels[idx]
     return `${t.slice(5, 10)}\n${t.slice(11, 16)}`
   }
 
@@ -490,8 +476,7 @@ function renderKline() {
           // ECharts 顺序：[开, 收, 低, 高]
           data: bars.map((b) => [b.open, b.close, b.low, b.high]),
           itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN },
-          // 买卖连线 + 交易时段分界线（夜盘 / 早盘 / 午盘）
-          markLine: { silent: true, symbol: 'none', label: { show: false }, data: [...sessionMarkLines(bars, sessions.value, c), ...links] }
+          markLine: { silent: true, symbol: 'none', label: { show: false }, data: links }
         },
         {
           name: '开仓',

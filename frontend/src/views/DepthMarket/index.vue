@@ -337,14 +337,25 @@ async function loadContracts() {
   }
 }
 
-// 解析结果设为当前数据：重置回放状态，默认看最后一个交易日的 1 分钟线
+let hasOpened = false   // 本次页面会话内是否已经成功打开过合约
+// 解析结果设为当前数据：重置回放状态。
+// 首次打开默认看最后一个交易日的 1 分钟线；切换合约时保留之前选的周期和交易日，
+// 交易日在新合约里不存在时才退回到新合约的最后一个交易日
 async function applyResult(res) {
   stopPlay()
   resetCursor()
+  const isSwitch = hasOpened          // 之前已经打开过合约 = 切换合约（fileInfo 可能被临时置空，不能用它判断）
+  hasOpened = true
+  const prevDay = day.value
   fileInfo.value = res
   warnings.value = res.warnings || []
-  period.value = 1
-  day.value = res.days?.length ? res.days[res.days.length - 1] : ''
+  const lastDay = res.days?.length ? res.days[res.days.length - 1] : ''
+  if (!isSwitch) {
+    period.value = 1
+    day.value = lastDay
+  } else if (prevDay !== '' && !res.days?.includes(prevDay)) {
+    day.value = lastDay
+  }
   // 足迹图要 BS 列：当前合约没有时自动退回 K 线视图，避免一进来就是报错空白页
   if (viewMode.value === 'footprint' && res.hasBs === false) viewMode.value = 'kline'
   await loadKline()
