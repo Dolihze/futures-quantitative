@@ -21,6 +21,8 @@
                 :aria-selected="tab === 'trades'" @click="tab = 'trades'">历史交易记录管理</button>
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'market' }"
                 :aria-selected="tab === 'market'" @click="tab = 'market'">历史行情数据管理</button>
+        <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'backup' }"
+                :aria-selected="tab === 'backup'" @click="tab = 'backup'">数据备份与迁移</button>
       </div>
 
       <!-- ============ 历史交易记录管理 ============ -->
@@ -144,7 +146,7 @@
       </div>
 
       <!-- ============ 历史行情数据管理 ============ -->
-      <div v-else class="db-content">
+      <div v-else-if="tab === 'market'" class="db-content">
         <el-dialog v-model="marketImportVisible" title="导入历史行情" width="480px" class="db-import-dialog"
                    @closed="resetMarketImport" append-to-body :close-on-click-modal="!marketImporting" :close-on-press-escape="!marketImporting">
           <div class="db-import-head">
@@ -431,6 +433,9 @@
         </div>
       </div>
       </div>
+
+      <!-- ============ 数据备份与迁移：整体导出 / 导入 ============ -->
+      <BackupPanel v-else-if="tab === 'backup'" @imported="onBackupImported" />
     </div>
   </div>
 </template>
@@ -446,10 +451,13 @@ import {
 } from '@/api'
 import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 import { useDepthImportStore } from '@/stores/depthImport'
+import BackupPanel from './BackupPanel.vue'
 
 const route = useRoute()
-// 当前 Tab：trades = 历史交易记录管理，market = 历史行情数据管理（可用 ?tab=market 直达）
-const tab = ref(route.query.tab === 'market' ? 'market' : 'trades')
+// 当前 Tab：trades = 历史交易记录管理，market = 历史行情数据管理，backup = 数据备份与迁移（可用 ?tab=market / ?tab=backup 直达）
+const TABS = ['trades', 'market', 'backup']
+const queryTab = String(route.query.tab || '')     // ?tab= 可能是数组或空，统一成字符串再比较
+const tab = ref(TABS.includes(queryTab) ? queryTab : 'trades')
 const uploadRef = ref(null)
 const loading = ref(false)
 const dir = ref('depth_files')
@@ -1099,6 +1107,12 @@ async function removeSelectedReviewFiles() {
     notify.success(`已删除 ${ok} 个文件`)
   }
   await loadReviewFiles()
+}
+
+// 备份面板导入完成后：复盘文件和行情库都可能变了，两个标签页的列表一并刷新
+function onBackupImported() {
+  loadReviewFiles()
+  loadContracts()
 }
 
 onMounted(() => {
