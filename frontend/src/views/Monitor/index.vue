@@ -187,6 +187,9 @@
           </template>
         </el-dialog>
 
+        <!-- 历史跟单记录：数据库里永久保留的全部记录，分页 + 筛选 + 手动清理 -->
+        <RecordHistoryDialog v-model="historyVisible" :on-purged="refresh" />
+
         <!-- 步骤 3：启动 -->
         <section class="control-panel start-panel">
           <h3>启动</h3>
@@ -284,7 +287,10 @@
           </section>
 
           <section class="card">
-            <div class="card-head">跟单记录</div>
+            <div class="card-head logs-head">
+              <span>跟单记录</span>
+              <el-button size="small" @click="historyVisible = true">历史记录</el-button>
+            </div>
             <el-table :data="pagedRecords" size="small" empty-text="暂无跟单记录" class="fixed-rows"
                       :height="tableHeight(PAGE_SIZE)">
               <el-table-column prop="time" label="时间" width="64" />
@@ -347,6 +353,7 @@ import {
 } from '@/api/monitor'
 import { isTauri } from '@/utils/backend'
 import { useUserStore } from '@/stores/user'
+import RecordHistoryDialog from './RecordHistoryDialog.vue'
 import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 
 const userStore = useUserStore()
@@ -410,6 +417,7 @@ const buildConfig = () => JSON.parse(JSON.stringify({ strategies: cfg.strategies
 // ---- 运行状态 ----
 const status = ref(null)
 const records = ref([])
+const historyVisible = ref(false)    // 历史跟单记录弹窗
 const logs = ref([])
 const busy = ref(false)
 const running = computed(() => !!status.value?.running)
