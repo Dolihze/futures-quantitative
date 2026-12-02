@@ -698,3 +698,108 @@ def test_stop_then_restart_gets_fresh_state(fake):
     feed(e, tid="B")
     assert len(fake.sent) == 2
     e.stop()
+
+
+# ----------------------------------------------------------------------------
+# 跟单记录入库（重启后仍在）
+# ----------------------------------------------------------------------------
+
+def _slow_send(fake):
+    def slow_send(vt, action, price, volume):
+        fake.sent.append((vt, action, price, volume))
+        fake.orders["CTP.S"] = {"vt_orderid": "CTP.S", "active": True, "traded": 0, "status": "未成交"}
+        return {"success": True, "message": "委托已提交", "vt_orderids": ["CTP.S"]}
+    fake.send_limit_order = slow_send
+    ct.ctp_service.send_limit_order = slow_send
+
+
+def test_records_are_persisted_with_full_timestamp(fake):
+    from backend.core import record_store
+    e = make_engine(fake)
+    feed(e, offset="开", direction="多", volume=2, price=4000.0)
+    (saved,) = record_store.recent(10)
+    assert saved["symbol"] == "rb2610" and saved["status"] == ct.ST_FILLED and saved["traded"] == 2
+    assert saved["day"] == time.strftime("%Y-%m-%d") and saved["ts"] > 0
+    assert saved["id"] == e.get_records()[0]["id"]                  # 界面里的编号 = 数据库编号
+    e.stop()
+
+
+def test_skipped_signal_is_persisted(fake):
+    from backend.core import record_store
+    e = make_engine(fake, symbol_whitelist=["hc"])
+    feed(e)                                                         # rb 不在白名单
+    (saved,) = record_store.recent(10)
+    assert saved["status"] == ct.ST_SKIPPED and "白名单" in saved["message"]
+    e.stop()
+
+
+def test_final_status_change_is_written_back_to_database(fake):
+    """已委托 -> 超时撤单：数据库里的状态也要跟着变，不能停在「已委托」。"""
+    from backend.core import record_store
+    _slow_send(fake)
+    e = make_engine(fake)
+    set_follow_timeout(e, 0.5)
+    feed(e)
+    assert record_store.recent(1)[0]["status"] == ct.ST_SUBMITTED   # 刚下单时是已委托
+    deadline = time.time() + 5
+    while time.time() < deadline and e.get_records()[0]["status"] == ct.ST_SUBMITTED:
+        time.sleep(0.1)
+    time.sleep(0.2)
+    assert record_store.recent(1)[0]["status"] == ct.ST_CANCELLED
+    e.stop()
+
+
+def test_records_survive_restart_and_ids_continue(fake):
+    from backend.core import record_store
+    e = make_engine(fake)
+    feed(e, tid="T1")
+    feed(e, tid="T2")
+    first_ids = [r["id"] for r in e.get_records()]
+    e.stop()
+
+    e2 = ct.CopyEngine()                                            # 模拟重启：全新引擎，内存空白
+    assert e2.get_records() == []
+    e2.load_saved_records()
+    assert [r["id"] for r in e2.get_records()] == first_ids         # 最新在前，顺序和编号都一致
+    assert e2.get_records()[0]["time"]                              # 界面用的 HH:MM:SS 也补上了
+    e2.start({"strategies": {"reverse": {"size_mode": "multiple", "multiplier": 1}}})
+    feed(e2, tid="T3")
+    assert e2.get_records()[0]["id"] > max(first_ids)               # 新记录接着往下编号，不会和旧的撞号
+    assert record_store.count() == 3
+    e2.stop()
+
+
+def test_loaded_record_is_still_updated_after_restart(fake):
+    """重启时还处于「已委托」的旧记录，重启后不会再有人追踪它；但载入后依然可被读取，不丢。"""
+    from backend.core import record_store
+    record_store.add(1000.0, "2026-12-01", "simnow", "u1", {
+        "symbol": "rb2610", "status": ct.ST_SUBMITTED, "volume": 2, "vt_orderids": ["X"]})
+    e = ct.CopyEngine()
+    e.load_saved_records()
+    assert e.get_records()[0]["status"] == ct.ST_SUBMITTED
+
+
+def test_record_is_tagged_with_current_account(fake, monkeypatch):
+    from backend.core import record_store
+    monkeypatch.setattr(ct.ctp_service, "current_user", lambda: ("simnow", "u1"), raising=False)
+    e = make_engine(fake)
+    feed(e)
+    assert (record_store.recent(1)[0]["broker"], record_store.recent(1)[0]["username"]) == ("simnow", "u1")
+    e.stop()
+
+
+def test_database_failure_does_not_break_following(fake, monkeypatch):
+    """数据库坏了：照常下单，界面内存里仍有记录（编号退回内存自增）。"""
+    from backend.core import record_store
+    import sqlite3
+
+    def boom():
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(record_store, "_connect", boom)
+    e = make_engine(fake)
+    feed(e, tid="A")
+    feed(e, tid="B")
+    assert len(fake.sent) == 2
+    recs = e.get_records()
+    assert [r["id"] for r in recs] == [2, 1] and recs[0]["status"] == ct.ST_FILLED
+    e.stop()

@@ -28,7 +28,7 @@ import time
 import queue
 import collections
 
-from backend.core import ctp_service, log_store, anti_grid, round_store
+from backend.core import ctp_service, log_store, anti_grid, round_store, record_store
 
 # 策略登记。每个策略在 config["strategies"][id] 里有自己独立的一份配置：
 #   {"enabled": 开关, ...该策略自己的参数}，策略之间互不共用任何参数（包括品种白名单）。
@@ -369,15 +369,50 @@ class CopyEngine:
             self.logs.extend(entries)      # recent() 已是最新在前，与 appendleft 的顺序一致
 
     def _new_record(self, **kw):
+        now = time.time()
+        local = time.localtime(now)
+        rec = {"id": 0, "ts": now, "day": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M:%S", local),
+               "symbol": "", "src_action": "", "src_volume": 0, "src_price": 0,
+               "action": "", "volume": 0, "price": None, "status": "", "message": "",
+               "vt_orderids": [], "traded": 0}
+        rec.update(kw)
+        acc = self._account()
+        # 入库拿到数据库分配的 id（重启后编号接着往下排）；入库失败退回内存自增编号，界面照常显示
+        db_id = record_store.add(now, rec["day"], acc[0], acc[1], rec)
         with self._lock:
-            self._seq += 1
-            rec = {"id": self._seq, "time": time.strftime("%H:%M:%S"),
-                   "symbol": "", "src_action": "", "src_volume": 0, "src_price": 0,
-                   "action": "", "volume": 0, "price": None, "status": "", "message": "",
-                   "vt_orderids": [], "traded": 0}
-            rec.update(kw)
+            if db_id is None:
+                self._seq += 1
+                db_id = self._seq
+            rec["id"] = db_id
             self.records.appendleft(rec)
-            return rec
+        return rec
+
+    @staticmethod
+    def _account():
+        """当前交易账号 (broker, username)；还没登录（或会话正在退出）时为 ("", "")。"""
+        try:
+            return ctp_service.current_user() or ("", "")
+        except Exception:  # noqa: BLE001
+            return ("", "")
+
+    def _save_record(self, rec):
+        """记录的状态 / 成交手数 / 说明变了：同步写回数据库（失败只打印，不影响跟单）。"""
+        with self._lock:
+            snapshot = dict(rec)
+        record_store.update(snapshot["id"], snapshot)
+
+    def load_saved_records(self):
+        """启动软件时：把数据库里最近的跟单记录载入内存，重启后界面仍能看到之前的记录。
+
+        只载入【当前内存里还没有的】，且按 id 倒序（最新在左，与 appendleft 的顺序一致）。"""
+        saved = record_store.recent(MAX_RECORDS)
+        entries = []
+        for r in saved:
+            r["time"] = time.strftime("%H:%M:%S", time.localtime(r["ts"]))
+            entries.append(r)
+        with self._lock:
+            self.records.clear()
+            self.records.extend(entries)
 
     # ------------------------------------------------------------------ 重启恢复
     def restore_rounds_async(self):
@@ -766,6 +801,8 @@ class CopyEngine:
             recs = [r for r in self.pending_opens.get(key, []) if not r.get("cancel_by_close")]
             for r in recs:
                 r["cancel_by_close"] = True       # 让 _track 结束时写入正确的状态说明
+        for r in recs:
+            self._save_record(r)                  # 标记也落库：撤单过程中软件被关掉，重启后记录里仍能看出原因
         sent_recs = []
         for r in recs:
             sent = False
@@ -832,6 +869,7 @@ class CopyEngine:
                 rec["status"] = ST_CANCELLED
                 if by_close:
                     rec["message"] += "；对方已平仓，撤单且不再跟单"
+        self._save_record(rec)      # 最终状态写回数据库（已委托 -> 已成交 / 已撤单 / 已拒绝…）
 
     # ------------------------------------------------------------------ 看门狗
     def _watchdog(self, stop_evt):
