@@ -236,6 +236,8 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { notify } from '@/utils/notify'
+import { SETTING_DEPTH_WATCHLIST } from '@/api/settings'
+import { createBackendSetting } from '@/utils/backendSetting'
 import {
   getDepthContracts, openDepthContract,
   getDepthKline, getDepthFootprint, getDepthTicks
@@ -366,18 +368,33 @@ async function openContract(symbol) {
 // scope：watch = 自选合约（默认，深度行情页面）；all = 所有合约（只有一张大表，不展示深度行情）
 const scope = ref('watch')
 const keyword = ref('')
-const WATCH_KEY = 'depth.watchlist'   // 自选合约代码列表（localStorage）
+const WATCH_KEY = 'depth.watchlist'   // 自选合约代码列表：存后端数据库，localStorage 只作本地副本
 
-function loadWatch() {
+// 只认字符串数组；undefined 表示本地没有（区别于「用户清空了自选」的 []）
+function normalizeWatch(v) {
+  return Array.isArray(v) ? v.filter((s) => typeof s === 'string') : []
+}
+function readLocalWatch() {
   try {
-    const arr = JSON.parse(localStorage.getItem(WATCH_KEY) || '[]')
-    return Array.isArray(arr) ? arr.filter((s) => typeof s === 'string') : []
+    const raw = localStorage.getItem(WATCH_KEY)
+    return raw === null ? undefined : normalizeWatch(JSON.parse(raw))
   } catch {
-    return []
+    return undefined
   }
 }
-const watchlist = ref(loadWatch())
-watch(watchlist, (v) => localStorage.setItem(WATCH_KEY, JSON.stringify(v)), { deep: true })
+const watchlist = ref(readLocalWatch() || [])
+// 清理 WebView 数据、整体导出 / 迁移都不会丢自选；后端没有而本地有旧值时一次性迁移，后端不可用时继续用本地值
+const watchSync = createBackendSetting({
+  key: SETTING_DEPTH_WATCHLIST,
+  readLocal: readLocalWatch,
+  writeLocal: (v) => {
+    try { localStorage.setItem(WATCH_KEY, JSON.stringify(v)) } catch { /* 存储不可用：本次会话内仍有效 */ }
+  },
+  apply: (v) => { watchlist.value = normalizeWatch(v) },
+  snapshot: () => [...watchlist.value],
+  onSaveError: () => notify.error('自选合约保存失败，重启后可能恢复为之前的自选')
+})
+watch(watchlist, () => watchSync.save(), { deep: true })
 
 const isWatched = (symbol) => watchlist.value.includes(symbol)
 // 只展示台账里仍存在的自选合约（合约被删除后自动不显示，但保留在列表里，重新导入后恢复），顺序按加入先后
@@ -476,7 +493,8 @@ function openDefault() {
 
 // 进入页面：默认展示自选合约。从数据库管理点「查看」带 ?symbol= 过来时，该合约自动加入自选
 async function autoOpen() {
-  const list = await loadContracts()
+  // 先和后端对账再选默认合约：否则会按本地旧自选打开，随后后端自选到达又被覆盖，界面跳一下
+  const [list] = await Promise.all([loadContracts(), watchSync.start()])
   if (!list.length) return
   const q = route.query.symbol
   if (q && list.some((c) => c.symbol === q)) addWatch(String(q))
@@ -772,6 +790,7 @@ watch(speed, () => {
 })
 
 onUnmounted(() => {
+  watchSync.dispose()
   stopPlay()
   clearTimeout(hoverTimer)
   clearTimeout(bigTimer)
