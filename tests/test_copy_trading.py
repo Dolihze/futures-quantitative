@@ -639,7 +639,8 @@ def test_config_persists_across_restart(fake, cfg_dir):
     e = make_engine(fake, size_mode="fixed", fixed_volume=3, price_offset_ticks=5,
                     follow_timeout=120, symbol_whitelist="rb,ag")
     e.stop()
-    assert os.path.exists(ct.config_path())
+    assert ct.settings_store.has(ct.settings_store.KEY_COPY_CONFIG)    # 配置存进了设置库
+    assert not os.path.exists(ct.config_path())                        # 不再写旧版 JSON 文件
 
     e2 = ct.CopyEngine()                     # 模拟重启软件
     e2.load_saved_config()
@@ -671,6 +672,81 @@ def test_invalid_config_not_saved(fake, cfg_dir):
     e = ct.CopyEngine()
     assert not e.save_draft_config(rev_cfg(multiplier=-1))["success"]
     assert not os.path.exists(ct.config_path())
+    assert not ct.settings_store.has(ct.settings_store.KEY_COPY_CONFIG)
+
+
+# ---- 配置从旧版 copy_config.json 迁移到设置库 ----
+
+OLD_FILE = ('{"strategies": {"reverse": {"enabled": false, "size_mode": "fixed", "fixed_volume": 4,'
+            ' "price_offset_ticks": 6, "follow_timeout": 90, "multiplier": 1, "symbol_whitelist": ["rb"]},'
+            ' "anti_grid": {"enabled": true, "volume": 2, "step_ticks": 20, "stop_ticks": 40,'
+            ' "symbol_whitelist": ["ag"]}}}')
+
+
+def _write_old_file(text):
+    os.makedirs(os.path.dirname(ct.config_path()), exist_ok=True)
+    with open(ct.config_path(), "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def test_old_config_file_is_imported_into_settings_and_renamed(cfg_dir):
+    _write_old_file(OLD_FILE)
+    cfg = ct.load_config()
+    assert cfg["strategies"]["reverse"]["fixed_volume"] == 4 and cfg["strategies"]["reverse"]["enabled"] is False
+    assert cfg["strategies"]["anti_grid"]["enabled"] is True and cfg["strategies"]["anti_grid"]["step_ticks"] == 20
+    assert ct.settings_store.has(ct.settings_store.KEY_COPY_CONFIG)    # 已导入
+    assert not os.path.exists(ct.config_path()) and os.path.exists(ct.config_path() + ".migrated")   # 改名留作备份
+    assert ct.load_config() == cfg                                     # 之后读库，结果一致
+
+
+def test_settings_db_wins_over_leftover_old_file(cfg_dir):
+    """库里已有配置时，旧文件（比如备份还原时残留的）不能把它覆盖掉。"""
+    e = ct.CopyEngine()
+    assert e.save_draft_config(rev_cfg(multiplier=2.5))["success"]
+    _write_old_file(OLD_FILE)
+    assert rev_of(ct.load_config())["multiplier"] == 2.5
+    assert os.path.exists(ct.config_path())                            # 旧文件原样保留，不动它
+
+
+def test_corrupt_or_invalid_old_file_is_not_imported_nor_renamed(cfg_dir):
+    for text in ("{坏文件", '{"multiplier": -5}', "[1, 2]"):
+        _write_old_file(text)
+        assert ct.load_config() == ct.default_config()
+        assert not ct.settings_store.has(ct.settings_store.KEY_COPY_CONFIG)
+        assert os.path.exists(ct.config_path())                        # 留着，方便排查
+
+
+def test_old_flat_config_file_is_migrated_through_import(cfg_dir):
+    _write_old_file('{"multiplier": 2, "size_mode": "multiple", "symbol_whitelist": ["rb"]}')
+    cfg = ct.load_config()
+    assert rev_of(cfg)["multiplier"] == 2 and rev_of(cfg)["symbol_whitelist"] == ["rb"]
+    assert ct.settings_store.has(ct.settings_store.KEY_COPY_CONFIG)
+
+
+def test_corrupt_settings_value_falls_back_to_default(cfg_dir):
+    ct.settings_store.set(ct.settings_store.KEY_COPY_CONFIG, {"strategies": "oops"})
+    assert ct.load_config() == ct.default_config()
+    ct.settings_store.set(ct.settings_store.KEY_COPY_CONFIG, "not a dict")
+    assert ct.load_config() == ct.default_config()
+
+
+def test_save_falls_back_to_file_when_settings_db_fails(cfg_dir, monkeypatch):
+    """设置库写失败：退回写旧文件，配置不丢；之后库恢复了，下次读取会把这份文件导入库。"""
+    real_set = ct.settings_store.set
+    monkeypatch.setattr(ct.settings_store, "set", lambda k, v: False)
+    e = ct.CopyEngine()
+    assert e.save_draft_config(rev_cfg(multiplier=3))["success"]
+    assert os.path.exists(ct.config_path())
+    monkeypatch.setattr(ct.settings_store, "set", real_set)            # 库恢复（不用 undo()：它会连 LOCALAPPDATA 隔离一起撤掉）
+    cfg = ct.load_config()
+    assert rev_of(cfg)["multiplier"] == 3                              # 库恢复后从兜底文件读回
+    assert ct.settings_store.has(ct.settings_store.KEY_COPY_CONFIG)
+
+
+def test_save_reports_failure_only_when_both_db_and_file_fail(cfg_dir, monkeypatch):
+    monkeypatch.setattr(ct.settings_store, "set", lambda k, v: False)
+    monkeypatch.setattr(ct, "_write_config_file", lambda cfg: False)
+    assert ct.save_config(ct.default_config()) is False
 
 
 def test_load_config_falls_back_to_default(cfg_dir):

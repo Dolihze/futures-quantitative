@@ -28,7 +28,7 @@ import time
 import queue
 import collections
 
-from backend.core import ctp_service, log_store, anti_grid, round_store, record_store
+from backend.core import ctp_service, log_store, anti_grid, round_store, record_store, settings_store, db
 
 # 策略登记。每个策略在 config["strategies"][id] 里有自己独立的一份配置：
 #   {"enabled": 开关, ...该策略自己的参数}，策略之间互不共用任何参数（包括品种白名单）。
@@ -216,49 +216,88 @@ def enabled_strategies(cfg):
 # ----------------------------------------------------------------------------
 # 配置本地存储：下次打开软件时恢复上次的跟单配置
 # ----------------------------------------------------------------------------
-# 与 credential_store 同目录：%LOCALAPPDATA%\futures-quantitative\copy_config.json（不在项目目录里，不会被提交）。
-# 配置里没有账号密码等敏感信息，明文 JSON 即可。
-CONFIG_FILENAME = "copy_config.json"
+# 存放在统一设置库 settings.db（键 copy.config，见 settings_store），和自选、交易设置一起备份 / 迁移。
+# 配置里没有账号密码等敏感信息。
+#
+# 旧版本把配置存成 %LOCALAPPDATA%\futures-quantitative\copy_config.json。升级后第一次读取时：
+#   库里已有配置 -> 以库为准；库里没有 -> 读旧文件，合法就导入库，并把旧文件改名为 .migrated 留作备份。
+# 库不可用（写失败）时退回写旧文件，保证配置不会因为数据库故障而丢失。
+CONFIG_FILENAME = "copy_config.json"      # 旧版文件名：仅用于一次性导入，和库写失败时的兜底
 
 
 def config_path():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "futures-quantitative", CONFIG_FILENAME)
+    """旧版 JSON 配置文件的路径（升级导入 / 库故障兜底用）。"""
+    return os.path.join(db.data_dir(), CONFIG_FILENAME)
 
 
-def save_config(cfg):
-    """保存（已校验的）配置。失败只打印，不影响跟单本身。返回是否保存成功。"""
+def _write_config_file(cfg):
+    """写旧版 JSON 文件（原子替换，避免写到一半崩溃留下坏文件）。失败返回 False。"""
     path = config_path()
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False)
-        os.replace(tmp, path)       # 原子替换，避免写到一半崩溃留下坏文件
+        os.replace(tmp, path)
         return True
     except OSError as e:
-        print(f"[Copy] 配置保存失败: {e}")
+        print(f"[Copy] 配置文件保存失败: {e}")
         return False
 
 
-def load_config():
-    """读取上次保存的配置并重新校验；没有记录、文件损坏或校验不通过都返回默认配置（不抛异常）。
-    校验会补齐新版本新增的字段、丢弃已移除的旧字段（如 price_mode）。"""
+def save_config(cfg):
+    """保存（已校验的）配置到设置库。库写失败时退回旧版文件兜底。失败只打印，不影响跟单本身。返回是否保存成功。"""
+    if settings_store.set(settings_store.KEY_COPY_CONFIG, cfg):
+        return True
+    print("[Copy] 配置写入设置库失败，退回保存到配置文件")
+    return _write_config_file(cfg)
+
+
+def _validated(raw, source):
+    """校验读到的原始配置：不是对象 / 校验不通过返回 None，否则返回补齐、清洗后的配置。"""
+    if not isinstance(raw, dict):
+        return None
+    cfg, err = validate_config(raw)
+    if err:
+        print(f"[Copy] 已保存的配置不合法（{err}，来源：{source}），使用默认配置")
+        return None
+    return cfg
+
+
+def _read_config_file():
+    """读旧版 JSON 文件的原始内容。没有文件返回 (None, False)；文件存在但读不出来返回 (None, True)。"""
     path = config_path()
     try:
         with open(path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+            return json.load(f), True
     except FileNotFoundError:
-        return default_config()
+        return None, False
     except (OSError, ValueError) as e:
-        print(f"[Copy] 配置读取失败，使用默认配置: {e}")
+        print(f"[Copy] 配置文件读取失败: {e}")
+        return None, True
+
+
+def load_config():
+    """读取上次保存的配置并重新校验；没有记录、数据损坏或校验不通过都返回默认配置（不抛异常）。
+    校验会补齐新版本新增的字段、丢弃已移除的旧字段（如 price_mode）。"""
+    if settings_store.has(settings_store.KEY_COPY_CONFIG):
+        cfg = _validated(settings_store.get(settings_store.KEY_COPY_CONFIG), "设置库")
+        return cfg if cfg is not None else default_config()
+
+    # 库里还没有：可能是旧版本升级上来的，尝试一次性导入旧文件
+    raw, existed = _read_config_file()
+    if not existed:
         return default_config()
-    if not isinstance(raw, dict):
-        return default_config()
-    cfg, err = validate_config(raw)
-    if err:
-        print(f"[Copy] 已保存的配置不合法（{err}），使用默认配置")
-        return default_config()
+    cfg = _validated(raw, "配置文件")
+    if cfg is None:
+        return default_config()          # 旧文件坏了 / 不合法：不导入，也不改名，留着让人排查
+    path = config_path()
+    if settings_store.set(settings_store.KEY_COPY_CONFIG, cfg):
+        try:
+            os.replace(path, path + ".migrated")
+            print(f"[Copy] 已把旧配置文件导入设置库：{os.path.basename(path)}")
+        except OSError as e:
+            print(f"[Copy] 旧配置文件改名失败（已导入，下次以设置库为准）: {e}")
     return cfg
 
 
