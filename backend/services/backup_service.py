@@ -539,3 +539,128 @@ def import_backup(zip_path, mode=MERGE, progress=None):
                 "credentialsNotice": EXCLUDED_DBS["credentials.db"]}
     finally:
         _import_lock.release()
+
+# ---------------------------------------------------------------------------
+# 后台任务：导出 / 导入都可能要几十秒（行情几百 MB），接口立即返回 taskId，前端轮询进度
+# ---------------------------------------------------------------------------
+_TASKS = {}                    # taskId -> dict
+_TASKS_LOCK = threading.Lock()
+_TASKS_KEEP = 10               # 只保留最近的任务记录（导出任务的临时 zip 会随之清理）
+
+
+def _task_dir():
+    return os.path.join(tempfile.gettempdir(), "futures_quantitative_backup")
+
+
+def _prune_tasks():
+    """调用方须持有 _TASKS_LOCK。结束的任务只留最近 _TASKS_KEEP 个；被淘汰的导出任务顺手删掉它的临时 zip。"""
+    finished = [k for k, v in _TASKS.items() if v["status"] != "running"]
+    for k in finished[:max(0, len(finished) - _TASKS_KEEP)]:
+        old = _TASKS.pop(k, None)
+        if old and old.get("path"):
+            try:
+                os.remove(old["path"])
+            except OSError:
+                pass
+
+
+def _new_task(kind, **extra):
+    task = {"id": uuid.uuid4().hex, "kind": kind, "status": "running", "done": 0, "total": 0, "current": "",
+            "message": "", "result": None, "startedAt": time.time(), **extra}
+    with _TASKS_LOCK:
+        _prune_tasks()
+        _TASKS[task["id"]] = task
+    return task
+
+
+def has_running_task():
+    with _TASKS_LOCK:
+        return any(t["status"] == "running" for t in _TASKS.values())
+
+
+def get_task(task_id):
+    with _TASKS_LOCK:
+        return _TASKS.get(task_id or "")
+
+
+def public_task(task):
+    """给接口返回的任务视图（不暴露服务器上的临时文件路径）。"""
+    return {k: v for k, v in task.items() if k != "path"}
+
+
+def start_export_task(include_depth):
+    """后台导出：先打包到临时 zip，完成后前端用 taskId 下载。返回任务。"""
+    os.makedirs(_task_dir(), exist_ok=True)
+    name = f"futures-quantitative-backup_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+    task = _new_task("export", includeDepth=bool(include_depth), fileName=name,
+                     path=os.path.join(_task_dir(), f"{uuid.uuid4().hex}.zip"))
+
+    def on_progress(done, total, label):
+        task["done"], task["total"], task["current"] = done, total, label
+
+    def run():
+        try:
+            manifest = export_backup(task["path"], include_depth=include_depth, progress=on_progress)
+            task["result"] = {"manifest": manifest, "size": os.path.getsize(task["path"])}
+            task["status"] = "done"
+        except Exception as e:  # noqa: BLE001
+            print(f"[Backup] 导出失败: {e}")
+            task["status"], task["message"] = "error", f"导出失败：{e}"
+
+    threading.Thread(target=run, name=f"backup-export-{task['id'][:6]}", daemon=True).start()
+    return task
+
+
+def start_import_task(zip_path, mode, original_name):
+    """后台导入：zip_path 是上传后保存的临时文件，任务结束（成功或失败）后删除。返回任务。"""
+    task = _new_task("import", mode=mode, originalName=original_name)
+
+    def on_progress(done, total, label):
+        task["done"], task["total"], task["current"] = done, total, label
+
+    def run():
+        try:
+            task["result"] = import_backup(zip_path, mode=mode, progress=on_progress)
+            task["status"] = "done"
+        except BackupError as e:
+            task["status"], task["message"] = "error", str(e)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Backup] 导入失败: {e}")
+            task["status"], task["message"] = "error", f"导入失败：{e}"
+        finally:
+            try:
+                os.remove(zip_path)
+            except OSError:
+                pass
+
+    threading.Thread(target=run, name=f"backup-import-{task['id'][:6]}", daemon=True).start()
+    return task
+
+
+def save_upload_to_temp(file_storage):
+    """把上传的导出包流式写到临时文件（不整体读入内存），返回路径；调用方负责删除。"""
+    os.makedirs(_task_dir(), exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="upload_", suffix=".zip", dir=_task_dir())
+    try:
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(file_storage.stream, out, length=1024 * 1024)
+    except BaseException:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def cleanup_stale_temp(max_age_seconds=24 * 3600):
+    """启动时清理上次运行遗留的临时文件（崩溃 / 强退时没来得及删的上传包和导出包）。"""
+    folder = _task_dir()
+    now = time.time()
+    try:
+        for name in os.listdir(folder):
+            p = os.path.join(folder, name)
+            if os.path.isfile(p) and now - os.path.getmtime(p) > max_age_seconds:
+                os.remove(p)
+    except OSError:
+        pass

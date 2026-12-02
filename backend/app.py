@@ -16,8 +16,8 @@ from backend import config  # noqa: E402
 from backend.errors import ApiError  # noqa: E402
 from backend.core import app_log, copy_trading, data_dirs  # noqa: E402
 from backend.routes import init_runtime as routes_init_runtime  # noqa: E402
-from backend.routes import register_blueprints  # noqa: E402
-from backend.services import depth_service  # noqa: E402
+from backend.routes import backup_routes, register_blueprints  # noqa: E402
+from backend.services import backup_service, depth_service  # noqa: E402
 
 MAX_CONTENT_LENGTH = 20 * 1024 * 1024  # 20MB（复盘 Excel）
 
@@ -32,6 +32,8 @@ class _DepthRequest(Request):
             return depth_service.DEPTH_MAX_UPLOAD
         if self.path == '/api/depth/upload-archive':
             return depth_service.DEPTH_MAX_ARCHIVE_UPLOAD
+        if self.path == '/api/backup/inspect':      # 整体导出包（可能带行情）
+            return backup_routes.MAX_BACKUP_UPLOAD
         return super().max_content_length
 
     @max_content_length.setter
@@ -189,6 +191,7 @@ def main():
     # 只放在真正的入口里（不放 init_runtime）：测试会调用 init_runtime，不能让测试进程去动真实数据。
     # 必须同步完成并早于 init_runtime 和 Flask 接请求：搬完之前不能有任何代码读写这些目录
     data_dirs.migrate_all()
+    backup_service.cleanup_stale_temp()    # 清理上次运行遗留的导出 / 上传临时文件
     init_runtime()
     print("[Backend] Flask 后端启动中...")
     print(f"[Backend] 监听地址: http://{config.HOST}:{port}")
