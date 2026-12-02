@@ -4,6 +4,7 @@
 手数计算、开平分类、配置校验、品种白名单 / 信号延迟、平仓防多平、去重、基线过滤、下单与撤单。"""
 import os
 import sys
+import threading
 import time
 import types
 import datetime
@@ -117,15 +118,20 @@ def trade(tid="T1", symbol="rb2610", offset="开", direction="多", volume=2, pr
         datetime=ts if ts is not None else datetime.datetime.now())
 
 
+def wait_processed(e, timeout=5.0):
+    """等队列里的信号被工作线程【处理完】（不只是被取走）。
+
+    以前用「队列空了就睡 0.15 秒」：队列空只代表信号被取走，_handle 可能还在跑（要写库、下单），
+    机器稍慢就会在记录还没生成时往下断言，表现为整套偶发 IndexError。_q.join() 等的是 task_done，是确定的。"""
+    done = threading.Event()
+    threading.Thread(target=lambda: (e._q.join(), done.set()), daemon=True).start()
+    done.wait(timeout)
+
+
 def feed(e, **kw):
     """送入一笔源成交并等工作线程处理完。"""
     e.on_source_trade(None, trade(**kw))
-    deadline = time.time() + 3
-    while time.time() < deadline:
-        if e._q.empty():
-            time.sleep(0.15)   # 让工作线程跑完 _handle
-            return
-        time.sleep(0.02)
+    wait_processed(e)
 
 
 # ----------------------------------------------------------------------------
@@ -513,6 +519,7 @@ def test_cancel_deadline_counts_from_source_trade_not_from_order_time(fake):
     while time.time() < deadline and e.get_records()[0]["status"] == ct.ST_SUBMITTED:
         time.sleep(0.05)
     elapsed = time.time() - t0
+    e.stop()          # 必须收尾：不停的话看门狗线程会一直活着，之后读到别的测试换上的假连接状态，往全局日志库里写「已自动暂停」，污染其它用例
     assert fake.cancelled == ["CTP.S"]
     assert elapsed < 1.9, elapsed                 # 明显早于“下单时刻 + 2 秒”
 

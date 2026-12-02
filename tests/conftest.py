@@ -39,6 +39,39 @@ def _isolate_local_appdata(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_leaked_engine_threads():
+    """每个测试结束后，让引擎遗留的后台线程（委托追踪 _track）全部结束，再进入下一个测试。
+
+    背景：_track 会一直等到委托结束（平仓单最长 30 秒）。如果某个测试在委托还挂着时就结束了，
+    这个线程会活到后面的测试里，读到别的测试换上的假连接状态，并往别人的数据库里写记录 / 日志，
+    表现为「单独跑没事、整套跑偶发失败」。
+    做法：测试结束时若还有追踪线程，就停掉引擎，并让 ctp_service.my_order 对任何委托都返回「已结束」，
+    线程下一轮轮询（0.3 秒）看到后就会收尾退出；最多等 5 秒确认。my_order 由 monkeypatch 之外的各测试替换，
+    所以这里在 yield 之后（它们的还原之前不一定发生）直接覆盖，并在结束后还原。"""
+    yield
+    import threading
+    import time
+    from backend.core import copy_trading, ctp_service
+
+    def tracking():
+        return [t for t in threading.enumerate() if t is not threading.main_thread() and "_track" in t.name]
+
+    if not tracking():
+        return
+    original = ctp_service.my_order
+    try:
+        copy_trading.engine.stop("测试结束")
+    except Exception:  # noqa: BLE001
+        pass
+    ctp_service.my_order = lambda oid: {"vt_orderid": oid, "active": False, "traded": 0, "status": "已撤销"}
+    try:
+        deadline = time.time() + 5
+        while tracking() and time.time() < deadline:
+            time.sleep(0.05)
+    finally:
+        ctp_service.my_order = original
+
+@pytest.fixture(autouse=True)
 def _isolate_trading_calendar(tmp_path_factory, monkeypatch):
     """交易日历：缓存文件指到临时目录，联网拉取默认直接失败（测试绝不访问网络、不写真实缓存）。
     要用日历的测试自己 monkeypatch calendar_service._fetch 返回假数据。"""

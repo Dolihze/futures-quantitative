@@ -3,6 +3,7 @@
 用假的 ctp_service，不依赖真实 CTP。直接驱动 AntiGrid._tick()，不依赖监控线程的真实时间。"""
 import os
 import sys
+import threading
 import time
 import types
 import datetime
@@ -1198,12 +1199,11 @@ def engine(fake, reverse=True, anti_grid=False, rev=None, grid=None):
 
 def feed(e, **kw):
     e.on_source_trade(None, src_trade(**kw))
-    end = time.time() + 3
-    while time.time() < end:
-        if e._q.empty():
-            time.sleep(0.2)
-            return
-        time.sleep(0.02)
+    # 等工作线程【处理完】这笔信号（task_done），而不是「队列空了就睡一会儿」——队列空只代表被取走，处理可能还在跑
+    done = threading.Event()
+    threading.Thread(target=lambda: (e._q.join(), done.set()), daemon=True).start()
+    done.wait(5.0)
+    time.sleep(0.05)       # 反网格另有自己的线程（接管 / 对账），给它一点点时间响应刚下的单
 
 
 def enabled_of(cfg):

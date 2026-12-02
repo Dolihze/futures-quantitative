@@ -548,6 +548,7 @@ class CopyEngine:
             try:
                 while True:
                     self._q.get_nowait()
+                    self._q.task_done()     # 取走的信号也要计数，否则 join() 会永远等不到
             except queue.Empty:
                 pass
         self._worker = threading.Thread(target=self._run, args=(self._stop_evt,), daemon=True, name="copy-worker")
@@ -670,14 +671,17 @@ class CopyEngine:
                 sig = self._q.get(timeout=0.5)
             except queue.Empty:
                 continue
-            if not self.running:
-                continue
             try:
-                self._handle(sig)
-            except Exception as e:  # noqa: BLE001  一个信号出错不能让整个跟单线程退出
-                import traceback
-                self.log(f"处理信号异常：{type(e).__name__}: {e}", "error")
-                print(traceback.format_exc())
+                if not self.running:
+                    continue
+                try:
+                    self._handle(sig)
+                except Exception as e:  # noqa: BLE001  一个信号出错不能让整个跟单线程退出
+                    import traceback
+                    self.log(f"处理信号异常：{type(e).__name__}: {e}", "error")
+                    print(traceback.format_exc())
+            finally:
+                self._q.task_done()     # 标记「这个信号已处理完」：测试用 _q.join() 等真正处理完，而不是猜一个时间
 
     def _skip(self, sig, action, message, status=ST_SKIPPED, volume=0, price=None, level="warn"):
         rec = self._new_record(
