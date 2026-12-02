@@ -449,3 +449,14 @@ def test_yesterdays_same_clock_bar_is_not_taken_as_todays_first_bar():
     ]
     with_prev_close = [flat("2026-10-18 14:59:00", 1000)] + bars        # 有昨收，只缺今天的第一根
     assert run(with_prev_close)["stats"]["tradeCount"] == 0
+
+def test_position_still_open_at_the_next_rounds_time_blocks_that_round_no_double_holding():
+    """每轮仅一轮、不同时持两笔：09:05 买入后 11:30 收盘那根 K 线缺失、价格一直在安全区间，持仓拿过了 13:35。
+    13:35 本身满足开仓条件（昨收 1000、最低 985、收 1015），但上一笔还没平仓，这一轮必须跳过；
+    只有上一笔出场之后才找下一轮（出场点 15:00 之后再没有轮次）。
+    （做过变异测试：把「出场后才找下一轮」改成「每次前进一根」，这条之前没人发现。）"""
+    bars = prev_day_close(1000) + open_five(DAY, "09:01", 970, 1000) + [flat(f"{DAY} 10:00:00", 1005)]
+    bars += open_five(DAY, "13:31", 985, 1015, hh="13", times=("31", "32", "33", "34", "35"))
+    bars += [flat(f"{DAY} 14:00:00", 1005), flat(f"{DAY} 15:00:00", 1010)]
+    r = run(bars)
+    assert [(t["entryTime"][11:16], t["exitTime"][11:16], t["reason"]) for t in r["trades"]] == [("09:05", "15:00", "强制平仓")]
