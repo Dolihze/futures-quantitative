@@ -823,34 +823,5 @@ onUnmounted(() => {
 
 <!-- el-popover 的内容渲染在 body 下，不在本组件 DOM 内，scoped 样式命中不了，所以设置面板的样式单独用非 scoped 写，类名带 depth- 前缀避免冲突 -->
 <style>
-.depth-settings .settings-title {
-  margin-bottom: 12px;
-  color: var(--accent2);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.depth-settings .settings-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.depth-settings .settings-row .el-input-number {
-  width: 110px;
-}
-
-.depth-settings .settings-label {
-  color: var(--text-muted2);
-  font-size: 13px;
-}
-
-.depth-settings .settings-tip {
-  margin-bottom: 12px;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.6;
-}
+@import '@/styles/DepthMarketPopper.css';
 </style>

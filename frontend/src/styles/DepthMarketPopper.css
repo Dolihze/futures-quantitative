@@ -1,0 +1,35 @@
+/* 深度行情页「设置」弹出层样式
+ *
+ * 设置面板（.depth-settings）通过 teleport 挂载到 <body>，scoped 命中不了，所以必须以「非 scoped」方式引入。
+ * 所有选择器都以 .depth-settings 开头，避免污染其它页面。 */
+
+.depth-settings .settings-title {
+  margin-bottom: 12px;
+  color: var(--accent2);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.depth-settings .settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.depth-settings .settings-row .el-input-number {
+  width: 110px;
+}
+
+.depth-settings .settings-label {
+  color: var(--text-muted2);
+  font-size: 13px;
+}
+
+.depth-settings .settings-tip {
+  margin-bottom: 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}

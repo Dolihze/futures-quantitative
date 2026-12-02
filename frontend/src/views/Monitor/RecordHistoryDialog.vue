@@ -167,32 +167,5 @@ const onPurge = async () => {
 </script>
 
 <style scoped>
-.rh-filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.rh-range { width: 240px; }
-.rh-status { width: 120px; }
-.rh-keyword { width: 160px; }
-
-.rh-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 10px;
-}
-.rh-purge {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.rh-purge-date { width: 140px; }
-.rh-total {
-  margin-right: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 400;
-}
+@import '@/styles/RecordHistoryDialog.css';
 </style>

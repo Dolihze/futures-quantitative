@@ -1,0 +1,133 @@
+/* 深度行情「K 线图」组件（views/DepthMarket/DepthKline.vue）自己的样式 */
+
+.depth-kline {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.depth-kline-chart {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+}
+
+.depth-kline-info {
+  position: absolute;
+  top: 8px;
+  left: 70px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-overlay-chart);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.depth-kline-info b {
+  color: var(--text-body);
+  font-weight: 600;
+}
+
+.depth-kline-info b.up {
+  color: var(--up);
+}
+
+.depth-kline-info b.down {
+  color: var(--down);
+}
+
+.info-time {
+  color: var(--accent2);
+  font-weight: 600;
+}
+
+.info-ticks {
+  color: var(--text-muted);
+}
+
+.info-bs {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.info-bs i {
+  font-style: normal;
+  color: var(--text-secondary);
+}
+
+.info-bs i.up {
+  color: var(--up);
+}
+
+.info-bs i.down {
+  color: var(--down);
+}
+
+.chart-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 40px;
+  text-align: center;
+  background: var(--bg-chart);
+  border-radius: 8px;
+}
+
+.empty-icon {
+  font-size: 44px;
+}
+
+.empty-title {
+  color: var(--text-body);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.empty-desc {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.chart-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-overlay-chart);
+  border-radius: 8px;
+  z-index: 10;
+}
+
+.loading-spinner {
+  border: 4px solid var(--spinner-track);
+  border-top: 4px solid var(--primary);
+  border-radius: 50%;
+  width: 44px;
+  height: 44px;
+  animation: depth-spin 1s linear infinite;
+  margin-bottom: 14px;
+}
+
+.loading-text {
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+@keyframes depth-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}

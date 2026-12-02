@@ -1,0 +1,123 @@
+/* 「数据备份与迁移」导入弹窗样式
+ *
+ * 弹窗通过 teleport 挂载到 <body>，scoped 命中不了，所以必须以「非 scoped」方式引入。
+ * 所有选择器都以 .db-import-dialog 开头，避免污染其它页面。 */
+
+.db-import-dialog .bk-banner {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: rgba(var(--primary-rgb), 0.08);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.db-import-dialog .bk-banner.warn {
+  margin: 12px 0 0;
+  background: rgba(230, 162, 60, 0.12);
+  color: #e6a23c;
+}
+
+.db-import-dialog .bk-status {
+  margin-top: 12px;
+}
+
+/* 对话框内：导出包信息卡片 */
+.db-import-dialog .bk-pkg {
+  padding: 12px 14px;
+  border: 1px solid var(--border-panel);
+  border-radius: 8px;
+  background: rgba(var(--primary-rgb), 0.04);
+}
+
+.db-import-dialog .bk-pkg-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-body);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.db-import-dialog .bk-pkg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.db-import-dialog .bk-pkg-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.db-import-dialog .bk-tag {
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: rgba(var(--primary-rgb), 0.12);
+  color: var(--primary);
+  font-size: 12px;
+}
+
+.db-import-dialog .bk-tag.off {
+  background: rgba(127, 127, 127, 0.15);
+  color: var(--text-muted);
+}
+
+.db-import-dialog .bk-mode-title {
+  margin: 14px 0 8px;
+  color: var(--text-body);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 合并 / 覆盖：两张可点选的卡片 */
+.db-import-dialog .bk-radios {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+
+.db-import-dialog .bk-radio {
+  box-sizing: border-box;
+  width: 100%;
+  height: auto;
+  margin-right: 0;
+  padding: 10px 14px;
+  align-items: flex-start;
+  white-space: normal;
+  border: 1px solid var(--border-panel);
+  border-radius: 8px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.db-import-dialog .bk-radio:hover {
+  border-color: rgba(var(--primary-rgb), 0.5);
+}
+
+.db-import-dialog .bk-radio.active {
+  border-color: var(--primary);
+  background: rgba(var(--primary-rgb), 0.07);
+}
+
+.db-import-dialog .bk-radio .el-radio__label {
+  display: block;
+  white-space: normal;
+}
+
+.db-import-dialog .bk-radio-desc {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+}

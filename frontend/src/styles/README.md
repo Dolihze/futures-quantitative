@@ -13,10 +13,20 @@ styles/
 ├── Login.css          # 登录页面样式
 ├── Review.css         # 交易复盘页面样式（index.vue 和它的子组件共用的部分：布局、空状态、加载中等）
 ├── ReviewKline.css    # 复盘页「当天交易回放」组件（ReviewKline.vue）自己的样式
-├── DepthMarket.css    # 深度行情页面样式（views/DepthMarket/index.vue；DepthKline.vue / DepthBook.vue 的样式写在组件内）
-├── Database.css       # 数据库管理页面样式（views/Database/index.vue）
+├── DepthMarket.css    # 深度行情页面样式（views/DepthMarket/index.vue）
+├── DepthMarketPopper.css  # 深度行情页「设置」弹出层样式（非 scoped，teleport 到 body）
+├── DepthKline.css     # 深度行情「K 线图」组件（DepthKline.vue）自己的样式
+├── DepthBook.css      # 深度行情「五档盘口」组件（DepthBook.vue）自己的样式
+├── DepthFootprint.css # 深度行情「足迹图」组件（DepthFootprint.vue）自己的样式
+├── Database.css       # 数据库管理页面样式（views/Database/index.vue，BackupPanel.vue 也复用其公共部分）
+├── DatabasePopper.css # 数据库管理页导入弹窗 / 品种下拉样式（非 scoped）
+├── Backup.css         # 数据库管理页「数据备份与迁移」标签（BackupPanel.vue）自己的样式
+├── BackupPopper.css   # 「数据备份与迁移」导入弹窗样式（非 scoped）
+├── RecordHistoryDialog.css  # 量化监控页「历史跟单记录」弹窗（RecordHistoryDialog.vue）样式
 └── README.md          # 本说明文档
 ```
+
+> 约定：`.vue` 文件里的 `<style>` 块只写 `@import`，不直接写样式规则；所有规则都放在本目录的 CSS 文件中。
 
 ## 样式隔离说明
 
@@ -46,6 +56,10 @@ styles/
 - `views/Review/index.vue`、`views/Review/ReviewFunding.vue` → `@import '@/styles/Review.css';`
 - `views/DepthMarket/index.vue` → `@import '@/styles/DepthMarket.css';`
 - `views/Database/index.vue` → `@import '@/styles/Database.css';`
+- `views/Database/BackupPanel.vue` → 先 `@import '@/styles/Database.css';`（公共部分），再 `@import '@/styles/Backup.css';`；非 scoped 块引入 `BackupPopper.css`
+- `views/DepthMarket/DepthKline.vue` / `DepthBook.vue` / `DepthFootprint.vue` → 各自对应的 `DepthKline.css` / `DepthBook.css` / `DepthFootprint.css`
+- `views/DepthMarket/index.vue` 的非 scoped 块 → `@import '@/styles/DepthMarketPopper.css';`
+- `views/Monitor/RecordHistoryDialog.vue` → `@import '@/styles/RecordHistoryDialog.css';`
 - `views/Review/ReviewKline.vue` → 先 `@import '@/styles/Review.css';`（共用部分），再 `@import '@/styles/ReviewKline.css';`（自己的样式，顺序不能反）
 
 ### 添加新页面样式
