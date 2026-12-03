@@ -227,22 +227,98 @@ def test_validate_config():
 
 
 def test_legacy_flat_config_migrates_into_reverse():
-    """升级兼容：旧版扁平配置里的参数原本只属于反向跟单，迁移后落在 strategies.reverse，反向开、反网格关。"""
+    """升级兼容：旧版扁平配置里的参数原本只属于反向跟单，迁移后落在 strategies.reverse，反向开。"""
     cfg, err = ct.validate_config({"multiplier": 2, "size_mode": "fixed", "fixed_volume": 3,
                                    "price_offset_ticks": 5, "follow_timeout": 120, "symbol_whitelist": "rb,ag"})
     assert not err
     r = rev_of(cfg)
     assert (r["multiplier"], r["size_mode"], r["fixed_volume"]) == (2, "fixed", 3)
     assert (r["price_offset_ticks"], r["follow_timeout"], r["symbol_whitelist"]) == (5, 120, ["ag", "rb"])
-    assert r["enabled"] is True and cfg["strategies"]["anti_grid"]["enabled"] is False
+    assert r["enabled"] is True
+    assert set(cfg["strategies"]) == {"reverse"}
 
 
-def test_each_strategy_has_its_own_whitelist():
+def test_removed_anti_grid_strategy_config_is_dropped():
+    """反网格策略已移除：旧版本保存的配置里还带着 anti_grid（对象形式或过渡版本的 bool 形式），读取时静默丢弃，
+    不报错、不影响反向跟单的配置。"""
     cfg, err = ct.validate_config({"strategies": {
-        "reverse": {"symbol_whitelist": "rb"}, "anti_grid": {"symbol_whitelist": "ag,cu"}}})
+        "reverse": {"multiplier": 2.5}, "anti_grid": {"enabled": True, "volume": 3, "step_ticks": 20}}})
     assert not err
-    assert cfg["strategies"]["reverse"]["symbol_whitelist"] == ["rb"]
-    assert cfg["strategies"]["anti_grid"]["symbol_whitelist"] == ["ag", "cu"]
+    assert set(cfg["strategies"]) == {"reverse"}
+    assert rev_of(cfg)["multiplier"] == 2.5
+    cfg, err = ct.validate_config({"strategies": {"reverse": False, "anti_grid": True}})   # 过渡版本的 {id: bool}
+    assert not err and set(cfg["strategies"]) == {"reverse"} and rev_of(cfg)["enabled"] is False
+    cfg, err = ct.validate_config({"strategies": {"anti_grid": {"enabled": True}}})        # 只剩反网格：反向跟单补默认
+    assert not err and rev_of(cfg)["enabled"] is True
+
+
+def test_normalize_whitelist():
+    assert ct.normalize_whitelist("RB, ag，  cu") == ["ag", "cu", "rb"]
+    assert ct.normalize_whitelist(["RB", " ag ", "", "rb"]) == ["ag", "rb"]
+    assert ct.normalize_whitelist(None) == [] and ct.normalize_whitelist("") == []
+
+
+# ---- 策略框架：默认值 / 校验 / 开关 ----
+
+def test_default_config_reverse_on():
+    cfg, err = ct.validate_config({})
+    assert not err
+    assert {sid: s["enabled"] for sid, s in cfg["strategies"].items()} == {"reverse": True}
+
+
+def test_default_config_not_shared_between_calls():
+    a = ct.default_config()
+    a["strategies"]["reverse"]["enabled"] = False
+    a["strategies"]["reverse"]["symbol_whitelist"].append("rb")
+    b = ct.default_config()
+    assert b["strategies"]["reverse"]["enabled"] is True
+    assert b["strategies"]["reverse"]["symbol_whitelist"] == []
+    assert ct.DEFAULT_CONFIG["strategies"]["reverse"]["enabled"] is True
+
+
+def test_validate_strategies_format():
+    assert ct.validate_config({"strategies": "x"})[1]
+    assert ct.validate_config({"strategies": {"reverse": "yes"}})[1]
+    assert ct.validate_config({"strategies": {"reverse": {"enabled": "yes"}}})[1]
+    assert "反向跟单" in ct.validate_config({"strategies": {"reverse": {"multiplier": 0}}})[1]   # 报错带上是哪个策略
+    cfg, err = ct.validate_config({"strategies": {"unknown": {"enabled": True}}})
+    assert not err and set(cfg["strategies"]) == {"reverse"}        # 未知策略丢弃，缺省补默认
+
+
+def test_start_requires_one_strategy(fake):
+    e = ct.CopyEngine()
+    res = e.start({"strategies": {"reverse": {"enabled": False}}})
+    assert not res["success"] and "至少开启一个策略" in res["message"]
+    assert not e.running
+
+
+def test_strategy_switch_cannot_change_while_running(fake):
+    e = make_engine(fake)
+    res = e.update_config({"strategies": {"reverse": {"enabled": False}}})
+    assert not res["success"] and "停止" in res["message"]
+    # 策略自己的参数运行中仍可改
+    assert e.update_config({"strategies": {"reverse": {"enabled": True, "multiplier": 2}}})["success"]
+    assert e.config["strategies"]["reverse"]["multiplier"] == 2
+    e.stop()
+
+
+def test_status_exposes_strategies_and_has_no_anti_grid(fake):
+    e = make_engine(fake)
+    st = e.status()
+    assert {s["id"]: s["enabled"] for s in st["strategies"]} == {"reverse": True}
+    assert "multiplier" in st["config"]["strategies"]["reverse"]
+    assert "anti_grid_rounds" not in st                              # 反网格已移除，状态里不再有这个字段
+    e.stop()
+
+
+def test_reverse_close_caps_at_available_position(fake):
+    """反向跟单平仓只平我方实际可平的手数：持空 3 手、其中 1 手被挂单冻结，固定要平 5 手 -> 实际只平 2 手。
+    （反网格移除后不再有「被别的策略占用」的持仓，可平手数就是账户里的可平手数。）"""
+    fake.positions[("rb2610.SHFE", "空")] = (3, 1)
+    e = make_engine(fake, size_mode="fixed", fixed_volume=5)
+    feed(e, tid="C1", offset="平", direction="空", volume=1)    # 对方卖出平多 -> 我买入平空（close_short）
+    e.stop()
+    assert fake.sent == [("rb2610.SHFE", "close_short", 3500.0, 2)]
 
 
 # ----------------------------------------------------------------------------
@@ -702,7 +778,7 @@ def test_invalid_config_not_saved(fake, cfg_dir):
 OLD_FILE = ('{"strategies": {"reverse": {"enabled": false, "size_mode": "fixed", "fixed_volume": 4,'
             ' "price_offset_ticks": 6, "follow_timeout": 90, "multiplier": 1, "symbol_whitelist": ["rb"]},'
             ' "anti_grid": {"enabled": true, "volume": 2, "step_ticks": 20, "stop_ticks": 40,'
-            ' "symbol_whitelist": ["ag"]}}}')
+            ' "symbol_whitelist": ["ag"]}}}')       # 带着已移除的反网格策略配置：读取时丢弃
 
 
 def _write_old_file(text):
@@ -715,7 +791,7 @@ def test_old_config_file_is_imported_into_settings_and_renamed(cfg_dir):
     _write_old_file(OLD_FILE)
     cfg = ct.load_config()
     assert cfg["strategies"]["reverse"]["fixed_volume"] == 4 and cfg["strategies"]["reverse"]["enabled"] is False
-    assert cfg["strategies"]["anti_grid"]["enabled"] is True and cfg["strategies"]["anti_grid"]["step_ticks"] == 20
+    assert "anti_grid" not in cfg["strategies"]                        # 已移除的反网格配置被丢弃
     assert ct.settings_store.has(ct.settings_store.KEY_COPY_CONFIG)    # 已导入
     assert not os.path.exists(ct.config_path()) and os.path.exists(ct.config_path() + ".migrated")   # 改名留作备份
     assert ct.load_config() == cfg                                     # 之后读库，结果一致

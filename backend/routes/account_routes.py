@@ -72,13 +72,6 @@ def login():
     session['username'] = username
     session['broker'] = broker
 
-    # 恢复上次软件退出时遗留的反网格仓位的管理（止损 / 收盘平仓）。后台进行，不阻塞登录；
-    # 等账户数据加载完、和真实持仓 / 当日成交对账后才接管
-    try:
-        copy_trading.engine.restore_rounds_async()
-    except Exception as e:  # noqa: BLE001  恢复失败不能影响登录
-        print(f"[Copy] 启动反网格恢复任务失败: {e}")
-
     # 「记住账号」：只在登录成功后才保存（避免存下输错的密码）。
     # 取消勾选只删除「这个期货公司下的这个账号」的记录，不影响其它已保存的账号
     password_saved = False
@@ -130,7 +123,6 @@ def get_account():
 def logout():
     """退出登录：先停止跟单，再关闭 CTP 会话（含被监控账号）"""
     print(f"[Account] 退出登录 user={session.get('username', '')}")
-    copy_trading.engine.cancel_restore()
     copy_trading.engine.stop("退出登录")
     ctp_service.monitor_logout()
     ctp_service.logout()

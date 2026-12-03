@@ -70,7 +70,7 @@ def test_estimate_lists_data_and_exclusions(client, tmp_path):
     seed(tmp_path)
     r = client.get("/api/backup/estimate").get_json()
     assert r["success"] and r["reviewFiles"]["count"] == 1 and r["depthFiles"]["count"] == 1
-    assert {x["name"] for x in r["excluded"]} == {"credentials.db", "copy_rounds.db"}
+    assert {x["name"] for x in r["excluded"]} == {"credentials.db"}
 
 
 def test_export_task_produces_a_downloadable_valid_zip(client, tmp_path):

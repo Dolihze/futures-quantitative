@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from backend.core import (credential_store, data_dirs, record_store, review_store, round_store, settings_store)
+from backend.core import (credential_store, data_dirs, record_store, review_store, settings_store)
 from backend.services import backup_service as bs
 
 
@@ -28,7 +28,6 @@ def seed(tmp_path):
     (tmp_path / "depth_files" / "store" / "rb2610_20261001.npz").write_bytes(b"NPZ" * 100)
     (tmp_path / "depth_files" / "store" / "bad.tmp").write_bytes(b"x")
     credential_store.save("simnow", "u1", "secret-password")
-    round_store.save("simnow", "u1", "rb2610.SHFE", 1, {"symbol": "rb2610"})
 
 
 def names(path):
@@ -53,13 +52,13 @@ def test_export_contains_expected_members_and_manifest(tmp_path):
     assert set(m["databases"]) == set(bs.BACKUP_DBS)
 
 
-def test_credentials_and_rounds_are_never_exported(tmp_path):
+def test_credentials_are_never_exported(tmp_path):
     seed(tmp_path)
     out = str(tmp_path / "out.zip")
     m = bs.export_backup(out, include_depth=True)
     n = names(out)
     assert not any("credentials" in x or "copy_rounds" in x for x in n)
-    assert "credentials.db" in m["excluded"] and "copy_rounds.db" in m["excluded"]
+    assert set(m["excluded"]) == {"credentials.db"}
     with zipfile.ZipFile(out) as z:                                           # 密码明文 / 密文也不能出现在任何成员里
         blob = b"".join(z.read(x) for x in z.namelist())
     assert b"secret-password" not in blob
@@ -172,5 +171,5 @@ def test_estimate_reports_sizes_and_excluded(tmp_path):
     e = bs.estimate_export()
     assert e["reviewFiles"] == {"count": 1, "size": len(b"EXCEL-A")}
     assert e["depthFiles"]["count"] == 1 and e["depthFiles"]["size"] == 300
-    assert {x["name"] for x in e["excluded"]} == {"credentials.db", "copy_rounds.db"}
+    assert {x["name"] for x in e["excluded"]} == {"credentials.db"}
     assert {d["name"] for d in e["databases"]} == set(bs.BACKUP_DBS)

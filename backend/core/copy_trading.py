@@ -1,6 +1,6 @@
-"""量化监控：跟单引擎（多策略：反向跟单、反网格跟单，可通过开关独立启停，以后可继续新增）。
+"""量化监控：跟单引擎（多策略框架：目前只有反向跟单，可通过开关启停，以后可继续新增策略）。
 
-策略开关见 config["strategies"]；反网格策略实现在 backend/core/anti_grid.py。
+策略开关见 config["strategies"]。
 下面的数据流与「反向规则」描述的是反向跟单策略。
 
 数据流：被监控账号（ctp_service 的只读监控会话）产生成交回报 -> on_source_trade()
@@ -28,7 +28,7 @@ import time
 import queue
 import collections
 
-from backend.core import ctp_service, log_store, anti_grid, round_store, record_store, settings_store, db
+from backend.core import ctp_service, log_store, record_store, settings_store, db
 
 # 策略登记。每个策略在 config["strategies"][id] 里有自己独立的一份配置：
 #   {"enabled": 开关, ...该策略自己的参数}，策略之间互不共用任何参数（包括品种白名单）。
@@ -36,10 +36,8 @@ from backend.core import ctp_service, log_store, anti_grid, round_store, record_
 #   1. 在 STRATEGIES 里登记 id / 名称 / 默认开关；2. 在 _strategy_defaults / _validate_strategy 里加该策略的默认值与校验；
 #   3. 在 CopyEngine._handle 里加该策略的信号处理分支。
 STRATEGY_REVERSE = "reverse"          # 反向跟单：对方开多 -> 我开空
-STRATEGY_ANTI_GRID = "anti_grid"      # 反网格跟单：对方开多 -> 我开多，之后自管加仓 / 止损 / 收盘平仓
 STRATEGIES = {
     STRATEGY_REVERSE: {"label": "反向跟单", "default": True},      # 沿用旧版行为：默认开启，升级后不改变原有运行方式
-    STRATEGY_ANTI_GRID: {"label": "反网格跟单", "default": False},
 }
 
 # 手数模式
@@ -56,12 +54,11 @@ ST_REJECTED = "已拒绝"
 ST_SKIPPED = "已跳过"
 ST_FAILED = "失败"
 
-# 跟单记录「说明」里的策略前缀：多个策略共用同一张记录表，靠它分清是哪个策略写的（反网格用 "[反网格]"）
+# 跟单记录「说明」里的策略前缀：多个策略共用同一张记录表，靠它分清是哪个策略写的
 REVERSE_TAG = "[反向跟单]"
 
 MAX_RECORDS = 500
 MAX_LOGS = 300
-RESTORE_WAIT_SECONDS = 180      # 登录后等账户数据加载完（合约 / 当日成交）再恢复反网格轮次的最长时间
 
 # 反向跟单策略自己的参数
 REVERSE_DEFAULTS = {
@@ -78,7 +75,7 @@ REVERSE_DEFAULTS = {
 
 def _strategy_defaults(sid):
     """某个策略的默认配置（含 enabled），每次返回新对象。"""
-    base = REVERSE_DEFAULTS if sid == STRATEGY_REVERSE else anti_grid.DEFAULTS
+    base = REVERSE_DEFAULTS
     d = dict(base)
     d["symbol_whitelist"] = list(base["symbol_whitelist"])
     d["enabled"] = STRATEGIES[sid]["default"]
@@ -114,6 +111,13 @@ def _product_of(symbol):
     return "".join(letters).lower()
 
 
+def normalize_whitelist(wl):
+    """品种白名单规整：支持逗号 / 空格分隔的字符串或列表，去重、转小写、排序。"""
+    if isinstance(wl, str):
+        wl = wl.replace("，", ",").replace(" ", ",").split(",")
+    return sorted({str(x).strip().lower() for x in (wl or []) if str(x).strip()})
+
+
 def _validate_reverse(raw):
     """校验反向跟单自己的参数。返回规整后的 dict；不合法抛 ValueError。"""
     d = dict(REVERSE_DEFAULTS)
@@ -142,7 +146,7 @@ def _validate_reverse(raw):
         raise ValueError("偏移跳数必须是整数")
     d["price_offset_ticks"] = int(ticks)
     d["follow_timeout"] = num("follow_timeout", FOLLOW_TIMEOUT_MIN, FOLLOW_TIMEOUT_MAX)
-    d["symbol_whitelist"] = anti_grid.normalize_whitelist(raw.get("symbol_whitelist", d["symbol_whitelist"]))
+    d["symbol_whitelist"] = normalize_whitelist(raw.get("symbol_whitelist", d["symbol_whitelist"]))
     return d
 
 
@@ -191,17 +195,12 @@ def validate_config(raw):
             if not isinstance(enabled, bool):
                 raise ValueError(f"策略「{STRATEGIES[sid]['label']}」的开关必须是 true / false")
             try:
-                if sid == STRATEGY_REVERSE:
-                    params = _validate_reverse(s)
-                else:
-                    params, perr = anti_grid.validate_params(s)
-                    if perr:
-                        raise ValueError(perr)
+                params = _validate_reverse(s)       # 目前只有反向跟单；新增策略时在这里按 sid 分派各自的校验
             except ValueError as e:
                 raise ValueError(f"{STRATEGIES[sid]['label']}：{e}")
             params["enabled"] = enabled
             strategies[sid] = params
-        # 未知 / 已移除的策略 id 直接丢弃
+        # 未知 / 已移除的策略 id 直接丢弃（例如旧版本保存的 anti_grid 配置）
     except ValueError as e:
         return None, str(e)
     return {"strategies": strategies}, ""
@@ -369,9 +368,6 @@ class CopyEngine:
         self._lock = threading.RLock()
         self.config = default_config()
         self.running = False
-        self.anti_grid = anti_grid.AntiGrid(ctp_service, self.log, self._new_record,
-                                            paused=lambda: self.paused_reason, store=round_store)
-        self._restore_gen = 0            # 重启恢复任务的批次：换账号 / 重新登录后旧任务自动作废
         self.paused_reason = ""          # 非空 = 因账号断连被自动暂停
         self.started_at = 0.0
         self.baseline_ts = 0.0           # 只跟 baseline_ts 之后到达的成交
@@ -462,57 +458,6 @@ class CopyEngine:
             self.records.clear()
             self.records.extend(entries)
 
-    # ------------------------------------------------------------------ 重启恢复
-    def restore_rounds_async(self):
-        """交易账号登录成功后调用：后台等账号数据（合约 / 当日成交 / 资金）加载完，再恢复上次未结束的反网格轮次。
-
-        不阻塞登录：恢复需要和账户真实持仓、当日成交对账，数据没到之前对账会把「还没到」当成「已被平掉」，
-        所以必须等就绪。等待有上限；换账号 / 重新登录 / 退出后，旧的等待任务自动作废（_restore_gen）。
-        恢复本身不需要跟单在运行：反网格轮次是账户里真实存在的仓位，必须有人管（止损 / 收盘平仓）。"""
-        acc = ctp_service.current_user()
-        if not acc:
-            return
-        with self._lock:
-            self._restore_gen += 1
-            gen = self._restore_gen
-        threading.Thread(target=self._restore_worker, args=(gen, acc), daemon=True, name="round-restore").start()
-
-    def _restore_worker(self, gen, acc):
-        deadline = time.time() + RESTORE_WAIT_SECONDS
-        while time.time() < deadline:
-            with self._lock:
-                if gen != self._restore_gen:
-                    return                  # 已被新的登录取代
-            if ctp_service.current_user() != acc:
-                return                      # 账号已经换了 / 退出了：绝不能把这个账号的轮次恢复到别的账号上
-            try:
-                if ctp_service.my_data_ready():
-                    break
-            except Exception:  # noqa: BLE001
-                pass
-            time.sleep(1.0)
-        else:
-            self.log("反网格恢复：等待账户数据加载超时，未能恢复上次遗留的轮次。"
-                     "如账户里有反网格遗留仓位，请手动核对", "error")
-            return
-        with self._lock:
-            if gen != self._restore_gen or ctp_service.current_user() != acc:
-                return
-        try:
-            n = self.anti_grid.restore()
-        except Exception as e:  # noqa: BLE001
-            import traceback
-            self.log(f"反网格恢复出错：{type(e).__name__}: {e}。请手动核对账户里的反网格遗留仓位", "error")
-            print(traceback.format_exc())
-            return
-        if n:
-            self.log(f"反网格恢复完成：已接管 {n} 个上次遗留的轮次（只做止损 / 收盘平仓，不再加仓）", "warn")
-
-    def cancel_restore(self):
-        """退出登录 / 换账号时作废等待中的恢复任务。"""
-        with self._lock:
-            self._restore_gen += 1
-
     # ------------------------------------------------------------------ 启停
     @staticmethod
     def _start_precheck():
@@ -564,19 +509,16 @@ class CopyEngine:
         self._worker.start()
         self._watch = threading.Thread(target=self._watchdog, args=(self._stop_evt,), daemon=True, name="copy-watch")
         self._watch.start()
-        if cfg["strategies"][STRATEGY_ANTI_GRID]["enabled"]:
-            self.anti_grid.start(cfg["strategies"][STRATEGY_ANTI_GRID])
         on = "、".join(STRATEGIES[k]["label"] for k, v in enabled_strategies(cfg).items() if v)
         self.log(f"跟单已启动（策略：{on}），只跟随此刻之后的新成交", "warn")
         return {"success": True, "message": "跟单已启动"}
 
     def stop(self, reason="用户停止"):
-        """停止跟单：只停止开新轮；反网格已有持仓仍由止损 / 收盘规则管理，直至平仓。"""
+        """停止跟单：不再处理新的对方成交；已发出的委托仍由各自的追踪线程跟到结束。"""
         with self._lock:
             was = self.running
             self.running = False
             self._stop_evt.set()
-        self.anti_grid.stop()
         if was:
             self.log(f"跟单已停止：{reason}", "warn")
         return {"success": True, "message": "跟单已停止"}
@@ -584,8 +526,7 @@ class CopyEngine:
     def update_config(self, config):
         """运行中改配置（仅对之后的信号生效），并保存到本地。
 
-        策略开关（enabled）在运行中不允许变更：开关改变意味着仓位管理职责变化（例如关掉反网格会丢掉止损保护），
-        必须停止后再改，避免留下无人看管的持仓。各策略自己的参数可以改，只对之后的信号 / 新开的轮次生效。"""
+        策略开关（enabled）在运行中不允许变更，必须停止后再改。各策略自己的参数可以改，只对之后的信号生效。"""
         cfg, err = validate_config(config)
         if err:
             return {"success": False, "message": f"配置不正确：{err}"}
@@ -594,8 +535,6 @@ class CopyEngine:
                 return {"success": False, "message": "运行中不能修改策略开关，请先停止跟单"}
             self.config = cfg
             save_config(cfg)
-            if self.running:
-                self.anti_grid.update_params(cfg["strategies"][STRATEGY_ANTI_GRID])
         self.log("跟单配置已更新", "info")
         return {"success": True, "message": "配置已更新"}
 
@@ -718,19 +657,11 @@ class CopyEngine:
             self._skip(sig, REVERSE_ACTION[src_action], f"跟单已暂停（{paused}），信号丢弃")
             return
 
-        # 每个策略只拿到自己的那份配置（反网格的参数在 anti_grid.params 里，启动 / 改配置时已下发）
-        if strategies[STRATEGY_ANTI_GRID]["enabled"]:
-            try:
-                self.anti_grid.on_signal(sig, src_action)
-            except Exception as e:  # noqa: BLE001
-                import traceback
-                self.log(f"反网格处理信号异常：{type(e).__name__}: {e}", "error")
-                print(traceback.format_exc())
+        # 每个策略只拿到自己的那份配置
         if strategies[STRATEGY_REVERSE]["enabled"]:
-            self._handle_reverse(sig, src_action, strategies[STRATEGY_REVERSE],
-                                 anti_grid_on=strategies[STRATEGY_ANTI_GRID]["enabled"])
+            self._handle_reverse(sig, src_action, strategies[STRATEGY_REVERSE])
 
-    def _handle_reverse(self, sig, src_action, cfg, anti_grid_on=False):
+    def _handle_reverse(self, sig, src_action, cfg):
         """反向跟单策略：与对方做相反的操作。cfg 是反向跟单【自己的】那份配置。"""
         action = REVERSE_ACTION[src_action]      # 反向跟单：我方动作与对方相反
         is_open = action.startswith("open")      # 反向后开平属性不变：对方开仓 -> 我开仓
@@ -777,12 +708,8 @@ class CopyEngine:
         if not is_open:
             # 平仓：只平我实际持有的，绝不多平（多平会变成开反向仓）
             side = "多" if action == "close_long" else "空"
-            # 扣除反网格策略占用的同向持仓：那部分由反网格自己管理（止损 / 收盘平仓），不能被反向跟单平掉
-            if anti_grid_on:
-                held, avail = self.anti_grid.others_usable(vt, side)    # 持仓与占用在同一把锁下读取，保持一致
-            else:
-                avail = ctp_service.my_available_close(vt, side)
-                held = ctp_service.my_position_volume(vt, side)
+            avail = ctp_service.my_available_close(vt, side)
+            held = ctp_service.my_position_volume(vt, side)
             if held <= 0:
                 self._skip(sig, action, f"我方没有该合约的{side}单可平（{note}）", tag=REVERSE_TAG)
                 return
@@ -960,7 +887,6 @@ class CopyEngine:
                 "config": cfg,
                 "strategies": [{"id": k, "label": v["label"], "enabled": bool(cfg["strategies"][k]["enabled"])}
                                for k, v in STRATEGIES.items()],
-                "anti_grid_rounds": self.anti_grid.status(),
                 "monitor_connected": ctp_service.monitor_connected(),
                 "trade_connected": ctp_service.is_connected(),
                 "my_balance": self._safe_call(ctp_service.my_balance),

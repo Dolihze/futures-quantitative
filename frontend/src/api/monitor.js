@@ -88,7 +88,7 @@ export function startCopy(config) {
   return http({ url: '/api/monitor/start', method: 'post', data: { config }, silent: true })
 }
 
-// 停止跟单：只停止开新轮，反网格已有持仓仍由止损 / 收盘规则管理
+// 停止跟单：不再处理新的对方成交
 /** @returns {Promise<ApiResult>} */
 export function stopCopy() {
   return http({ url: '/api/monitor/stop', method: 'post', silent: true })

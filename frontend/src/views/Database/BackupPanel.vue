@@ -127,7 +127,7 @@
       </div>
 
       <div class="bk-banner">
-        <b>不会导出登录密码</b>（密码用本机的 Windows 账户加密，换电脑后无法解开，请在新电脑上重新登录）；未平仓的反网格轮次属于运行状态，也不会导出。
+        <b>不会导出登录密码</b>（密码用本机的 Windows 账户加密，换电脑后无法解开，请在新电脑上重新登录）。
       </div>
 
       <div v-if="exportBusy" class="db-bulk-status bk-status">

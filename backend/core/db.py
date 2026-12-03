@@ -1,6 +1,6 @@
 """本地 SQLite 的统一底座：路径、连接、PRAGMA、表结构版本迁移。
 
-为什么要有它：log_store / round_store / recent_store / review_store / credential_store 以前各自复制了一份
+为什么要有它：log_store / recent_store / review_store / credential_store 以前各自复制了一份
 「算路径 -> 建连接 -> 路径变了就重连 -> 建表」的代码，而且都没开 WAL、没有统一的升级机制。
 现在这些公共动作集中在这里，各 store 只负责自己的表结构和读写。
 

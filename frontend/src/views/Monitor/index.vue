@@ -157,31 +157,6 @@
             </el-form-item>
           </el-form>
 
-          <!-- 反网格策略跟单 -->
-          <el-form v-else-if="configId === 'anti_grid'" label-position="top" size="small" @submit.prevent>
-            <el-form-item label="每批手数（首单 / 每次加仓）" class="inline-field">
-              <el-input-number v-model="cfg.strategies.anti_grid.volume" :min="1" :max="10000" :step="1" :precision="0"
-                               controls-position="right" align="left" :disabled="running" />
-            </el-form-item>
-            <el-form-item label="加仓间隔（跳）" class="inline-field">
-              <el-input-number v-model="cfg.strategies.anti_grid.step_ticks" :min="1" :max="1000" :step="1" :precision="0"
-                               controls-position="right" align="left" :disabled="running" />
-            </el-form-item>
-            <el-form-item label="止损（跳，持仓均价不利方向）" class="inline-field">
-              <el-input-number v-model="cfg.strategies.anti_grid.stop_ticks" :min="1" :max="1000" :step="1" :precision="0"
-                               controls-position="right" align="left" :disabled="running" />
-            </el-form-item>
-            <el-form-item label="品种白名单">
-              <el-select v-model="cfg.strategies.anti_grid.symbol_whitelist" multiple filterable allow-create default-first-option
-                         :disabled="running" placeholder="不选 = 全部品种" style="width: 100%"
-                         popper-class="monitor-broker-popper">
-                <el-option v-for="p in FUTURES_PRODUCTS" :key="p.value" :value="p.value"
-                           :label="`${p.label}（${p.value}）`" />
-              </el-select>
-            </el-form-item>
-            <p class="hint">未止损则在 11:30、15:00 和该品种的夜盘收盘时点（多数 23:00，有色 01:00，贵金属 / 原油 02:30，无夜盘品种没有这一项）全部平仓。</p>
-          </el-form>
-
           <template #footer>
             <el-button size="small" type="primary" @click="configVisible = false">完成</el-button>
           </template>
@@ -193,11 +168,6 @@
         <!-- 步骤 3：启动 -->
         <section class="control-panel start-panel">
           <h3>启动</h3>
-
-          <p v-if="restoredRounds.length" class="hint warn-text">
-            已接管上次遗留的反网格持仓：{{ restoredRounds.map((r) => `${r.symbol}${r.side}${r.volume}手`).join('、') }}
-            （只做止损 / 收盘平仓，不再加仓）。
-          </p>
 
           <template v-if="!running">
             <el-button type="success" size="large" style="width: 100%"
@@ -297,7 +267,7 @@
               <el-table-column prop="symbol" label="合约" width="68" show-overflow-tooltip />
               <el-table-column label="对方操作" min-width="84" show-overflow-tooltip>
                 <template #default="{ row }">
-                  <!-- 反网格的收盘 / 止损 / 恢复作废等记录不是由对方成交触发的，没有对方操作可显示 -->
+                  <!-- 历史库里旧版反网格留下的记录不是由对方成交触发的（src_action 为 "-"），没有对方操作可显示 -->
                   <template v-if="row.src_action && row.src_action !== '-'">{{ row.src_action }} {{ row.src_volume }}手 @{{ row.src_price }}</template>
                   <template v-else>-</template>
                 </template>
@@ -388,19 +358,12 @@ const STRATEGY_DEFS = [
   {
     id: 'reverse', label: '反向跟单',
     desc: '被监控账号开多，我开空；开空，我开多；对方平仓，我反向平仓。'
-  },
-  {
-    id: 'anti_grid', label: '反网格策略跟单',
-    desc: '被监控账号开多，我同方向开多（开空同理）；之后价格相对首单价每朝有利方向走一个加仓间隔加 1 批，持仓均价朝不利方向到止损跳数则全部止损。'
   }
 ]
 const defaultStrategies = () => ({
   reverse: {
     enabled: true, size_mode: 'multiple', multiplier: 1, fixed_volume: 1,
     price_offset_ticks: 2, follow_timeout: 60, symbol_whitelist: []
-  },
-  anti_grid: {
-    enabled: false, volume: 1, step_ticks: 30, stop_ticks: 50, symbol_whitelist: []
   }
 })
 const cfg = reactive({ strategies: defaultStrategies() })
@@ -755,21 +718,10 @@ const handleStart = async () => {
   }
 }
 
-// 软件重启后从数据库恢复、已被接管的反网格持仓（仍在持仓中的）
-const restoredRounds = computed(() => (status.value?.anti_grid_rounds || []).filter((r) => r.restored && r.volume > 0))
-
-// 停止跟单只是不再开新轮；反网格已有的持仓仍由止损 / 收盘规则（11:30、15:00、该品种夜盘收盘时点）管理，直至平仓
-const gridHoldingRounds = () => (status.value?.anti_grid_rounds || []).filter((r) => r.volume > 0)
-
 const handleStop = async () => {
-  const held = gridHoldingRounds()
-  const tip = held.length
-    ? `确认停止跟单？停止后不再开新轮，反网格已有的 ${held.length} 笔持仓（${held.map((r) => `${r.symbol}${r.side}${r.volume}手${r.restored ? '[重启恢复]' : ''}`).join('、')}）`
-      + '仍会按止损 / 收盘规则继续管理，直至平仓。'
-    : '确认停止跟单？'
   try {
     await ElMessageBox.confirm(
-      tip,
+      '确认停止跟单？',
       '跟单确认', { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' })
   } catch { return }
 

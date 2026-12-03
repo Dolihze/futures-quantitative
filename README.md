@@ -51,8 +51,7 @@ futures-quantitative/
 │       ├── review.py         #   交易复盘：Excel 解析与盈亏曲线计算
 │       ├── depth_market.py   #   深度行情：tick CSV 解析、K 线 / 足迹图聚合、历史盘口
 │       ├── backtest_engine.py#   量化回测：策略注册表、回测引擎与统计
-│       ├── copy_trading.py   #   量化监控：监控账号成交 -> 按策略开关分发给各策略（每个策略独立配置）
-│       ├── anti_grid.py      #   量化监控策略之一：反网格跟单（首单触发，自管加仓 / 止损 / 收盘平仓）
+│       ├── copy_trading.py   #   量化监控：监控账号成交 -> 按策略开关分发给各策略（每个策略独立配置，目前为反向跟单）
 │       ├── ctp_service.py    #   CTP 实盘 / 仿真登录、资金持仓
 │       └── credential_store.py#  「记住账号」凭据存储（SQLite，密码 DPAPI 加密，存 %LOCALAPPDATA%，不入 git）
 │   # 同一业务域的三层文件名各带本层后缀，全项目文件名唯一，例如：
@@ -349,7 +348,6 @@ npm run backend:build
 | 跟单记录（永久保留） / 跟单运行日志（30 天） | `copy_records.db` / `copy_logs.db` |
 | 复盘解析缓存 / 最近使用 | `review_trades.db` / `recent.db` |
 | 登录凭据（密码用 Windows DPAPI 加密） | `credentials.db` |
-| 未结束的反网格轮次 | `copy_rounds.db` |
 | 复盘导入的 Excel 原文件 | `review_files\` |
 | 历史行情库（tick 的 npz + 台账） | `depth_files\` |
 
@@ -361,7 +359,6 @@ npm run backend:build
 |---|---|
 | **导出** | 设置、跟单记录、跟单日志、最近使用、复盘解析缓存、复盘原文件；**历史行情数据可选**（体积大，每次导出时勾选，默认不带） |
 | **不导出：登录凭据** | 密码用「本机的这个 Windows 用户」加密，换电脑 / 换用户都无法解开；明文导出又不安全。**到新电脑重新登录即可** |
-| **不导出：未结束的反网格轮次** | 它对应的是账户里当前真实存在的仓位，属于运行状态；搬到别的电脑 / 时间点去「接管」不存在或已变化的仓位，有害无益 |
 | 不导出 | 日志文件、崩溃日志、交易日历缓存（都可以重新生成） |
 
 导出包是一个 zip，里面有 `manifest.json`（格式版本、软件版本、导出时间、各数据库的表结构版本）、`db/*.db`（用 SQLite 的 `VACUUM INTO` 取的一致快照：**软件运行中导出也是安全的**）、`review_files/`、可选的 `depth_files/store/`。
