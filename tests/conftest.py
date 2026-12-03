@@ -75,8 +75,12 @@ def _no_leaked_engine_threads():
 def _no_lhb_network(monkeypatch):
     """龙虎榜：导入行情会顺带联网抓东方财富，测试里一律不联网（返回空数据）。
     要验证抓取逻辑的测试自己 monkeypatch lhb_service._query_range 返回假数据。"""
-    from backend.services import lhb_service
+    from backend.services import lhb_exchange, lhb_service
     monkeypatch.setattr(lhb_service, "_query_range", lambda code, start, end: [])
+    # 交易所官网（上期所 / 能源中心 / 郑商所）同理：默认当天休市（None），测试要数据时自己替换 _download
+    monkeypatch.setattr(lhb_exchange, "_download", lambda exchange, trade_date: None)
+    monkeypatch.setattr(lhb_exchange, "REQUEST_GAP", 0)
+    lhb_exchange.clear_cache()
 
 
 @pytest.fixture(autouse=True)

@@ -1,6 +1,9 @@
-"""期货龙虎榜：从东方财富取某合约某段时间的会员持仓排名，存进本地库（core/lhb_store.py）。
+"""期货龙虎榜：取某合约某段时间的会员持仓排名，存进本地库（core/lhb_store.py）。
 
-数据源：东方财富数据中心 RPT_FUTU_DAILYPOSITION（需联网，无需登录）。
+数据源按交易所选：
+  * 上期所 / 能源中心 / 郑商所：直接读交易所官网的排名文件（lhb_exchange.py）。东财对已过期合约一律返回空，
+    官网的历史文件一直保留，所以过期合约只能走官网。
+  * 其余（大商所官网有反爬、中金所 / 广期所未验证）：东方财富数据中心 RPT_FUTU_DAILYPOSITION（需联网，无需登录）。
 调用时机：「数据库管理」导入某合约的历史行情后，按该合约和这次导入的交易日区间抓取（见 routes/depth_routes.py、
 services/depth_archive.py）。抓龙虎榜是附带动作：任何失败（断网 / 接口变动 / 库错误）都只返回说明，
 绝不抛异常，不能让行情导入因此失败。
@@ -20,6 +23,7 @@ from datetime import date, datetime
 import requests
 
 from backend.core import lhb_store, trading_sessions
+from backend.services import lhb_exchange
 
 URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 REPORT = "RPT_FUTU_DAILYPOSITION"
@@ -111,6 +115,20 @@ def _group_by_day(raw):
     return out
 
 
+def _official_by_day(exchange, symbol, days):
+    """交易所官网：逐个交易日下载（文件含该日全部合约，进程内缓存）-> {交易日: [会员行]}。
+    某天官网没有这个合约（休市 / 未发布 / 该合约当天没被披露）就不放进结果，由调用方登记为「0 行」。
+    联网 / 格式异常直接抛出，整批不登记台账，下次重试。"""
+    by_day = {}
+    with _fetch_lock:
+        for d in days:
+            contracts = lhb_exchange.fetch_day(exchange, d)
+            rows = (contracts or {}).get(symbol)
+            if rows:
+                by_day[d] = rows
+    return by_day
+
+
 def _valid_day(s):
     try:
         datetime.strptime(str(s)[:10], "%Y-%m-%d")
@@ -119,8 +137,11 @@ def _valid_day(s):
         return False
 
 
-def fetch_range(symbol, days):
+def fetch_range(symbol, days, refetch_empty=False):
     """抓取某合约在 days（导入的交易日列表 'YYYY-MM-DD'）内的龙虎榜并入库。绝不抛异常。
+
+    refetch_empty=True：台账里登记为「0 会员」的天也重新抓（仅对官网来源的交易所有意义：以前由东财抓的空天，
+    可能只是东财不返回过期合约；官网重抓能补回来）。默认 False：已登记过的天一律不再联网。
 
     返回 dict：
       symbol, exchange, status = ok / skipped / partial / error
@@ -140,21 +161,30 @@ def fetch_range(symbol, days):
         if not exchange:
             res["message"] = f"品种「{trading_sessions.product_code(symbol)}」未收录，无法确定交易所，未抓取龙虎榜"
             return res
-        code = eastmoney_code(symbol, exchange)
+        use_official = lhb_exchange.supports(exchange)
+        if use_official:
+            code = symbol if re.fullmatch(r"[a-z]+\d{3,4}", symbol) else ""
+        else:
+            code = eastmoney_code(symbol, exchange)
         if not code:
             res["message"] = f"合约代码「{symbol}」格式无法识别，未抓取龙虎榜"
             return res
 
         have = lhb_store.fetched_days(symbol, days[0], days[-1])
+        if refetch_empty and use_official:
+            have = {d: n for d, n in have.items() if n > 0}
         todo = [d for d in days if d not in have]
         res["cached"] = len(days) - len(todo)
         if not todo:
             res["status"], res["message"] = "ok", f"龙虎榜已在库里（{len(days)} 个交易日），无需重新抓取"
             return res
 
-        with _fetch_lock:
-            raw = _query_range(code, todo[0], todo[-1])
-        by_day = _group_by_day(raw)
+        if use_official:
+            by_day = _official_by_day(exchange, symbol, todo)
+        else:
+            with _fetch_lock:
+                raw = _query_range(code, todo[0], todo[-1])
+            by_day = _group_by_day(raw)
 
         # 区间里每个要抓的交易日都登记台账：有数据的存会员行，没数据的登记 0 行（确实没有 / 当日未发布）
         failed = 0
@@ -175,7 +205,7 @@ def fetch_range(symbol, days):
             res["message"] = _summary_message(res, len(todo))
         return res
     except (requests.RequestException, ValueError) as e:
-        res["status"], res["message"] = "error", f"龙虎榜获取失败（可能是断网或东方财富接口变动）：{e}"
+        res["status"], res["message"] = "error", f"龙虎榜获取失败（可能是断网或数据源接口变动）：{e}"
         print(f"[Lhb] {symbol} 获取失败: {e}")
         return res
     except Exception as e:  # noqa: BLE001 —— 附带动作，任何意外都不能影响行情导入
@@ -192,6 +222,11 @@ def _summary_message(res, todo):
     if res["cached"]:
         msg += f"；{res['cached']} 个交易日已在库里，已跳过"
     return msg
+
+
+def official_supported(symbol):
+    """该合约的龙虎榜是否走交易所官网（上期所 / 能源中心 / 郑商所）。"""
+    return lhb_exchange.supports(exchange_of(symbol))
 
 
 def fetch_for_contracts(contract_days):

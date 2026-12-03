@@ -1,6 +1,7 @@
 """龙虎榜·东方财富策略（backtest_engine.strategy_lhb_eastmoney）：python -m pytest tests/test_lhb_eastmoney_strategy.py -q
 
 规则：昨天（上一个交易日）东方财富净持仓减少 -> 今天日盘开盘做多；增加 -> 开盘做空；日盘收盘平仓。
+昨天东方财富多单榜或空单榜任一侧不在前 20 名（库里该侧是 NULL）-> 今天不开仓。
 龙虎榜数据通过 lhb_store.save_day 写进 conftest 隔离出来的临时库。
 """
 import os
@@ -70,6 +71,41 @@ def test_zero_change_or_missing_data_or_other_member_no_trade():
     assert run(bars)["stats"]["tradeCount"] == 0
     lhb("2026-10-19", long_change=-50, short_change=0, member="东方财富（代客）")   # 代客席位不算
     assert run(bars)["stats"]["tradeCount"] == 0
+
+
+def lhb_one_side(day, side, position=100, change=-50, symbol="fu2611"):
+    """东方财富只出现在某一侧榜单（另一侧持仓和增减都是 NULL，不是 0）。"""
+    row = {"member": "东方财富", f"{side}_position": position, f"{side}_change": change}
+    lhb_store.save_day(symbol, day, [row])
+
+
+def test_missing_long_side_or_short_side_means_no_trade_next_day():
+    bars = day_bars("2026-10-19", 1000, 1000) + day_bars("2026-10-20", 1010, 1030)
+    lhb_one_side("2026-10-19", "short", change=50)                # 只在空单榜（真实场景：多单掉出前 20）
+    assert run(bars)["stats"]["tradeCount"] == 0
+    lhb_one_side("2026-10-19", "long", change=-50)                # 只在多单榜
+    assert run(bars)["stats"]["tradeCount"] == 0
+    lhb("2026-10-19", long_change=-30, short_change=20)           # 两侧都在榜：恢复正常交易
+    assert run(bars)["stats"]["tradeCount"] == 1
+
+
+def test_only_days_with_both_sides_trade_in_a_mixed_series():
+    # 10-16 两侧都在（-> 10-19 做多）；10-19 只在空单榜（-> 10-20 不做）；10-20 两侧都在（-> 10-21 做空）
+    lhb("2026-10-16", long_change=-30, short_change=20)
+    lhb_one_side("2026-10-19", "short", change=500)
+    lhb("2026-10-20", long_change=60, short_change=10)
+    bars = (day_bars("2026-10-16", 1000, 1000) + day_bars("2026-10-19", 1010, 1020)
+            + day_bars("2026-10-20", 1020, 1030) + day_bars("2026-10-21", 1030, 1010))
+    r = run(bars)
+    assert [(t["side"], t["entryTime"][:10]) for t in r["trades"]] == [("long", "2026-10-19"), ("short", "2026-10-21")]
+
+
+def test_zero_position_on_a_side_still_counts_as_on_the_board():
+    # 持仓为 0 的一侧是「在榜、持仓 0」（值是 0 而不是 NULL），和「不在榜」不同，不能被当成缺失
+    lhb_store.save_day("fu2611", "2026-10-19", [{"member": "东方财富", "long_position": 0, "long_change": -30,
+                                                "short_position": 100, "short_change": 20}])
+    bars = day_bars("2026-10-19", 1000, 1000) + day_bars("2026-10-20", 1010, 1030)
+    assert run(bars)["stats"]["tradeCount"] == 1
 
 
 def test_uses_previous_trading_day_only_not_older_signal():

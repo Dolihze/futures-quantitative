@@ -162,11 +162,11 @@ def test_exchange_of_uses_trading_sessions_table():
 def test_fetch_range_stores_members_ignores_summary_rows(monkeypatch):
     calls = []
     monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
-    r = lhb_service.fetch_range("fu2701", ["2026-11-02", "2026-11-03"])
-    assert r["status"] == "ok" and r["exchange"] == "SHFE"
+    r = lhb_service.fetch_range("jm2701", ["2026-11-02", "2026-11-03"])
+    assert r["status"] == "ok" and r["exchange"] == "DCE"
     assert (r["requested"], r["fetched"], r["withData"], r["rows"]) == (2, 2, 2, 3)
-    assert calls == [("FU2701", "2026-11-02", "2026-11-03")]                  # 一次请求覆盖整段区间
-    got = lhb_store.query("fu2701")
+    assert calls == [("JM2701", "2026-11-02", "2026-11-03")]                  # 一次请求覆盖整段区间
+    got = lhb_store.query("jm2701")
     assert [(x["trade_date"], x["member"]) for x in got] == [
         ("2026-11-02", "中信期货"), ("2026-11-02", "国泰君安"), ("2026-11-03", "国泰君安")]
     assert "本日合计" not in {x["member"] for x in got}
@@ -176,21 +176,21 @@ def test_fetch_range_registers_days_without_data_and_skips_them_next_time(monkey
     calls = []
     monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
     days = ["2026-11-02", "2026-11-03", "2026-11-04"]                        # 11-04 东财没有数据
-    r = lhb_service.fetch_range("fu2701", days)
+    r = lhb_service.fetch_range("jm2701", days)
     assert (r["fetched"], r["withData"]) == (3, 2) and "未披露" in r["message"]
-    assert lhb_store.fetched_days("fu2701")["2026-11-04"] == 0
+    assert lhb_store.fetched_days("jm2701")["2026-11-04"] == 0
     calls.clear()
-    r2 = lhb_service.fetch_range("fu2701", days)                             # 全部已抓过：不联网
+    r2 = lhb_service.fetch_range("jm2701", days)                             # 全部已抓过：不联网
     assert calls == [] and r2["cached"] == 3 and r2["fetched"] == 0 and r2["status"] == "ok"
 
 
 def test_fetch_range_only_fetches_missing_days(monkeypatch):
     calls = []
     monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
-    lhb_service.fetch_range("fu2701", ["2026-11-02"])
+    lhb_service.fetch_range("jm2701", ["2026-11-02"])
     calls.clear()
-    r = lhb_service.fetch_range("fu2701", ["2026-11-02", "2026-11-03"])
-    assert calls == [("FU2701", "2026-11-03", "2026-11-03")]                 # 只请求没抓过的那天
+    r = lhb_service.fetch_range("jm2701", ["2026-11-02", "2026-11-03"])
+    assert calls == [("JM2701", "2026-11-03", "2026-11-03")]                 # 只请求没抓过的那天
     assert r["cached"] == 1 and r["fetched"] == 1
 
 
@@ -200,12 +200,12 @@ def test_fetch_range_degrades_without_raising(monkeypatch):
     def offline(code, start, end):
         raise requests.ConnectionError("no network")
     monkeypatch.setattr(lhb_service, "_query_range", offline)
-    r = lhb_service.fetch_range("fu2701", ["2026-11-02"])
+    r = lhb_service.fetch_range("jm2701", ["2026-11-02"])
     assert r["status"] == "error" and "龙虎榜获取失败" in r["message"]
-    assert lhb_store.fetched_days("fu2701") == {}                            # 失败不登记台账，下次还会重试
+    assert lhb_store.fetched_days("jm2701") == {}                            # 失败不登记台账，下次还会重试
 
     monkeypatch.setattr(lhb_service, "_query_range", lambda *a: (_ for _ in ()).throw(RuntimeError("bug")))
-    assert lhb_service.fetch_range("fu2701", ["2026-11-02"])["status"] == "error"   # 意外异常也不外抛
+    assert lhb_service.fetch_range("jm2701", ["2026-11-02"])["status"] == "error"   # 意外异常也不外抛
 
 
 def test_fetch_range_skips_unknown_product_and_empty_days(monkeypatch):
@@ -213,9 +213,9 @@ def test_fetch_range_skips_unknown_product_and_empty_days(monkeypatch):
     monkeypatch.setattr(lhb_service, "_query_range", fake_em(called, DAY_ROWS))
     r = lhb_service.fetch_range("zz9999", ["2026-11-02"])
     assert r["status"] == "skipped" and "未收录" in r["message"] and called == []
-    r = lhb_service.fetch_range("fu2701", [])
+    r = lhb_service.fetch_range("jm2701", [])
     assert r["status"] == "skipped" and called == []
-    r = lhb_service.fetch_range("fu2701", ["not-a-date"])
+    r = lhb_service.fetch_range("jm2701", ["not-a-date"])
     assert r["status"] == "skipped" and called == []
 
 
@@ -280,13 +280,13 @@ def upload_archive(content, product, overwrite=False):
 def test_single_upload_fetches_lhb_for_imported_day(depth_dir, monkeypatch):
     calls = []
     monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
-    r = upload(fu_csv("fu2701", "2026-11-02"), "fu.csv")
+    r = upload(fu_csv("jm2701", "2026-11-02"), "fu.csv")
     assert r.status_code == 200
     j = r.get_json()
     assert j["saved"] is True
-    assert j["lhb"]["status"] == "ok" and j["lhb"]["symbol"] == "fu2701" and j["lhb"]["withData"] == 1
-    assert calls == [("FU2701", "2026-11-02", "2026-11-02")]                 # 只抓这次导入的交易日
-    assert {x["member"] for x in lhb_store.query("fu2701")} == {"国泰君安", "中信期货"}
+    assert j["lhb"]["status"] == "ok" and j["lhb"]["symbol"] == "jm2701" and j["lhb"]["withData"] == 1
+    assert calls == [("JM2701", "2026-11-02", "2026-11-02")]                 # 只抓这次导入的交易日
+    assert {x["member"] for x in lhb_store.query("jm2701")} == {"国泰君安", "中信期货"}
 
 
 def test_single_upload_survives_lhb_failure(depth_dir, monkeypatch):
@@ -295,48 +295,48 @@ def test_single_upload_survives_lhb_failure(depth_dir, monkeypatch):
     def offline(code, start, end):
         raise requests.ConnectionError("no network")
     monkeypatch.setattr(lhb_service, "_query_range", offline)
-    r = upload(fu_csv("fu2701", "2026-11-02"), "fu.csv")
+    r = upload(fu_csv("jm2701", "2026-11-02"), "fu.csv")
     assert r.status_code == 200                                              # 行情导入照常成功
     j = r.get_json()
     assert j["saved"] is True and j["lhb"]["status"] == "error"
-    assert [c["symbol"] for c in client.get("/api/depth/contracts").get_json()["contracts"]] == ["fu2701"]
+    assert [c["symbol"] for c in client.get("/api/depth/contracts").get_json()["contracts"]] == ["jm2701"]
 
 
 def test_archive_import_fetches_lhb_per_contract_with_its_days(depth_dir, monkeypatch):
     calls = []
     monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
     content = archive({
-        "202611/20261102/fu2701.zip": inner_zip(fu_csv("fu2701", "2026-11-02"), "fu2701.csv"),
-        "202611/20261103/fu2701.zip": inner_zip(fu_csv("fu2701", "2026-11-03"), "fu2701.csv"),
-        "202611/20261102/fu2611.zip": inner_zip(fu_csv("fu2611", "2026-11-02"), "fu2611.csv"),
+        "202611/20261102/jm2701.zip": inner_zip(fu_csv("jm2701", "2026-11-02"), "jm2701.csv"),
+        "202611/20261103/jm2701.zip": inner_zip(fu_csv("jm2701", "2026-11-03"), "jm2701.csv"),
+        "202611/20261102/jm2611.zip": inner_zip(fu_csv("jm2611", "2026-11-02"), "jm2611.csv"),
         "202611/20261102/rb2610.zip": inner_zip(fu_csv("rb2610", "2026-11-02"), "rb2610.csv"),   # 其它品种：不抓
     })
-    res = upload_archive(content, "fu")
+    res = upload_archive(content, "jm")
     assert res["imported"] == 3
     by_symbol = {x["symbol"]: x for x in res["lhb"]}
-    assert set(by_symbol) == {"fu2611", "fu2701"} and by_symbol["fu2701"]["requested"] == 2
-    assert sorted(calls) == [("FU2611", "2026-11-02", "2026-11-02"), ("FU2701", "2026-11-02", "2026-11-03")]
-    assert len(lhb_store.query("fu2701")) == 3                               # 11-02 两个会员 + 11-03 一个
+    assert set(by_symbol) == {"jm2611", "jm2701"} and by_symbol["jm2701"]["requested"] == 2
+    assert sorted(calls) == [("JM2611", "2026-11-02", "2026-11-02"), ("JM2701", "2026-11-02", "2026-11-03")]
+    assert len(lhb_store.query("jm2701")) == 3                               # 11-02 两个会员 + 11-03 一个
 
 
 def test_archive_reimport_skips_already_imported_days(depth_dir, monkeypatch):
     calls = []
     monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
-    content = archive({"202611/20261102/fu2701.zip": inner_zip(fu_csv("fu2701", "2026-11-02"), "fu2701.csv")})
-    upload_archive(content, "fu")
+    content = archive({"202611/20261102/jm2701.zip": inner_zip(fu_csv("jm2701", "2026-11-02"), "jm2701.csv")})
+    upload_archive(content, "jm")
     calls.clear()
-    res = upload_archive(content, "fu")                                      # 再导一次：行情被跳过，龙虎榜也不抓
+    res = upload_archive(content, "jm")                                      # 再导一次：行情被跳过，龙虎榜也不抓
     assert res["skipped"] == 1 and res["imported"] == 0
     assert calls == [] and res["lhb"] == []
 
 
 def test_deleting_contract_removes_its_lhb(depth_dir, monkeypatch):
     monkeypatch.setattr(lhb_service, "_query_range", fake_em(None, DAY_ROWS))
-    upload(fu_csv("fu2701", "2026-11-02"), "fu.csv")
-    assert lhb_store.query("fu2701")
-    r = client.delete("/api/depth/contracts", json={"symbol": "fu2701"})
+    upload(fu_csv("jm2701", "2026-11-02"), "fu.csv")
+    assert lhb_store.query("jm2701")
+    r = client.delete("/api/depth/contracts", json={"symbol": "jm2701"})
     assert r.status_code == 200
-    assert lhb_store.query("fu2701") == [] and lhb_store.fetched_days("fu2701") == {}
+    assert lhb_store.query("jm2701") == [] and lhb_store.fetched_days("jm2701") == {}
 
 
 def test_lhb_db_is_in_backup_export():
