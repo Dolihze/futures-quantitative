@@ -1651,6 +1651,26 @@ def my_cancel(vt_orderid):
     return True
 
 
+def my_close_pnl(vt_orderids):
+    """主会话里这些委托（平仓单）的估算平仓盈亏。算不出来（昨仓无开仓价 / 没成交 / 没会话）返回 None。
+
+    算法与成交明细一致（_close_pnls：当日成交先进先出配对）。多笔成交只要有一笔算不出来，整体就算不出来，
+    宁可显示 -，也不给一个缺了一部分的盈亏数。"""
+    s = _session
+    if not s or s.closed:
+        return None
+    ids = set(vt_orderids)
+    trades = s.engine.get_all_trades()
+    mine = [t for t in trades if t.vt_orderid in ids and t.volume]
+    if not mine:
+        return None
+    pnls = _close_pnls(s, trades)
+    vals = [pnls.get(t.vt_tradeid) for t in mine]
+    if any(v is None for v in vals):
+        return None
+    return round(sum(vals), 2)
+
+
 def my_fill_avg(vt_orderids):
     """主会话里这些委托的真实成交均价。返回 (均价, 成交手数)；没有成交返回 (None, 0)。"""
     s = _session

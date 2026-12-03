@@ -46,6 +46,34 @@ def test_update_changes_status_traded_and_message():
     assert got["symbol"] == "rb2610" and got["ts"] == 1000.0                 # 不可变字段不动
 
 
+def test_close_pnl_roundtrip_update_and_null_default():
+    rid = add()
+    assert rs.recent(1)[0]["close_pnl"] is None                              # 开仓 / 还没算出来：NULL
+    assert rs.update(rid, rec(status="已成交", traded=2, close_pnl=-35.5))
+    assert rs.recent(1)[0]["close_pnl"] == -35.5
+    add(rec(close_pnl=0))                                                     # 0 是有效盈亏，不能当成「没有」
+    assert rs.recent(1)[0]["close_pnl"] == 0
+    add(rec(close_pnl="x"))                                                   # 脏数据：入库成 NULL，不报错
+    assert rs.recent(1)[0]["close_pnl"] is None
+
+
+def test_old_database_without_close_pnl_column_is_upgraded_in_place():
+    """升级前的库（只有 v1 表结构、已有记录）打开后要自动加列，旧记录的平仓盈亏为 NULL，数据不丢。"""
+    import os
+    path = rs.db_path()                                                       # conftest 已把数据目录隔离到临时目录
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    raw = sqlite3.connect(path)
+    rs._v1(raw)
+    raw.execute("INSERT INTO copy_records (ts, day, symbol, action, volume, status, message) "
+                "VALUES (1, '2026-11-30', 'rb2610', 'close_long', 1, '已成交', '老记录')")
+    raw.execute("PRAGMA user_version = 1")
+    raw.commit()
+    raw.close()
+    (old,) = rs.recent(10)
+    assert old["message"] == "老记录" and old["close_pnl"] is None
+    assert rs.update(old["id"], {**old, "close_pnl": 12.0}) and rs.recent(1)[0]["close_pnl"] == 12.0
+
+
 def test_update_with_unknown_id_or_none_is_safe():
     assert rs.update(None, rec()) is False
     assert rs.update(999, rec()) is True                                      # 没有这一行：UPDATE 影响 0 行，不报错

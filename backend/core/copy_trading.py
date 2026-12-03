@@ -99,6 +99,7 @@ FOLLOW_TIMEOUT_MAX = 300.0
 
 # 平仓单（市价、不撤单）下单后最多追踪多久（秒）；超过就按当前状态写回记录
 _CLOSE_TRACK_SECONDS = 30
+_PNL_RETRY_SECONDS = 2.0     # 平仓单结束后等成交回报入库、重试算平仓盈亏的最长时间
 
 
 def _product_of(symbol):
@@ -434,7 +435,7 @@ class CopyEngine:
         rec = {"id": 0, "ts": now, "day": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M:%S", local),
                "symbol": "", "src_action": "", "src_volume": 0, "src_price": 0,
                "action": "", "volume": 0, "price": None, "status": "", "message": "",
-               "vt_orderids": [], "traded": 0}
+               "vt_orderids": [], "traded": 0, "close_pnl": None}
         rec.update(kw)
         acc = self._account()
         # 入库拿到数据库分配的 id（重启后编号接着往下排）；入库失败退回内存自增编号，界面照常显示
@@ -895,6 +896,23 @@ class CopyEngine:
                 rec["status"] = ST_CANCELLED
                 if by_close:
                     rec["message"] += "；对方已平仓，撤单且不再跟单"
+        # 平仓盈亏：只有平仓单、且有成交才有；开仓单 / 算不出来保持 None（界面显示 -）
+        if rec["action"].startswith("close") and traded > 0:
+            # 委托状态（已全成）和成交回报是两条独立的推送，成交回报可能晚到一点：算不出时短暂重试，最多等 2 秒。
+            # 重试后仍是 None 就是真的算不出（如平的是昨仓、没有今日开仓价），显示 -
+            pnl = None
+            end = time.time() + _PNL_RETRY_SECONDS
+            while True:
+                try:
+                    pnl = ctp_service.my_close_pnl(ids)
+                except Exception as e:  # noqa: BLE001  算不出盈亏不能影响记录收尾
+                    self.log(f"平仓盈亏估算失败：{type(e).__name__}: {e}", "warn")
+                    break
+                if pnl is not None or time.time() >= end:
+                    break
+                time.sleep(0.2)
+            with self._lock:
+                rec["close_pnl"] = pnl
         self._save_record(rec)      # 最终状态写回数据库（已委托 -> 已成交 / 已撤单 / 已拒绝…）
 
     # ------------------------------------------------------------------ 看门狗

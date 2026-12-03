@@ -99,7 +99,9 @@
           <h3>策略开关</h3>
           <div v-for="s in STRATEGY_DEFS" :key="s.id" class="strategy-item">
             <div class="strategy-head">
-              <span class="strategy-name" :title="s.label">{{ s.label }}</span>
+              <span class="strategy-title">
+                <span class="strategy-name" :title="s.label">{{ s.label }}</span>
+              </span>
               <div class="strategy-actions">
                 <el-tag v-if="running && cfg.strategies[s.id].enabled" size="small" type="success" effect="plain">运行中</el-tag>
                 <el-button class="gear-btn" text circle size="small" :title="`${s.label}配置`" @click="openConfig(s.id)">
@@ -111,7 +113,6 @@
                 <el-switch v-model="cfg.strategies[s.id].enabled" size="small" :disabled="running" />
               </div>
             </div>
-            <p class="hint">{{ s.desc }}</p>
           </div>
           <p v-if="!anyStrategyOn" class="hint warn-text">至少开启一个策略才能启动跟单。</p>
         </section>
@@ -203,6 +204,22 @@
             </el-button>
           </template>
         </section>
+
+        <!-- 运行日志：侧栏最下面，弹性撑满侧栏剩余高度，超出时容器内纵向滚动 -->
+        <section class="control-panel logs-panel">
+          <div class="panel-head">
+            <h3>运行日志</h3>
+            <el-button size="small" :disabled="!logs.length" :loading="exportingLogs" @click="handleExportLogs">
+              导出 Excel
+            </el-button>
+          </div>
+          <div class="logs" :class="{ scrolling: logsScrolling }" @scroll.passive="onLogsScroll">
+            <div v-if="!logs.length" class="empty">暂无日志</div>
+            <div v-for="(l, i) in logs" :key="i" :class="['log-line', l.level]">
+              <span class="log-time">{{ l.date ? `${l.date} ${l.time}` : l.time }}</span>{{ l.msg }}
+            </div>
+          </div>
+        </section>
       </aside>
 
       <!-- 右侧：状态 / 持仓 / 跟单记录 / 日志 -->
@@ -211,34 +228,30 @@
                   :title="`跟单已自动暂停：${status.paused_reason}`"
                   description="暂停期间的成交不会补跟。请核对两个账号的持仓后，点击左侧「恢复跟单」。" />
 
-        <!-- 概览 -->
+        <!-- 概览：四项都是量化账号（实际下单的交易账号）的数据，口径与「下单交易」页一致 -->
         <div class="stats">
           <div class="stat">
-            <div class="stat-label">被监控账号权益</div>
-            <div class="stat-value">{{ money(status?.src_balance) }}</div>
+            <div class="stat-label">账户权益</div>
+            <div class="stat-value">{{ myStat.balance }}</div>
           </div>
           <div class="stat">
-            <div class="stat-label">我的权益</div>
-            <div class="stat-value">{{ money(status?.my_balance) }}</div>
+            <div class="stat-label">可用资金</div>
+            <div class="stat-value">{{ myStat.available }}</div>
           </div>
           <div class="stat">
-            <div class="stat-label">本次跟单次数</div>
-            <div class="stat-value">{{ status?.follow_count || 0 }}</div>
+            <div class="stat-label">使用率</div>
+            <div class="stat-value">{{ myStat.usageRate }}</div>
           </div>
           <div class="stat">
-            <div class="stat-label">运行 / 连接状态</div>
-            <div class="stat-value small">
-              <span :class="['run-text', runClass]">{{ runText }}</span>
-              <span :class="['dot', status?.monitor_connected ? 'ok' : 'bad']"></span>监控
-              <span :class="['dot', status?.trade_connected ? 'ok' : 'bad']" style="margin-left: 10px"></span>交易
-            </div>
+            <div class="stat-label">今日盈亏</div>
+            <div :class="['stat-value', myStat.profitClass]">{{ myStat.profit }}</div>
           </div>
         </div>
 
-        <!-- 持仓 | 跟单记录：并排一行，各占一半宽度；都是每页 5 条、分页条始终显示、表格高度相同 -->
+        <!-- 持仓 | 委托：并排一行，各占一半宽度；都是每页 5 条、分页条始终显示、表格高度相同 -->
         <div class="table-row">
           <section class="card">
-            <div class="card-head">被监控账号当前持仓</div>
+            <div class="card-head">当前持仓</div>
             <el-table :data="pagedPositions" size="small" empty-text="暂无持仓" class="fixed-rows"
                       :height="tableHeight(PAGE_SIZE)">
               <!-- 每一列都只设 min-width：多出来的宽度按这些数值的比例分给各列，不会让某一列独占 -->
@@ -259,7 +272,17 @@
               </el-table-column>
               <el-table-column label="持仓盈亏" min-width="88">
                 <template #default="{ row }">
-                  <span :class="row.pnl >= 0 ? 'up' : 'down'">{{ num(row.pnl) }}</span>
+                  <span :class="row.pnl > 0 ? 'up' : row.pnl < 0 ? 'down' : ''">{{ num(row.pnl) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" min-width="56">
+                <template #default="{ row }">
+                  <!-- 平仓：与下单交易页一致（对手价限价单、只平可平手数、受「下单确认」开关控制）。
+                       跟单运行中置灰不可点：手动平仓会让我方仓位与对方脱节，停止跟单后才允许 -->
+                  <el-tooltip :disabled="!running" content="跟单运行中不能手动平仓，请先停止跟单" placement="top">
+                    <a class="close-link" :class="{ disabled: running || closing }"
+                       @click="!running && !closing && closePosition(row)">平仓</a>
+                  </el-tooltip>
                 </template>
               </el-table-column>
             </el-table>
@@ -272,56 +295,86 @@
           </section>
 
           <section class="card">
-            <div class="card-head logs-head">
-              <span>跟单记录</span>
-              <el-button size="small" @click="historyVisible = true">历史记录</el-button>
-            </div>
-            <el-table :data="pagedRecords" size="small" empty-text="暂无跟单记录" class="fixed-rows"
+            <div class="card-head">当前委托</div>
+            <el-table :data="pagedOrders" size="small" empty-text="暂无委托" class="fixed-rows"
                       :height="tableHeight(PAGE_SIZE)">
-              <el-table-column prop="time" label="时间" width="64" />
-              <el-table-column prop="symbol" label="合约" width="68" show-overflow-tooltip />
-              <el-table-column label="对方操作" min-width="84" show-overflow-tooltip>
+              <el-table-column prop="time" label="时间" min-width="58" />
+              <el-table-column prop="symbol" label="合约" min-width="56" show-overflow-tooltip />
+              <el-table-column label="方向" min-width="38">
+                <template #default="{ row }">
+                  <span :class="row.direction === '多' ? 'up' : 'down'">{{ row.direction }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column prop="offset" label="开平" min-width="38" />
+              <el-table-column label="委托价" min-width="62">
+                <template #default="{ row }">{{ fmtPrice(row.price) }}</template>
+              </el-table-column>
+              <el-table-column label="已成/委托" min-width="66">
+                <template #default="{ row }">{{ row.traded }} / {{ row.volume }}</template>
+              </el-table-column>
+              <el-table-column label="状态" min-width="66">
+                <template #default="{ row }">
+                  <span :class="['order-status', orderStatusClass(row)]">{{ row.status }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" min-width="46">
+                <template #default="{ row }">
+                  <!-- 只有还在挂着的委托才能撤（与下单交易页一致）；跟单运行中置灰不可点，
+                       因为这些挂单多半是跟单引擎自己的，手动撤会打乱它的追单 / 超时处理 -->
+                  <el-tooltip v-if="row.active" :disabled="!running" content="跟单运行中不能手动撤单，请先停止跟单" placement="top">
+                    <a class="close-link" :class="{ disabled: running }" @click="!running && cancelOne(row)">撤单</a>
+                  </el-tooltip>
+                  <span v-else class="muted">—</span>
+                </template>
+              </el-table-column>
+            </el-table>
+            <div class="pager">
+              <el-pagination v-model:current-page="orderPage" :page-size="PAGE_SIZE" :total="orders.length"
+                             layout="slot, prev, pager, next" size="small" background>
+                <span class="pager-total">共 {{ orders.length }} 条</span>
+              </el-pagination>
+            </div>
+          </section>
+        </div>
+
+        <!-- 跟单记录：在原来运行日志的位置，占满右侧剩下的全部高度；条数多时表格在卡片内部滚动，不分页
+             （更早的记录在「历史记录」里按日期筛选查看） -->
+        <section class="card records-card">
+          <div class="card-head logs-head">
+            <span>跟单记录</span>
+            <el-button size="small" @click="historyVisible = true">历史记录</el-button>
+          </div>
+          <div class="records-body">
+            <el-table :data="records" size="small" empty-text="暂无跟单记录" class="records-table" height="100%">
+              <el-table-column prop="time" label="时间" width="76" />
+              <el-table-column prop="symbol" label="合约" width="100" show-overflow-tooltip />
+              <el-table-column label="对方操作" min-width="180" show-overflow-tooltip>
                 <template #default="{ row }">
                   <!-- 历史库里旧版反网格留下的记录不是由对方成交触发的（src_action 为 "-"），没有对方操作可显示 -->
                   <template v-if="row.src_action && row.src_action !== '-'">{{ row.src_action }} {{ row.src_volume }}手 @{{ row.src_price }}</template>
                   <template v-else>-</template>
                 </template>
               </el-table-column>
-              <el-table-column label="我的操作" min-width="96" show-overflow-tooltip>
+              <el-table-column label="我的操作" min-width="180" show-overflow-tooltip>
                 <template #default="{ row }">
                   <template v-if="row.action">{{ actionText[row.action] }} {{ row.volume }}手<template v-if="row.price"> @{{ row.price }}</template></template>
                   <template v-else>-</template>
                 </template>
               </el-table-column>
-              <el-table-column label="状态" width="78">
+              <el-table-column label="状态" width="90">
                 <template #default="{ row }">
                   <el-tag size="small" :type="statusType(row.status)">{{ row.status }}</el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="message" label="说明" min-width="70" show-overflow-tooltip />
+              <!-- 平仓盈亏：只有平仓类记录且已成交、能算出来时才有值，其余（开仓 / 未成交 / 昨仓算不出）显示 - -->
+              <el-table-column label="平仓盈亏" width="130">
+                <template #default="{ row }">
+                  <span v-if="hasClosePnl(row)" :class="row.close_pnl > 0 ? 'up' : row.close_pnl < 0 ? 'down' : ''">{{ num(row.close_pnl) }}</span>
+                  <template v-else>-</template>
+                </template>
+              </el-table-column>
+              <el-table-column prop="message" label="说明" min-width="260" show-overflow-tooltip />
             </el-table>
-            <div class="pager">
-              <el-pagination v-model:current-page="recordPage" :page-size="PAGE_SIZE" :total="records.length"
-                             layout="slot, prev, pager, next" size="small" background>
-                <span class="pager-total">共 {{ records.length }} 条</span>
-              </el-pagination>
-            </div>
-          </section>
-        </div>
-
-        <!-- 运行日志：不分页，占满右侧剩下的全部高度，超出时容器内纵向滚动 -->
-        <section class="card logs-card">
-          <div class="card-head logs-head">
-            <span>运行日志</span>
-            <el-button size="small" :disabled="!logs.length" :loading="exportingLogs" @click="handleExportLogs">
-              导出 Excel
-            </el-button>
-          </div>
-          <div class="logs">
-            <div v-if="!logs.length" class="empty">暂无日志</div>
-            <div v-for="(l, i) in logs" :key="i" :class="['log-line', l.level]">
-              <span class="log-time">{{ l.date ? `${l.date} ${l.time}` : l.time }}</span>{{ l.msg }}
-            </div>
           </div>
         </section>
       </div>
@@ -345,6 +398,7 @@ import { useUserStore } from '@/stores/user'
 import RecordHistoryDialog from './RecordHistoryDialog.vue'
 import NotifyDialog from './NotifyDialog.vue'
 import SettingsDialog from './SettingsDialog.vue'
+import { useMyAccount } from './useMyAccount'
 import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 
 const userStore = useUserStore()
@@ -363,7 +417,11 @@ const brokerOptions = computed(() =>
 const form = reactive({ broker: '', username: '', password: '' })
 const rememberAccount = ref(true)   // 记住账号密码：登录成功后由后端保存（勾选）或清除（未勾选）
 const loggingIn = ref(false)
-const account = ref(null)
+const account = ref(null)           // 被监控账号的权益 / 持仓（只用于左侧账号卡）
+// 量化账号（交易账号）：顶部四个指标、持仓表、平仓
+const {
+  stat: myStat, positions: myPositions, orders: myOrders, closing, refresh: refreshMyAccount, closePosition, cancelOne
+} = useMyAccount()
 const monitorOn = computed(() => !!status.value?.monitor_connected)
 // 监控账号权益 / 合约 / 当日成交、交易账号合约都加载完才允许启动（后端 start 也会再校验一次）
 const startReady = computed(() => !!status.value?.start_ready)
@@ -409,39 +467,46 @@ const openSetting = (id) => {
   if (id === 'notify') notifyVisible.value = true
 }
 const logs = ref([])
+// 日志滚动条平时隐藏：滚动时显示，停止滚动 0.8 秒后再隐藏（样式见 Monitor.css 的 .logs.scrolling）
+const logsScrolling = ref(false)
+let logsScrollTimer = null
+const onLogsScroll = () => {
+  logsScrolling.value = true
+  clearTimeout(logsScrollTimer)
+  logsScrollTimer = setTimeout(() => { logsScrolling.value = false }, 800)
+}
 const busy = ref(false)
 const running = computed(() => !!status.value?.running)
 
-const runText = computed(() => {
-  if (!running.value) return '未运行'
-  if (status.value?.paused_reason) return '已暂停'
-  return '运行中'
-})
-const runClass = computed(() => {
-  if (!running.value) return 'off'
-  if (status.value?.paused_reason) return 'paused'
-  return 'live'
-})
-
-// ---- 分页（持仓、跟单记录相同；运行日志不分页，容器内滚动）----
+// ---- 分页（持仓、委托相同；跟单记录和运行日志不分页，撑满剩余高度、容器内滚动）----
 // 表格高度固定 = 表头 + 每页条数 x 行高（行高见 Monitor.css 的 .fixed-rows）：
 // 不足一页时下方留空、分页条始终显示，数据来去不会让卡片高度跳动
 const PAGE_SIZE = 5
 const TABLE_ROW_HEIGHT = 36
 const tableHeight = (rows) => TABLE_ROW_HEIGHT * (rows + 1)
-const positions = computed(() => account.value?.positions || [])
+// 持仓 / 委托都是量化账号（交易账号）自己的，不是被监控账号的；被监控账号的持仓只在左侧账号卡里显示个数
+const positions = computed(() => myPositions.value)
+const orders = computed(() => myOrders.value)
 const positionPage = ref(1)
-const recordPage = ref(1)
+const orderPage = ref(1)
 const slicePage = (list, page) => list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 const pagedPositions = computed(() => slicePage(positions.value, positionPage.value))
-const pagedRecords = computed(() => slicePage(records.value, recordPage.value))
-// 数据每 2 秒刷新一次，条数会变少（如平仓、重新登录）：当前页超出总页数时回到最后一页
+const pagedOrders = computed(() => slicePage(orders.value, orderPage.value))
+// 数据每 2 秒刷新一次，条数会变少（如平仓、撤单、重新登录）：当前页超出总页数时回到最后一页
 const clampPage = (pageRef, total) => {
   const last = Math.max(1, Math.ceil(total / PAGE_SIZE))
   if (pageRef.value > last) pageRef.value = last
 }
 watch(() => positions.value.length, (n) => clampPage(positionPage, n))
-watch(() => records.value.length, (n) => clampPage(recordPage, n))
+watch(() => orders.value.length, (n) => clampPage(orderPage, n))
+// 委托状态着色（同下单交易页）：全部成交 / 已拒绝 / 已撤销各一种颜色，其余（挂单中、部分成交）算进行中
+const orderStatusClass = (o) => {
+  if (o.status === '全部成交') return 'done'
+  if (o.status === '已拒绝') return 'rejected'
+  if (o.status === '已撤销') return 'cancelled'
+  return 'active'
+}
+const fmtPrice = (v) => (v === null || v === undefined || v === '' ? '--' : String(Number(Number(v).toFixed(6))))
 
 // ---- 导出运行日志为 Excel ----
 const exportingLogs = ref(false)
@@ -503,6 +568,8 @@ const priceDiffClass = (p) => {
 
 const money = (v) => (v === null || v === undefined ? '-' : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 }))
 const num = (v) => (v === null || v === undefined ? '-' : Number(v).toFixed(2))
+// 平仓盈亏列：只有平仓类记录、有成交、且后端算得出来（close_pnl 不是 null）才显示数字，其余一律显示 -
+const hasClosePnl = (r) => String(r.action || '').startsWith('close') && r.close_pnl !== null && r.close_pnl !== undefined
 
 const statusType = (s) => ({
   已成交: 'success', 部分成交: 'warning', 已委托: 'primary', 已撤单: 'info',
@@ -535,6 +602,7 @@ const refresh = async () => {
     } else {
       account.value = null
     }
+    await refreshMyAccount()      // 量化账号的资金 / 持仓（自己吞掉异常，失败时保留上一次数据）
   } catch (e) {
     // 后端暂时不可达：保留上一次数据，下个周期重试
   } finally {
@@ -670,6 +738,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   timer && clearInterval(timer)
+  clearTimeout(logsScrollTimer)
   // 离开页面时立即保存尚未落盘的修改
   if (saveTimer) {
     clearTimeout(saveTimer)

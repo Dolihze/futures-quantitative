@@ -41,6 +41,8 @@ class FakeCtp:
         self.send_result = None          # 覆盖返回值
         self.orders = {}                 # vt_orderid -> dict
         self.cancelled = []
+        self.close_pnl = 123.45          # my_close_pnl 的返回值（None = 算不出来；Exception 实例 = 抛出）
+        self.pnl_asked = []              # my_close_pnl 被问过的委托号列表
 
     # 连接状态
     def monitor_connected(self): return self.monitor_ok
@@ -73,6 +75,12 @@ class FakeCtp:
         self.orders[oid] = {"vt_orderid": oid, "active": False, "traded": volume, "status": "全部成交"}
         return {"success": True, "message": "委托已提交", "vt_orderids": [oid], "orders": []}
 
+    def my_close_pnl(self, oids):
+        self.pnl_asked.append(list(oids))
+        if isinstance(self.close_pnl, Exception):
+            raise self.close_pnl
+        return self.close_pnl
+
     def my_order(self, oid): return self.orders.get(oid)
     def my_cancel(self, oid):
         self.cancelled.append(oid)
@@ -95,7 +103,7 @@ def fake(monkeypatch):
     for name in ("monitor_connected", "is_connected", "monitor_ready", "my_ready", "my_open_positions",
                  "my_balance", "monitor_balance", "my_contract",
                  "my_position_volume", "my_available_close", "follow_price",
-                 "send_limit_order", "my_order", "my_cancel"):
+                 "send_limit_order", "my_order", "my_cancel", "my_close_pnl"):
         monkeypatch.setattr(ct.ctp_service, name, getattr(f, name))
     return f
 
@@ -465,6 +473,99 @@ def test_close_never_exceeds_my_position(fake):
     fake.positions[("rb2610.SHFE", "空")] = (1, 0)
     feed(e, tid="C2", offset="平", direction="空", volume=3)
     assert fake.sent == [("rb2610.SHFE", "close_short", 3500.0, 1)]
+    e.stop()
+
+
+def wait_final(e, timeout=5.0):
+    """等最新一条记录从「已委托」变成最终状态（_track 在后台线程里收尾并写回）。"""
+    end = time.time() + timeout
+    while time.time() < end:
+        r = e.get_records()[0]
+        if r["status"] != ct.ST_SUBMITTED:
+            return r
+        time.sleep(0.05)
+    return e.get_records()[0]
+
+
+def test_close_record_gets_close_pnl_and_it_is_persisted(fake):
+    from backend.core import record_store
+    fake.positions[("rb2610.SHFE", "多")] = (2, 0)
+    e = make_engine(fake)
+    feed(e, tid="P1", offset="平", direction="多", volume=2)
+    r = wait_final(e)
+    assert r["status"] == ct.ST_FILLED and r["close_pnl"] == 123.45
+    assert fake.pnl_asked == [r["vt_orderids"]]                    # 按这笔记录自己的委托号去算
+    (saved,) = record_store.recent(1)
+    assert saved["close_pnl"] == 123.45                            # 重启后历史记录里也有
+    e.stop()
+
+
+def test_open_record_has_no_close_pnl_and_is_not_asked(fake):
+    e = make_engine(fake)
+    feed(e, tid="P2", offset="开", direction="多", volume=1)
+    r = wait_final(e)
+    assert r["status"] == ct.ST_FILLED and r["close_pnl"] is None
+    assert fake.pnl_asked == []                                    # 开仓不算平仓盈亏，连问都不问
+    e.stop()
+
+
+def test_close_pnl_waits_for_late_trade_report(fake, monkeypatch):
+    """委托状态已全成、但成交回报还没入库：前两次算不出（None），第三次才有值 —— 必须重试，不能记成 -。
+
+    状态在盈亏算出来之前就已对外可见（界面上先看到「已成交」，稍后补上盈亏），所以这里等 close_pnl 有值。"""
+    calls = []
+
+    def late(oids):
+        calls.append(1)
+        return None if len(calls) < 3 else 88.0
+    fake.my_close_pnl = late
+    monkeypatch.setattr(ct.ctp_service, "my_close_pnl", late)
+    fake.positions[("rb2610.SHFE", "多")] = (2, 0)
+    e = make_engine(fake)
+    feed(e, tid="P6", offset="平", direction="多", volume=1)
+    end = time.time() + 5
+    while time.time() < end and e.get_records()[0]["close_pnl"] is None:
+        time.sleep(0.05)
+    r = e.get_records()[0]
+    assert r["status"] == ct.ST_FILLED and r["close_pnl"] == 88.0 and len(calls) == 3
+    e.stop()
+
+
+def test_close_pnl_unknown_stays_none(fake):
+    """昨仓平仓没有开仓价、算不出来：保持 None（界面显示 -），不能瞎填 0。"""
+    fake.close_pnl = None
+    fake.positions[("rb2610.SHFE", "多")] = (2, 0)
+    e = make_engine(fake)
+    feed(e, tid="P3", offset="平", direction="多", volume=1)
+    r = wait_final(e)
+    assert r["status"] == ct.ST_FILLED and r["close_pnl"] is None
+    e.stop()
+
+
+def test_close_pnl_error_does_not_break_record_finalization(fake):
+    fake.close_pnl = RuntimeError("boom")
+    fake.positions[("rb2610.SHFE", "多")] = (2, 0)
+    e = make_engine(fake)
+    feed(e, tid="P4", offset="平", direction="多", volume=1)
+    r = wait_final(e)
+    assert r["status"] == ct.ST_FILLED and r["close_pnl"] is None  # 记录照常收尾
+    assert any("平仓盈亏估算失败" in l["msg"] for l in e.get_logs())
+    e.stop()
+
+
+def test_unfilled_close_has_no_close_pnl(fake):
+    """平仓单一手都没成交：没有盈亏可言。"""
+    def stuck_send(vt, action, price, volume):
+        fake.sent.append((vt, action, price, volume))
+        fake.orders["CTP.Z"] = {"vt_orderid": "CTP.Z", "active": False, "traded": 0, "status": "已撤销"}
+        return {"success": True, "message": "委托已提交", "vt_orderids": ["CTP.Z"]}
+    fake.send_limit_order = stuck_send
+    ct.ctp_service.send_limit_order = stuck_send
+    fake.positions[("rb2610.SHFE", "多")] = (2, 0)
+    e = make_engine(fake)
+    feed(e, tid="P5", offset="平", direction="多", volume=1)
+    r = wait_final(e)
+    assert r["traded"] == 0 and r["close_pnl"] is None and fake.pnl_asked == []
     e.stop()
 
 

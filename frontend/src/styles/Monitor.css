@@ -68,8 +68,28 @@
   flex-shrink: 0;
   background: var(--bg-page-alt);   /* 与右侧内容区同底色 */
   padding: 20px;
-  overflow-y: auto;
   border-right: 1px solid var(--border-panel);
+  /* 纵向 flex：账号 / 策略 / 启动三块按内容定高，最下面的运行日志面板撑满剩余高度。
+     侧栏自己不滚动（日志在面板内部滚动）；屏幕太矮时日志面板有最小高度，此时整个侧栏出滚动条 */
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.sidebar > .control-panel {
+  flex: none;
+}
+.sidebar > .logs-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 160px;
+  margin-bottom: 0;
+}
+.logs-panel .panel-head {
+  flex: none;
+}
+.logs-panel .panel-head h3 {
+  font-size: 14px;
 }
 
 .content {
@@ -121,7 +141,7 @@
   color: var(--text-secondary);
 }
 
-/* 策略开关面板：每行 = 名称（可收缩省略）+ 右侧操作区（运行标签 / 齿轮 / 开关，不换行不收缩），说明文字在下一行 */
+/* 策略开关面板：每行 = 名称 + 右侧操作区（运行标签 / 齿轮 / 开关，不换行不收缩） */
 .strategy-item {
   padding: 12px 0;
   border-bottom: 1px solid var(--border-panel);
@@ -139,8 +159,15 @@
   justify-content: space-between;
   gap: 8px;
 }
-.strategy-name {
+/* 名称：占满左侧剩余宽度，过长时省略 */
+.strategy-title {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.strategy-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -154,9 +181,6 @@
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.strategy-item .hint {
-  margin-top: 6px;
 }
 /* 齿轮按钮：和开关同高的小圆钮，图标跟随文字颜色，悬停高亮 */
 .gear-btn.el-button {
@@ -324,16 +348,6 @@
   align-items: center;
 }
 
-.dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 6px;
-  border-radius: 50%;
-}
-.dot.ok  { background: var(--down); }
-.dot.bad { background: var(--up); }
-
 .card {
   padding: 12px 14px;
 }
@@ -366,6 +380,8 @@
 .fixed-rows :deep(.el-table__cell .cell) {
   line-height: 20px;
   white-space: nowrap;
+  /* 默认左右各 12px：持仓 / 委托两张半栏宽的表列数多，收紧到 8px 才放得下，不出横向滚动条 */
+  padding: 0 8px;
 }
 /* 表头和数据一律居左（持仓、跟单记录两张表） */
 .fixed-rows :deep(.el-table__cell) {
@@ -386,16 +402,16 @@
   font-weight: 400;
 }
 
-/* 日志卡片：占满右侧内容区的剩余高度（.content 是纵向 flex），内部 .logs 超出时纵向滚动。
+/* 跟单记录卡片：占满右侧内容区的剩余高度（.content 是纵向 flex），表格在卡片内部纵向滚动。
    min-height 防止上方内容很多时被压成一条线（此时整个 .content 出滚动条）。 */
-.logs-card {
+.records-card {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
-  min-height: 0;   /* 不设最小高度：只占上方内容之外剩下的高度，放不下的日志在 .logs 内部滚动 */
+  min-height: 160px;
 }
-/* 上方的提示 / 概览 / 持仓 / 记录按内容定高，不被日志卡片挤压 */
-.content > :not(.logs-card) {
+/* 上方的提示 / 概览 / 持仓 | 委托按内容定高，不被跟单记录卡片挤压 */
+.content > :not(.records-card) {
   flex: none;
 }
 .logs-head {
@@ -404,24 +420,55 @@
   justify-content: space-between;
   flex: none;
 }
+/* 表格区：撑满卡片剩余高度；表格 height=100% 时由 el-table 内部出滚动条、表头固定 */
+.records-body {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.records-table :deep(.el-table__cell .cell) {
+  white-space: nowrap;
+}
+.records-table :deep(.el-table__cell) {
+  text-align: left;
+}
 
-/* 日志 */
+/* 日志（侧栏最下面的面板里）：撑满面板剩余高度。侧栏很窄，所以每条日志 = 时间一行 + 内容另起一行，
+   两条日志之间留一点间距，长内容自动换行 */
 .logs {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 12px;
-  line-height: 1.7;
+  font-family: 'Microsoft YaHei', '微软雅黑', sans-serif;
+  font-size: 11px;
+  line-height: 1.6;
+}
+/* 滚动条平时隐藏（thumb 透明、轨道透明），滚动时（index.vue 给 .logs 加 .scrolling，停止 ~0.8s 后移除）
+   或鼠标悬停在滚动条上时才显示。用的是 WebView2（Chromium）的 ::-webkit-scrollbar，宽度固定 6px，
+   隐藏时仍占位，所以显隐不会让文字重新换行、跳动 */
+.logs::-webkit-scrollbar {
+  width: 6px;
+}
+.logs::-webkit-scrollbar-track {
+  background: transparent;
+}
+.logs::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 3px;
+  transition: background 0.2s;
+}
+.logs.scrolling::-webkit-scrollbar-thumb,
+.logs::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--primary-rgb, 99, 102, 241), 0.45);
 }
 .log-line {
   color: var(--text-secondary);
   word-break: break-all;
+  padding: 4px 0;
 }
 .log-line.warn  { color: var(--amber); }
 .log-line.error { color: var(--up); }
 .log-time {
-  margin-right: 10px;
+  display: block;            /* 时间独占一行：内容另起一行 */
   color: var(--text-muted);
 }
 .empty {
@@ -431,20 +478,39 @@
 
 @media (max-width: 1100px) {
   .main-container { flex-direction: column; height: auto; }
-  /* 单列时整页自然增高，没有“剩余高度”可撑：日志给固定高度，超出滚动 */
+  /* 单列时整页自然增高，没有“剩余高度”可撑：跟单记录 / 日志给固定高度，超出滚动 */
   .content { overflow: visible; }
-  .logs-card { flex: none; }
+  .records-card { flex: none; }
+  .records-body { flex: none; height: 320px; }
+  .logs-panel { flex: none; }
   .logs { flex: none; height: 240px; }
   .table-row { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { width: 100%; border-right: none; }
+  .sidebar { width: 100%; border-right: none; overflow-y: visible; }
   .stats { grid-template-columns: repeat(2, 1fr); }
 }
 
-/* 概览卡里的运行状态文字 */
-.run-text {
-  margin-right: 14px;
-  font-weight: 600;
+/* 委托状态（同下单交易页）：进行中蓝、全部成交绿、已拒绝红、已撤销灰 */
+.order-status {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 20px;
 }
-.run-text.off    { color: var(--text-secondary); }
-.run-text.live   { color: var(--down); }
-.run-text.paused { color: var(--amber); }
+.order-status.active    { background: rgba(var(--primary-rgb), 0.15); color: var(--primary); }
+.order-status.done      { background: rgba(var(--down-rgb), 0.15); color: var(--down); }
+.order-status.rejected  { background: rgba(var(--up-rgb), 0.15); color: var(--up-text, var(--up)); }
+.order-status.cancelled { background: rgba(113, 113, 122, 0.2); color: var(--text-muted); }
+.muted { color: var(--text-muted); }
+
+/* 持仓行「平仓」：与下单交易页的 .cancel-link 一致，是文字链接而不是按钮 */
+.close-link {
+  color: var(--primary-light, var(--accent2));
+  cursor: pointer;
+}
+.close-link:hover { text-decoration: underline; }
+.close-link.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  text-decoration: none;
+}

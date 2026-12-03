@@ -51,7 +51,12 @@ def _v1(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_copy_records_day ON copy_records(day, id)")
 
 
-MIGRATIONS = [_v1]
+def _v2(conn):
+    # 平仓盈亏：只有平仓类记录才有值（委托成交后按成交回报估算），开仓 / 算不出来为 NULL，界面显示 -
+    conn.execute("ALTER TABLE copy_records ADD COLUMN close_pnl REAL")
+
+
+MIGRATIONS = [_v1, _v2]
 
 
 def _connect():
@@ -82,7 +87,7 @@ def _row_to_record(r):
         "symbol": r[5], "src_action": r[6], "src_volume": _intish(r[7]), "src_price": r[8],
         "action": r[9], "volume": _intish(r[10]), "price": r[11],
         "status": r[12], "message": r[13], "vt_orderids": _loads(r[14]), "traded": _intish(r[15]),
-        "cancel_by_close": bool(r[16]),
+        "cancel_by_close": bool(r[16]), "close_pnl": r[17],
     }
 
 
@@ -100,7 +105,7 @@ def _loads(s):
 
 
 _SELECT = ("SELECT id, ts, day, broker, username, symbol, src_action, src_volume, src_price, action, volume,"
-           " price, status, message, vt_orderids, traded, cancel_by_close FROM copy_records")
+           " price, status, message, vt_orderids, traded, cancel_by_close, close_pnl FROM copy_records")
 
 
 def add(ts, day, broker, username, rec):
@@ -110,15 +115,15 @@ def add(ts, day, broker, username, rec):
             conn = _connect()
             cur = conn.execute(
                 "INSERT INTO copy_records (ts, day, broker, username, symbol, src_action, src_volume, src_price,"
-                " action, volume, price, status, message, vt_orderids, traded, cancel_by_close)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " action, volume, price, status, message, vt_orderids, traded, cancel_by_close, close_pnl)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (ts, day, broker or "", username or "",
                  str(rec.get("symbol", "")), str(rec.get("src_action", "")),
                  _num(rec.get("src_volume")), _num(rec.get("src_price")),
                  str(rec.get("action", "")), _num(rec.get("volume")), _price(rec.get("price")),
                  str(rec.get("status", "")), str(rec.get("message", "")),
                  json.dumps(list(rec.get("vt_orderids") or []), ensure_ascii=False),
-                 _num(rec.get("traded")), 1 if rec.get("cancel_by_close") else 0))
+                 _num(rec.get("traded")), 1 if rec.get("cancel_by_close") else 0, _price(rec.get("close_pnl"))))
             conn.commit()
             return cur.lastrowid
     except (sqlite3.Error, OSError, TypeError, ValueError) as e:
@@ -127,7 +132,7 @@ def add(ts, day, broker, username, rec):
 
 
 def update(record_id, rec):
-    """记录的状态 / 成交手数 / 说明变了（已委托 -> 已成交 …）：把这几个可变字段写回库。失败返回 False（只打印）。"""
+    """记录的状态 / 成交手数 / 说明 / 平仓盈亏变了（已委托 -> 已成交 …）：把这几个可变字段写回库。失败返回 False（只打印）。"""
     if record_id is None:
         return False
     try:
@@ -135,11 +140,11 @@ def update(record_id, rec):
             conn = _connect()
             conn.execute(
                 "UPDATE copy_records SET status = ?, message = ?, traded = ?, volume = ?, price = ?,"
-                " vt_orderids = ?, cancel_by_close = ? WHERE id = ?",
+                " vt_orderids = ?, cancel_by_close = ?, close_pnl = ? WHERE id = ?",
                 (str(rec.get("status", "")), str(rec.get("message", "")), _num(rec.get("traded")),
                  _num(rec.get("volume")), _price(rec.get("price")),
                  json.dumps(list(rec.get("vt_orderids") or []), ensure_ascii=False),
-                 1 if rec.get("cancel_by_close") else 0, int(record_id)))
+                 1 if rec.get("cancel_by_close") else 0, _price(rec.get("close_pnl")), int(record_id)))
             conn.commit()
         return True
     except (sqlite3.Error, OSError, TypeError, ValueError) as e:

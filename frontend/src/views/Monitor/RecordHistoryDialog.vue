@@ -38,6 +38,13 @@
           <el-tag size="small" :type="statusType(row.status)">{{ row.status }}</el-tag>
         </template>
       </el-table-column>
+      <!-- 平仓盈亏：只有平仓类记录且已成交、能算出来时才有值，其余显示 - -->
+      <el-table-column label="平仓盈亏" width="96">
+        <template #default="{ row }">
+          <span v-if="hasClosePnl(row)" :class="row.close_pnl > 0 ? 'rh-up' : row.close_pnl < 0 ? 'rh-down' : ''">{{ Number(row.close_pnl).toFixed(2) }}</span>
+          <template v-else>-</template>
+        </template>
+      </el-table-column>
       <el-table-column prop="message" label="说明" min-width="160" show-overflow-tooltip />
     </el-table>
 
@@ -95,6 +102,9 @@ const statusType = (s) => ({
   已成交: 'success', 部分成交: 'warning', 已委托: 'primary', 已撤单: 'info',
   已拒绝: 'danger', 失败: 'danger', 已跳过: 'info',
 }[s] || 'info')
+
+// 平仓盈亏：只有平仓类记录、有成交、且后端算得出来（close_pnl 不是 null）才显示数字，其余一律显示 -
+const hasClosePnl = (r) => String(r.action || '').startsWith('close') && r.close_pnl !== null && r.close_pnl !== undefined
 
 const pad = (n) => String(n).padStart(2, '0')
 // 完整「年-月-日 时:分:秒」：历史记录跨很多天，只显示时分秒分不清是哪天的

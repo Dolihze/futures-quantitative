@@ -28,3 +28,7 @@
   font-size: 12px;
   font-weight: 400;
 }
+
+/* 平仓盈亏：盈利红、亏损绿（与全站一致） */
+.rh-up { color: var(--up); }
+.rh-down { color: var(--down); }

@@ -122,7 +122,6 @@ const onOpen = async () => {
 // 返回是否保存成功。secretOverride：undefined = 按输入框处理；'' = 清除
 const save = async (secretOverride) => {
   const config = { ...form, phones: phonesText.value }
-  delete config.secret_set
   const s = secretOverride !== undefined ? secretOverride : (secret.value.trim() ? secret.value.trim() : undefined)
   try {
     const res = await saveNotifyConfig(config, s)

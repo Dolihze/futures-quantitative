@@ -50,6 +50,7 @@ const loadSummary = async () => {
   }
 }
 
+/** @returns {{ text: string, type: 'info' | 'warning' | 'success' } | null} */
 const tagOf = (id) => {
   if (id !== 'notify' || !notifyState.value) return null
   const c = notifyState.value
