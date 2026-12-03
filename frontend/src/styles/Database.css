@@ -141,7 +141,8 @@
   margin-bottom: 14px;
   padding: 14px 18px;
   box-sizing: border-box;
-  background: var(--bg-panel);
+  background: var(--bg-chart);
+  border: 1px solid var(--border-panel);
   border-radius: 10px;
 }
 
@@ -283,7 +284,8 @@
   overflow-y: auto;
   margin-bottom: 14px;
   padding: 8px 14px;
-  background: var(--bg-panel);
+  background: var(--bg-chart);
+  border: 1px solid var(--border-panel);
   border-radius: 8px;
 }
 
@@ -337,7 +339,8 @@
 .db-panel {
   margin-bottom: 14px;
   padding: 16px 18px;
-  background: var(--bg-panel);
+  background: var(--bg-chart);      /* 与量化监控的 .control-panel / .card 同底色 */
+  border: 1px solid var(--border-panel);
   border-radius: 10px;
 }
 
@@ -682,7 +685,7 @@
 
 .db-tab.active {
   color: var(--accent2);
-  background: var(--bg-panel);
+  background: var(--bg-chart);      /* 和下方 .db-panel 同色，激活标签与面板连成一体 */
   border-color: rgba(var(--accent2-rgb), 0.18);
 }
 
