@@ -24,6 +24,111 @@
   margin-top: 12px;
 }
 
+.db-import-dialog .bk-banner.error {
+  background: rgba(245, 108, 108, 0.1);
+  color: var(--up);
+}
+
+/* 导出对话框：说明文字 */
+.db-import-dialog .bk-dialog-intro {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* 导出对话框：内容清单表（勾选 / 数据内容 / 数量 / 大小）。
+ * 表格行的公共样式在 Database.css（scoped）里，对话框挂在 body 下用不到，所以这里完整写一份 */
+.db-import-dialog .bk-dialog-table {
+  border: 1px solid var(--border-panel);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.db-import-dialog .bk-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 70px 80px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  color: var(--text-body);
+  font-size: 13px;
+}
+
+.db-import-dialog .bk-row.db-row-head {
+  height: 30px;
+  border-bottom: 1px solid var(--border-panel);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.db-import-dialog .bk-row.db-row-item {
+  height: 48px;
+  border-bottom: 1px solid var(--border-panel);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.db-import-dialog .bk-row.db-row-item:last-child {
+  border-bottom: none;
+}
+
+.db-import-dialog .bk-row.db-row-item:hover {
+  background: rgba(var(--primary-rgb), 0.07);
+}
+
+.db-import-dialog .bk-row.bk-static {
+  cursor: default;
+}
+
+.db-import-dialog .bk-row.bk-static:hover {
+  background: transparent;
+}
+
+.db-import-dialog .bk-row.selected {
+  background: rgba(var(--primary-rgb), 0.1);
+}
+
+.db-import-dialog .bk-row.disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.db-import-dialog .bk-row .c-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.db-import-dialog .bk-row .c-check .el-checkbox {
+  height: auto;
+}
+
+.db-import-dialog .bk-row .c-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-import-dialog .bk-row .c-symbol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.db-import-dialog .bk-row .c-symbol b {
+  color: var(--text-body);
+  font-size: 13px;
+}
+
+.db-import-dialog .bk-row .c-symbol small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 /* 对话框内：导出包信息卡片 */
 .db-import-dialog .bk-pkg {
   padding: 12px 14px;

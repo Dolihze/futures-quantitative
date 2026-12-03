@@ -1,8 +1,9 @@
 <template>
   <div class="db-content backup-panel">
     <!-- ============ 导入对话框：选包 -> 检查 -> 选模式 -> 导入（与另外两个 Tab 的导入对话框一致） ============ -->
-    <el-dialog v-model="importVisible" title="导入数据" width="520px" class="db-import-dialog"
-               append-to-body :close-on-click-modal="!importBusy && !inspectBusy" :close-on-press-escape="!importBusy && !inspectBusy"
+    <el-dialog v-model="importVisible" title="导入备份" width="520px" class="db-import-dialog"
+               append-to-body :show-close="!importBusy && !inspectBusy"
+               :close-on-click-modal="!importBusy && !inspectBusy" :close-on-press-escape="!importBusy && !inspectBusy"
                @closed="onDialogClosed">
       <!-- 第 1 步：选择导出包 -->
       <template v-if="!inspected">
@@ -68,15 +69,10 @@
 
         <div class="bk-banner">导入不包含登录密码，导入后请在登录页重新登录。</div>
 
-        <div v-if="importBusy" class="db-bulk-status bk-status">
-          <el-progress :percentage="importPercent" :stroke-width="14" :format="() => `${importPercent}%`"
-                       :indeterminate="importPercent >= 100" :duration="2" />
-          <div class="db-bulk-progress-text">{{ importText }}</div>
-        </div>
       </template>
 
       <template #footer>
-        <el-button :disabled="importBusy" @click="onCancelClick">{{ inspected ? '返回重选' : (importResult ? '关闭' : '取消') }}</el-button>
+        <el-button :disabled="importBusy" @click="onCancelClick">{{ inspected ? '返回重选' : '取消' }}</el-button>
         <el-button v-if="inspected" type="primary" :loading="importBusy"
                    :disabled="inspected.running || exportBusy" @click="confirmImport">
           {{ importBusy ? '导入中...' : (mode === 'replace' ? '覆盖导入' : '合并导入') }}
@@ -84,26 +80,16 @@
       </template>
     </el-dialog>
 
-    <!-- ============ 导出 ============ -->
-    <div class="db-panel bk-panel">
-      <div class="db-panel-head">
-        <span>导出数据（换电脑 / 备份）</span>
-        <span class="db-total" v-if="estimate">
-          共 {{ exportCount }} 项 · 预计 {{ formatSize(exportSize) }}
-        </span>
-        <el-button size="small" type="primary" plain :loading="exportBusy" :disabled="!estimate || importBusy" @click="startExport">
-          {{ exportBusy ? '导出中…' : '导出数据' }}
-        </el-button>
-      </div>
-
-      <div class="db-ledger-tip">
-        把本机的复盘记录、跟单记录、自选合约、各项设置打成一个压缩包。换了电脑后，在新电脑的这个页面导入即可恢复。
-        <b>不会导出登录密码</b>（密码用本机的 Windows 账户加密，换电脑后无法解开，请在新电脑上重新登录）；未平仓的反网格轮次属于运行状态，也不会导出。
-      </div>
+    <!-- ============ 导出对话框：选择导出内容 -> 开始导出 ============ -->
+    <el-dialog v-model="exportVisible" title="导出备份" width="560px" class="db-import-dialog"
+               append-to-body :show-close="!exportBusy" :close-on-click-modal="!exportBusy" :close-on-press-escape="!exportBusy">
+      <p class="bk-dialog-intro">
+        把本机的复盘记录、跟单记录、自选合约、各项设置打成一个压缩包。换了电脑后，在新电脑的「导入备份」里导入即可恢复。
+      </p>
 
       <div v-if="!estimate" class="db-empty">{{ estimateError || '正在统计数据量...' }}</div>
 
-      <div v-else class="db-table">
+      <div v-else class="db-table bk-dialog-table">
         <div class="db-row db-row-head bk-row">
           <span class="c-check">导出</span>
           <span class="c-symbol">数据内容</span>
@@ -136,47 +122,120 @@
         </div>
       </div>
 
-      <div v-if="includeDepth && estimate && estimate.depthFiles.size > 500 * 1048576" class="bk-banner warn bk-inline">
+      <div v-if="includeDepth && estimate && estimate.depthFiles.size > 500 * 1048576" class="bk-banner warn">
         行情数据较大，打包和保存会花一些时间，请耐心等待。
       </div>
 
-      <div v-if="exportBusy" class="db-bulk-status bk-status bk-inline">
+      <div class="bk-banner">
+        <b>不会导出登录密码</b>（密码用本机的 Windows 账户加密，换电脑后无法解开，请在新电脑上重新登录）；未平仓的反网格轮次属于运行状态，也不会导出。
+      </div>
+
+      <div v-if="exportBusy" class="db-bulk-status bk-status">
         <el-progress :percentage="exportPercent" :stroke-width="14" :format="() => `${exportPercent}%`"
                      :indeterminate="exportPercent >= 100" :duration="2" />
         <div class="db-bulk-progress-text">{{ exportText }}</div>
       </div>
-      <div v-if="exportResult" class="bk-banner ok bk-inline">{{ exportResult }}</div>
-      <div v-if="exportError" class="bk-banner error bk-inline">{{ exportError }}</div>
-    </div>
 
-    <!-- ============ 导入 ============ -->
-    <div class="db-panel bk-panel">
-      <div class="db-panel-head">
-        <span>导入数据（从另一台电脑恢复）</span>
-        <el-button class="bk-head-btn" size="small" type="primary" plain :loading="importBusy" :disabled="exportBusy"
-                   @click="openImport">
-          {{ importBusy ? '导入中…' : '导入数据' }}
+      <template #footer>
+        <span v-if="estimate" class="db-dialog-hint">共 {{ exportCount }} 项 · 预计 {{ formatSize(exportSize) }}</span>
+        <el-button :disabled="exportBusy" @click="exportVisible = false">取消</el-button>
+        <el-button type="primary" :loading="exportBusy" :disabled="!estimate || importBusy" @click="startExport">
+          {{ exportBusy ? '导出中...' : '开始导出' }}
         </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 数据恢复记录：独占下方剩余空间 ============ -->
+    <div class="db-panel bk-panel bk-fill">
+      <div class="db-panel-head">
+        <span>数据恢复记录（{{ records.length }}）</span>
+        <span class="db-total" v-if="records.length">
+          成功 {{ recordOkCount }} 次<template v-if="recordErrCount"> · 失败 {{ recordErrCount }} 次</template>
+        </span>
+        <el-button :class="{ 'bk-head-btn': !records.length }" size="small" type="primary" plain
+                   :loading="exportBusy" :disabled="importBusy" @click="openExport">
+          {{ exportBusy ? '导出中…' : '导出备份' }}
+        </el-button>
+        <el-button size="small" type="primary" plain :loading="importBusy" :disabled="exportBusy" @click="openImport">
+          {{ importBusy ? '导入中…' : '导入备份' }}
+        </el-button>
+        <el-button size="small" type="danger" plain
+                   :disabled="!selectedRecords.length || recordDeleting" :loading="recordDeleting"
+                   @click="removeSelectedRecords">批量删除{{ selectedRecords.length ? `（${selectedRecords.length}）` : '' }}</el-button>
       </div>
 
-      <div class="db-ledger-tip">
-        选择之前导出的 .zip 压缩包。会先检查包内容，由你确认后才真正导入；导入前自动备份本机现有数据，不会删除本机已有的复盘和行情文件。
-      </div>
-
-      <div v-if="importBusy && !importVisible" class="db-bulk-status bk-status bk-inline">
+      <!-- 导入进行中（对话框已关闭）：在记录表上方显示进度，结束后自动消失 -->
+      <div v-if="importBusy" class="db-bulk-status bk-status bk-progress">
         <el-progress :percentage="importPercent" :stroke-width="14" :format="() => `${importPercent}%`"
                      :indeterminate="importPercent >= 100" :duration="2" />
         <div class="db-bulk-progress-text">{{ importText }}</div>
       </div>
 
-      <div v-if="importResult" class="bk-result-card">
-        <div class="bk-result-title">✓ {{ importResult.summary }}</div>
-        <div v-if="importResult.backupPath" class="bk-result-line">导入前的本机数据已自动备份到：{{ importResult.backupPath }}</div>
-        <div class="bk-result-line">{{ importResult.credentialsNotice }}</div>
+      <!-- 导入记录表：每次导入（成功 / 失败）一行，持久化在本机 -->
+      <div v-if="!records.length" class="db-empty bk-empty">
+        {{ recordsLoading ? '加载中...' : '还没有数据恢复记录。点右上角“导入备份”选择导出包，检查通过后选择合并或覆盖即可恢复；导入成功或失败都会记在这里。' }}
       </div>
-      <div v-else-if="importError" class="bk-banner error bk-inline">{{ importError }}</div>
-      <div v-else-if="!importBusy" class="db-empty bk-empty">
-        还没有导入记录。点上方“导入数据”选择导出包，检查通过后选择合并或覆盖即可恢复。
+
+      <div v-else class="db-table bk-records">
+        <div class="db-row db-row-head bk-record-row">
+          <span class="c-check">
+            <el-checkbox :model-value="recordsAllChecked" :indeterminate="recordsIndeterminate"
+                         :disabled="recordDeleting" @change="toggleAllRecords" />
+          </span>
+          <span class="c-days">导入时间</span>
+          <span class="c-symbol">导出包</span>
+          <span class="c-mode">方式</span>
+          <span class="c-mode">状态</span>
+          <span class="c-days">结果</span>
+          <span class="c-num">耗时</span>
+          <span class="c-op">操作</span>
+        </div>
+
+        <template v-for="r in records" :key="r.id">
+          <div class="db-row db-row-item bk-record-row" :class="{ selected: selectedRecords.includes(r.id), open: expandedRecord === r.id }"
+               @click="toggleRecordExpand(r.id)">
+            <span class="c-check" @click.stop>
+              <el-checkbox :model-value="selectedRecords.includes(r.id)" :disabled="recordDeleting"
+                           @change="toggleRecordSelect(r.id)" />
+            </span>
+            <span class="c-days">{{ formatDateTime(r.startedAt) }}</span>
+            <span class="c-symbol"><b :title="r.fileName">🗄 {{ r.fileName }}</b></span>
+            <span class="c-mode">
+              <em class="bk-tag-pill" :class="r.mode">{{ r.mode === 'replace' ? '覆盖' : '合并' }}</em>
+            </span>
+            <span class="c-mode">
+              <em class="bk-tag-pill" :class="r.status">{{ r.status === 'done' ? '成功' : '失败' }}</em>
+            </span>
+            <span class="c-days" :class="{ 'bk-bad': r.status === 'error' }" :title="r.summary">{{ r.summary || '--' }}</span>
+            <span class="c-num">{{ formatDuration(r.finishedAt - r.startedAt) }}</span>
+            <span class="c-op">
+              <a class="op-link" @click.stop="toggleRecordExpand(r.id)">{{ expandedRecord === r.id ? '收起' : '详情' }}</a>
+              <a class="op-link danger" @click.stop="removeRecord(r.id)">删除</a>
+            </span>
+          </div>
+
+          <!-- 展开：本次导入的详细信息 -->
+          <div v-if="expandedRecord === r.id" class="db-files bk-record-detail">
+            <div class="bk-detail-line"><span>导出包</span><b>{{ r.fileName }}</b></div>
+            <div v-if="r.detail.exportedAt" class="bk-detail-line">
+              <span>导出时间</span><b>{{ r.detail.exportedAt }}</b>
+              <span>软件版本</span><b>{{ r.detail.appVersion || '--' }}</b>
+              <span>含行情数据</span><b>{{ r.detail.includesDepth ? '是' : '否' }}</b>
+            </div>
+            <div class="bk-detail-line">
+              <span>开始</span><b>{{ formatDateTime(r.startedAt, true) }}</b>
+              <span>结束</span><b>{{ formatDateTime(r.finishedAt, true) }}</b>
+            </div>
+            <div v-if="r.detail.files" class="bk-detail-line">
+              <span>复盘文件</span><b>新增 {{ r.detail.files.reviewWritten || 0 }}，跳过 {{ r.detail.files.reviewSkipped || 0 }}</b>
+              <template v-if="r.detail.includesDepth">
+                <span>行情数据</span><b>新增 {{ r.detail.files.depthWritten || 0 }}，跳过 {{ r.detail.files.depthSkipped || 0 }}</b>
+              </template>
+            </div>
+            <div v-if="r.backupPath" class="bk-detail-line"><span>自动备份</span><b class="bk-path">{{ r.backupPath }}</b></div>
+            <div v-if="r.status === 'error'" class="bk-detail-line bk-bad"><span>失败原因</span><b>{{ r.summary }}</b></div>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -189,10 +248,86 @@ import { notify } from '@/utils/notify'
 import { saveBlobAs } from '@/utils/saveFile'
 import {
   getBackupEstimate, startBackupExport, getBackupTask, downloadBackup,
-  inspectBackup, startBackupImport, cancelBackupUpload
+  inspectBackup, startBackupImport, cancelBackupUpload, getImportRecords, deleteImportRecords
 } from '@/api/backup'
 
 const emit = defineEmits(['imported'])
+
+const pad = (n) => String(n).padStart(2, '0')
+const formatDateTime = (sec, withSeconds = false) => {
+  const d = new Date(sec * 1000)
+  const base = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  return withSeconds ? `${base}:${pad(d.getSeconds())}` : base
+}
+const formatDuration = (sec) => {
+  if (!(sec >= 0)) return '--'
+  if (sec < 1) return '<1 秒'
+  if (sec < 60) return `${Math.round(sec)} 秒`
+  return `${Math.floor(sec / 60)} 分 ${Math.round(sec % 60)} 秒`
+}
+
+// ---------------- 导入记录 ----------------
+const records = ref([])
+const recordsLoading = ref(false)
+const expandedRecord = ref(null)
+const selectedRecords = ref([])
+const recordDeleting = ref(false)
+
+const recordOkCount = computed(() => records.value.filter((r) => r.status === 'done').length)
+const recordErrCount = computed(() => records.value.length - recordOkCount.value)
+const recordsAllChecked = computed(() => records.value.length > 0 && selectedRecords.value.length === records.value.length)
+const recordsIndeterminate = computed(() => selectedRecords.value.length > 0 && !recordsAllChecked.value)
+
+const loadRecords = async () => {
+  recordsLoading.value = true
+  try {
+    const res = await getImportRecords()
+    records.value = res?.records || []
+    const ids = new Set(records.value.map((r) => r.id))
+    selectedRecords.value = selectedRecords.value.filter((id) => ids.has(id))
+    if (expandedRecord.value !== null && !ids.has(expandedRecord.value)) expandedRecord.value = null
+  } catch (e) {
+    records.value = []
+    notify.error(errText(e, '读取导入记录失败'))
+  } finally {
+    recordsLoading.value = false
+  }
+}
+
+const toggleRecordExpand = (id) => {
+  expandedRecord.value = expandedRecord.value === id ? null : id
+}
+const toggleRecordSelect = (id) => {
+  const i = selectedRecords.value.indexOf(id)
+  if (i >= 0) selectedRecords.value.splice(i, 1)
+  else selectedRecords.value.push(id)
+}
+const toggleAllRecords = (checked) => {
+  selectedRecords.value = checked ? records.value.map((r) => r.id) : []
+}
+
+const deleteRecords = async (ids, confirmText) => {
+  try {
+    await ElMessageBox.confirm(confirmText, '删除导入记录', { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
+  } catch {
+    return
+  }
+  recordDeleting.value = true
+  try {
+    const res = await deleteImportRecords(ids)
+    notify.success(`已删除 ${res?.deleted ?? ids.length} 条导入记录`)
+  } catch (e) {
+    notify.error(errText(e, '删除导入记录失败'))
+  } finally {
+    recordDeleting.value = false
+    await loadRecords()
+  }
+}
+const removeRecord = (id) => deleteRecords([id], '确定要删除这条导入记录吗？只删除记录本身，不影响已导入的数据。')
+const removeSelectedRecords = () => deleteRecords(
+  selectedRecords.value.slice(),
+  `确定要删除选中的 ${selectedRecords.value.length} 条导入记录吗？只删除记录本身，不影响已导入的数据。`
+)
 
 const formatSize = (n) => {
   if (n >= 1073741824) return `${(n / 1073741824).toFixed(2)} GB`
@@ -202,14 +337,13 @@ const formatSize = (n) => {
 const errText = (e, fallback) => e?.response?.data?.message || e?.message || fallback
 
 // ---------------- 导出 ----------------
+const exportVisible = ref(false)
 const estimate = ref(null)
 const estimateError = ref('')
 const includeDepth = ref(false)
 const exportBusy = ref(false)
 const exportPercent = ref(0)
 const exportText = ref('')
-const exportResult = ref('')
-const exportError = ref('')
 // 各小数据库的总大小（行情和复盘文件单独列）
 const smallDbSize = computed(() => (estimate.value?.databases || []).reduce((s, d) => s + d.size, 0))
 // 本次将导出的项目数 / 预计大小（随「历史行情数据」勾选变化）
@@ -256,8 +390,6 @@ const waitTask = async (id, onTick) => {
 }
 
 const startExport = async () => {
-  exportError.value = ''
-  exportResult.value = ''
   exportBusy.value = true
   exportPercent.value = 0
   exportText.value = '正在打包...'
@@ -275,16 +407,21 @@ const startExport = async () => {
     const blob = await downloadBackup(started.taskId)
     const saved = await saveBlobAs(blob, started.fileName, { name: '数据导出包', extensions: ['zip'] })
     if (saved) {
-      exportResult.value = `已导出（${formatSize(blob.size)}），保存到：${saved}`
-      notify.success('导出完成')
+      notify.success(`已导出（${formatSize(blob.size)}），保存到：${saved}`, { title: '导出完成', duration: 6000 })
+      exportVisible.value = false      // 导出完成：关闭对话框，结果用右上角通知提示
     } else {
-      exportResult.value = '已取消保存'
+      notify.info('已取消保存')        // 取消保存：留在对话框里，可以改选内容或重新导出
     }
   } catch (e) {
-    exportError.value = errText(e, '导出失败')
+    notify.error(errText(e, '导出失败'))
   } finally {
     exportBusy.value = false
   }
+}
+
+const openExport = () => {
+  loadEstimate()      // 每次打开都重新统计（导入 / 新增数据后数量会变）
+  exportVisible.value = true
 }
 
 // ---------------- 导入 ----------------
@@ -298,8 +435,6 @@ const mode = ref('merge')
 const importBusy = ref(false)
 const importPercent = ref(0)
 const importText = ref('')
-const importResult = ref(null)
-const importError = ref('')
 
 const openImport = () => {
   inspectError.value = ''
@@ -322,8 +457,6 @@ const onPickFile = async (uploadFile) => {
   const file = uploadFile.raw
   if (!file || inspectBusy.value) return
   inspectError.value = ''
-  importResult.value = null
-  importError.value = ''
   inspectBusy.value = true
   inspectPercent.value = 0
   try {
@@ -359,15 +492,13 @@ const confirmImport = async () => {
       return
     }
   }
-  importError.value = ''
-  importResult.value = null
   importBusy.value = true
   importPercent.value = 0
   importText.value = '正在导入...'
   try {
     const started = await startBackupImport(info.uploadId, mode.value)
     inspected.value = null          // 后端已取走这个包：不能再用同一个 uploadId
-    importVisible.value = false     // 进度和结果回到面板里显示
+    importVisible.value = false     // 任务已被接受：立即关闭对话框，进度显示在记录面板上方，结果用右上角通知
     const task = await waitTask(started.taskId, (t) => {
       importPercent.value = t.total ? Math.min(99, Math.round((t.done / t.total) * 100)) : 0
       importText.value = t.current ? `正在导入：${t.current}` : '正在导入...'
@@ -375,28 +506,23 @@ const confirmImport = async () => {
     if (!task) return
     if (task.status !== 'done') throw new Error(task.message || '导入失败')
     const r = task.result
-    const f = r.files
-    importResult.value = {
-      summary: `导入完成：复盘文件新增 ${f.reviewWritten} 个${f.reviewSkipped ? `、跳过已有 ${f.reviewSkipped} 个` : ''}`
-        + (info.manifest.includesDepth ? `；行情数据新增 ${f.depthWritten} 份${f.depthSkipped ? `、跳过已有 ${f.depthSkipped} 份` : ''}` : ''),
-      backupPath: r.backupPath,
-      credentialsNotice: `提示：${r.credentialsNotice}`
-    }
-    notify.success('导入完成')
+    notify.success(r.summary, { title: '导入完成', duration: 6000 })
     emit('imported')
     loadEstimate()
   } catch (e) {
-    // 失败后回到「选文件」步骤：后端已取走（或已作废）这个包，用户需要重新选择
-    importError.value = errText(e, '导入失败')
+    // 失败：后端已取走（或已作废）这个包，需要重新选择；失败原因用通知提示，也记在恢复记录里
+    notify.error(errText(e, '导入失败'))
     inspected.value = null
     importVisible.value = false
   } finally {
     importBusy.value = false
+    loadRecords()     // 后端在任务结束时已记下这次导入（成功或失败），刷新记录表
   }
 }
 
 onMounted(async () => {
   loadEstimate()
+  loadRecords()
   // 页面重新进入时若有任务仍在后台运行（切走又切回来），恢复它的进度显示
   try {
     const res = await getBackupTask()
@@ -418,14 +544,15 @@ onMounted(async () => {
         exportBusy.value = false
         importBusy.value = false
         if (done.kind === 'export') {
-          exportResult.value = done.status === 'done' ? '后台导出已完成，请重新点「导出数据」保存文件' : ''
-          exportError.value = done.status === 'error' ? done.message : ''
+          if (done.status === 'done') notify.success('后台导出已完成，请重新点「导出备份」保存文件')
+          else notify.error(done.message || '导出失败')
         } else if (done.status === 'done') {
-          importResult.value = { summary: '后台导入已完成', backupPath: done.result?.backupPath || '', credentialsNotice: `提示：${done.result?.credentialsNotice || ''}` }
+          notify.success(done.result?.summary || '后台导入已完成', { title: '导入完成', duration: 6000 })
           emit('imported')
         } else {
-          importError.value = done.message
+          notify.error(done.message || '导入失败')
         }
+        loadRecords()
       }
     }
   } catch {

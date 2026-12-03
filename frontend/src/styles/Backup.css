@@ -1,7 +1,8 @@
 /* 数据库管理页「数据备份与迁移」标签（views/Database/BackupPanel.vue）自己的样式
  * 面板 / 表格 / 上传区 / 进度等公共样式复用 Database.css，需在它之后引入。 */
 
-/* 两个面板各占内容高度，整页内容多时在页内滚动（不像另外两个 Tab 那样让单个列表撑满） */
+/* 布局：整页只有「数据恢复记录」一个面板，弹性撑满剩余高度（与其它 Tab 的主面板一致），内容多时面板内滚动。
+ * 导出 / 导入在对话框里完成（样式见 BackupPopper.css）。 */
 .backup-panel {
   gap: 0;
   overflow-y: auto;
@@ -12,94 +13,121 @@
   flex: none;
 }
 
-/* 导出清单表：勾选 / 数据内容 / 数量 / 大小 */
-.bk-row {
-  grid-template-columns: 56px minmax(220px, 3fr) 100px 110px;
-}
-
-.bk-row .c-symbol small {
+.backup-panel > .db-panel.bk-fill {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  min-height: 160px;
+  margin-bottom: 0;
+  overflow-y: auto;
 }
 
-.bk-row.bk-static {
-  cursor: default;
+/* 空状态在剩余空间里垂直居中 */
+.bk-fill .bk-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
 }
 
-.bk-row.bk-static:hover {
-  background: transparent;
+/* 导入记录表：勾选 / 导入时间 / 导出包 / 方式 / 状态 / 结果 / 耗时 / 操作 */
+.bk-record-row {
+  grid-template-columns: 24px 120px minmax(160px, 1.6fr) 56px 56px minmax(180px, 2.4fr) 72px 100px;
+  gap: 12px;
 }
 
-.bk-row.selected {
+.bk-record-row .c-symbol b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bk-record-row .c-mode {
+  display: flex;
+  align-items: center;
+}
+
+.bk-record-row.selected {
   background: rgba(var(--primary-rgb), 0.1);
 }
 
-.bk-row.disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
+/* 导入记录多时，表格在面板内滚动（面板本身已撑满剩余高度） */
+.bk-fill .bk-records {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
-.db-panel-head .bk-head-btn {
-  margin-left: auto;
-}
-
-/* 面板内的提示条 / 进度 / 结果：与表格保持同样的左右留白 */
-.bk-inline {
-  margin: 12px 0 0;
-}
-
-.bk-status {
-  flex: none;
-  margin-top: 12px;
-}
-
-/* 提示条（蓝：说明；黄：警告；绿：成功；红：失败） */
-.bk-banner {
-  margin: 12px 0 0;
-  padding: 9px 12px;
-  border-radius: 6px;
-  background: rgba(var(--primary-rgb), 0.08);
+/* 方式 / 状态小标签 */
+.bk-tag-pill {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: rgba(127, 127, 127, 0.15);
   color: var(--text-secondary);
   font-size: 12px;
-  line-height: 1.6;
-  word-break: break-all;
+  font-style: normal;
 }
 
-.bk-banner.warn {
-  background: rgba(230, 162, 60, 0.12);
+.bk-tag-pill.merge {
+  background: rgba(var(--primary-rgb), 0.12);
+  color: var(--primary);
+}
+
+.bk-tag-pill.replace {
+  background: rgba(230, 162, 60, 0.15);
   color: #e6a23c;
 }
 
-.bk-banner.ok {
-  background: rgba(103, 194, 58, 0.1);
+.bk-tag-pill.done {
+  background: rgba(103, 194, 58, 0.12);
   color: var(--down);
 }
 
-.bk-banner.error {
-  background: rgba(245, 108, 108, 0.1);
+.bk-tag-pill.error {
+  background: rgba(245, 108, 108, 0.12);
   color: var(--up);
 }
 
-/* 导入结果卡片 */
-.bk-result-card {
-  padding: 12px 14px;
-  border: 1px solid rgba(103, 194, 58, 0.35);
-  border-radius: 8px;
-  background: rgba(103, 194, 58, 0.08);
+.bk-bad,
+.bk-bad b {
+  color: var(--up);
 }
 
-.bk-result-title {
-  color: var(--down);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.6;
+/* 展开的详情：沿用 Database.css 的 .db-files 底色，每行 标签 + 值 */
+.bk-record-detail {
+  padding: 8px 8px 10px 44px;
 }
 
-.bk-result-line {
-  margin-top: 4px;
-  color: var(--text-secondary);
+.bk-detail-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding: 3px 0;
+  color: var(--text-muted);
   font-size: 12px;
   line-height: 1.6;
+}
+
+.bk-detail-line b {
+  margin-right: 14px;
+  color: var(--text-body);
+  font-weight: 500;
+}
+
+.bk-detail-line .bk-path {
   word-break: break-all;
+}
+
+/* 导入进行中的进度条：位于记录表上方，不抢占表格的滚动空间 */
+.bk-progress {
+  flex: none;
+  margin-bottom: 12px;
+}
+
+/* 没有记录时没有右对齐的统计文字，按钮组自己靠右 */
+.db-panel-head .bk-head-btn {
+  margin-left: auto;
 }
 
 .bk-empty {

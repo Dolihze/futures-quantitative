@@ -39,7 +39,8 @@ import uuid
 import zipfile
 
 from backend.core import data_dirs, db
-from backend.core import (copy_trading, log_store, recent_store, record_store, review_store, settings_store)
+from backend.core import (backup_record_store, copy_trading, log_store, recent_store, record_store, review_store,
+                          settings_store)
 
 FORMAT_VERSION = 1
 APP_NAME = "futures-quantitative"
@@ -535,8 +536,10 @@ def import_backup(zip_path, mode=MERGE, progress=None):
 
         _refresh_runtime_state()
         tick("刷新缓存")
-        return {"mode": mode, "backupPath": backup_path, "manifest": manifest, "files": stats, "databases": db_counts,
-                "credentialsNotice": EXCLUDED_DBS["credentials.db"]}
+        result = {"mode": mode, "backupPath": backup_path, "manifest": manifest, "files": stats, "databases": db_counts,
+                  "credentialsNotice": EXCLUDED_DBS["credentials.db"]}
+        result["summary"] = import_summary(result)
+        return result
     finally:
         _import_lock.release()
 
@@ -611,6 +614,31 @@ def start_export_task(include_depth):
     return task
 
 
+def import_summary(result):
+    """导入结果的一句话摘要（界面「导入完成」提示和导入记录表共用）。"""
+    f = result["files"]
+    text = f"复盘文件新增 {f['reviewWritten']} 个" + (f"、跳过已有 {f['reviewSkipped']} 个" if f["reviewSkipped"] else "")
+    if result["manifest"].get("includesDepth"):
+        text += f"；行情数据新增 {f['depthWritten']} 份" + (f"、跳过已有 {f['depthSkipped']} 份" if f["depthSkipped"] else "")
+    return text
+
+
+def _record_import(task, original_name, mode):
+    """把一次导入（成功或失败）写进导入记录库；记录失败不影响导入本身（store 内部只打印）。"""
+    ok = task["status"] == "done"
+    result = task.get("result") or {}
+    manifest = result.get("manifest") or {}
+    detail = {}
+    if ok:
+        detail = {"exportedAt": manifest.get("exportedAt", ""), "appVersion": manifest.get("appVersion", ""),
+                  "includesDepth": bool(manifest.get("includesDepth")), "files": result.get("files", {})}
+    backup_record_store.add(
+        started_at=task["startedAt"], finished_at=time.time(), file_name=original_name, mode=mode,
+        status=backup_record_store.STATUS_DONE if ok else backup_record_store.STATUS_ERROR,
+        summary=import_summary(result) if ok else task.get("message", ""),
+        backup_path=result.get("backupPath", "") if ok else "", detail=detail)
+
+
 def start_import_task(zip_path, mode, original_name):
     """后台导入：zip_path 是上传后保存的临时文件，任务结束（成功或失败）后删除。返回任务。"""
     task = _new_task("import", mode=mode, originalName=original_name)
@@ -632,6 +660,7 @@ def start_import_task(zip_path, mode, original_name):
                 os.remove(zip_path)
             except OSError:
                 pass
+            _record_import(task, original_name, mode)
 
     threading.Thread(target=run, name=f"backup-import-{task['id'][:6]}", daemon=True).start()
     return task

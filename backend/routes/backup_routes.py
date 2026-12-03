@@ -11,6 +11,10 @@
                                                    包暂存在服务器临时目录，返回 uploadId
   POST /api/backup/import          {uploadId, mode} 用预检过的包正式导入（merge 合并 / replace 覆盖），后台执行，返回 taskId
   DELETE /api/backup/upload?id=                    用户在预检后取消：删掉暂存的包
+
+导入记录（每次导入成功 / 失败都会记一条，持久化在本机，重启不丢）：
+  GET    /api/backup/import-records                最近的导入记录，最新在前
+  DELETE /api/backup/import-records  {ids} | {all: true}   删除指定记录 / 清空
 """
 import os
 import re
@@ -20,6 +24,7 @@ from urllib.parse import quote
 
 from flask import Blueprint, Response, jsonify, request
 
+from backend.core import backup_record_store
 from backend.errors import ApiError, bad_request, not_found
 from backend.services import backup_service as bs
 
@@ -157,6 +162,22 @@ def backup_import():
         raise not_found("导出包已过期，请重新选择", expired=True)
     task = bs.start_import_task(item["path"], mode, item["name"])
     return jsonify({"success": True, "taskId": task["id"]})
+
+
+@bp.route('/api/backup/import-records')
+def backup_import_records():
+    return jsonify({"success": True, "records": backup_record_store.recent()})
+
+
+@bp.route('/api/backup/import-records', methods=['DELETE'])
+def backup_delete_import_records():
+    data = request.get_json(silent=True) or {}
+    if data.get('all') is True:
+        return jsonify({"success": True, "deleted": backup_record_store.clear()})
+    ids = data.get('ids')
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+        raise bad_request('参数错误：ids 必须是记录 id 组成的非空数组（或传 all: true 清空）')
+    return jsonify({"success": True, "deleted": backup_record_store.delete(ids)})
 
 
 @bp.route('/api/backup/upload', methods=['DELETE'])

@@ -28,6 +28,17 @@
  * @property {{ count: number, overlap: number }} reviewFiles
  * @property {{ count: number }} depthFiles
  * @property {boolean} running 本机跟单是否正在运行（运行中不能导入）
+ *
+ * @typedef {Object} ImportRecord
+ * @property {number} id
+ * @property {number} startedAt 开始导入时间（秒）
+ * @property {number} finishedAt 结束时间（秒）
+ * @property {string} fileName 导出包文件名
+ * @property {'merge' | 'replace'} mode
+ * @property {'done' | 'error'} status
+ * @property {string} summary 成功：结果摘要；失败：原因
+ * @property {string} backupPath 导入前自动备份的位置（失败时为空）
+ * @property {{ exportedAt?: string, appVersion?: string, includesDepth?: boolean, files?: Record<string, number> }} detail
  */
 import { http } from '@/utils/request'
 
@@ -100,4 +111,18 @@ export function startBackupImport(uploadId, mode) {
  * @param {string} uploadId */
 export function cancelBackupUpload(uploadId) {
   return http({ url: '/api/backup/upload', method: 'delete', params: { id: uploadId }, silent: true })
+}
+
+/** 导入记录（最新在前，持久化在本机）。
+ * @returns {Promise<ApiResult & { records: ImportRecord[] }>} */
+export function getImportRecords() {
+  return http({ url: '/api/backup/import-records', method: 'get', silent: true })
+}
+
+/** 删除导入记录：传 id 数组删指定记录；传 'all' 清空。
+ * @param {number[] | 'all'} target
+ * @returns {Promise<ApiResult & { deleted: number }>} */
+export function deleteImportRecords(target) {
+  const data = target === 'all' ? { all: true } : { ids: target }
+  return http({ url: '/api/backup/import-records', method: 'delete', data, silent: true })
 }
