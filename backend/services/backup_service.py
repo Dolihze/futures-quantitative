@@ -12,6 +12,7 @@
     copy_logs.db       跟单运行日志
     recent.db          最近使用
     review_trades.db   复盘解析缓存（可由 review_files 重新解析，带上只是省去重新解析）
+    futures_lhb.db     期货龙虎榜（可联网重新抓取，但历史区间抓取较慢，带上省去重抓）
 【不导出什么】
     credentials.db     密码用 Windows DPAPI 加密，只有「同一台电脑的同一个 Windows 用户」能解开，换机器无意义；
                        明文导出又不安全。所以不导出，到新电脑重新登录即可（界面会提示）。
@@ -39,8 +40,8 @@ import uuid
 import zipfile
 
 from backend.core import data_dirs, db
-from backend.core import (backup_record_store, copy_trading, log_store, recent_store, record_store, review_store,
-                          settings_store)
+from backend.core import (backup_record_store, copy_trading, lhb_store, log_store, recent_store, record_store,
+                          review_store, settings_store)
 
 FORMAT_VERSION = 1
 APP_NAME = "futures-quantitative"
@@ -55,6 +56,7 @@ BACKUP_DBS = {
     "copy_logs.db": (log_store, "跟单运行日志"),
     "recent.db": (recent_store, "最近使用"),
     "review_trades.db": (review_store, "复盘解析缓存"),
+    "futures_lhb.db": (lhb_store, "期货龙虎榜"),
 }
 # 明确不导出的数据库（写进 manifest，导入页据此提示）
 EXCLUDED_DBS = {
@@ -376,6 +378,7 @@ _PLAN = {
     "settings.db": [("settings", "keyed")],
     "recent.db": [("recent_items", "keyed")],
     "review_trades.db": [("review_files", "keyed"), ("review_trades", "keyed")],
+    "futures_lhb.db": [("futures_lhb", "keyed"), ("futures_lhb_days", "keyed")],
     "copy_records.db": [("copy_records", "autoinc",
                          ("ts", "day", "broker", "username", "symbol", "src_action", "src_volume", "src_price",
                           "action", "volume", "price", "status", "message", "vt_orderids"))],

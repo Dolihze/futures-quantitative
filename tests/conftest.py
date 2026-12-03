@@ -14,12 +14,12 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from backend.core import log_store, recent_store, record_store, review_store, settings_store  # noqa: E402
+from backend.core import lhb_store, log_store, recent_store, record_store, review_store, settings_store  # noqa: E402
 
 
 def _reset_sqlite_stores():
     """关闭并丢弃各 SQLite 存储缓存的模块级连接，下次使用时按当前 LOCALAPPDATA 重新建立。"""
-    for store in (log_store, recent_store, record_store, review_store, settings_store):
+    for store in (log_store, recent_store, record_store, review_store, settings_store, lhb_store):
         with store._lock:
             if store._conn is not None:
                 try:
@@ -70,6 +70,14 @@ def _no_leaked_engine_threads():
             time.sleep(0.05)
     finally:
         ctp_service.my_order = original
+
+@pytest.fixture(autouse=True)
+def _no_lhb_network(monkeypatch):
+    """龙虎榜：导入行情会顺带联网抓东方财富，测试里一律不联网（返回空数据）。
+    要验证抓取逻辑的测试自己 monkeypatch lhb_service._query_range 返回假数据。"""
+    from backend.services import lhb_service
+    monkeypatch.setattr(lhb_service, "_query_range", lambda code, start, end: [])
+
 
 @pytest.fixture(autouse=True)
 def _isolate_trading_calendar(tmp_path_factory, monkeypatch):

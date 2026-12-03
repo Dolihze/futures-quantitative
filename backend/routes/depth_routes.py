@@ -3,12 +3,12 @@ import os
 
 from flask import Blueprint, jsonify, request
 
-from backend.core import depth_market
+from backend.core import depth_market, lhb_store
 from backend.core import trading_sessions
 from backend.errors import ApiError, bad_request, not_found, wrap_errors
 from backend.services import depth_archive as archive
 from backend.services import depth_service as svc
-from backend.services import tick_store
+from backend.services import lhb_service, tick_store
 
 bp = Blueprint('depth', __name__)
 
@@ -90,6 +90,9 @@ def depth_upload():
         print(f"[Depth] 写入行情库 {svc.depth_files_dir()} 失败: {e}")
         data["saved"] = False
         data["warnings"] = list(data.get("warnings", [])) + [f"数据没能写入行情库：{e}"]
+    if data.get("saved"):
+        # 行情入库成功后，按该合约和这次导入的交易日区间抓龙虎榜（附带动作：失败只带回说明，不影响导入结果）
+        data["lhb"] = lhb_service.fetch_range(str(meta["symbol"]), meta["days"])
     return jsonify(data)
 
 
@@ -212,6 +215,7 @@ def depth_contract_delete():
     if failed:
         raise bad_request(f"{len(failed)} 份数据删除失败（可能正被其它程序占用）：{failed[0]['name']}",
                           deleted=deleted, failed=failed)
+    lhb_store.remove_symbol(symbol)   # 合约的行情已全部删除，它的龙虎榜一并清理
     return jsonify({"success": True, "deleted": deleted})
 
 
