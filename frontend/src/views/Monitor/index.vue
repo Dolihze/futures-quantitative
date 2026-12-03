@@ -296,7 +296,11 @@
               <el-table-column prop="time" label="时间" width="64" />
               <el-table-column prop="symbol" label="合约" width="68" show-overflow-tooltip />
               <el-table-column label="对方操作" min-width="84" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.src_action }} {{ row.src_volume }}手 @{{ row.src_price }}</template>
+                <template #default="{ row }">
+                  <!-- 反网格的收盘 / 止损 / 恢复作废等记录不是由对方成交触发的，没有对方操作可显示 -->
+                  <template v-if="row.src_action && row.src_action !== '-'">{{ row.src_action }} {{ row.src_volume }}手 @{{ row.src_price }}</template>
+                  <template v-else>-</template>
+                </template>
               </el-table-column>
               <el-table-column label="我的操作" min-width="96" show-overflow-tooltip>
                 <template #default="{ row }">
@@ -331,7 +335,7 @@
           <div class="logs">
             <div v-if="!logs.length" class="empty">暂无日志</div>
             <div v-for="(l, i) in logs" :key="i" :class="['log-line', l.level]">
-              <span class="log-time">{{ l.time }}</span>{{ l.msg }}
+              <span class="log-time">{{ l.date ? `${l.date} ${l.time}` : l.time }}</span>{{ l.msg }}
             </div>
           </div>
         </section>

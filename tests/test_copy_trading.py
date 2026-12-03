@@ -368,6 +368,20 @@ def test_zero_volume_skipped(fake):
     e.stop()
 
 
+def test_reverse_records_carry_strategy_prefix(fake):
+    """反向跟单写的记录说明都带 [反向跟单] 前缀（和反网格的 [反网格] 一致），跳过 / 下单成功 / 下单失败三种都要有"""
+    e = make_engine(fake, multiplier=0.1)                            # 跳过：手数为 0
+    feed(e, tid="P1", volume=2)
+    assert e.get_records()[0]["message"].startswith("[反向跟单] ")
+    e.stop()
+
+    e = make_engine(fake)                                            # 下单成功：说明里带前缀
+    feed(e, tid="P2")
+    assert fake.sent
+    assert e.get_records()[0]["message"].startswith("[反向跟单] ")
+    e.stop()
+
+
 def test_missing_price_skips_and_never_guesses(fake):
     fake.contract = FakeContract(pricetick=0)                        # 最小变动价位无效 -> 算不出限价
     e = make_engine(fake)
@@ -481,6 +495,7 @@ def test_rejected_order_recorded(fake):
     feed(e)
     r = e.get_records()[0]
     assert r["status"] == ct.ST_FAILED and "资金不足" in r["message"]
+    assert r["message"].startswith("[反向跟单] ")
     e.stop()
 
 

@@ -56,6 +56,9 @@ ST_REJECTED = "已拒绝"
 ST_SKIPPED = "已跳过"
 ST_FAILED = "失败"
 
+# 跟单记录「说明」里的策略前缀：多个策略共用同一张记录表，靠它分清是哪个策略写的（反网格用 "[反网格]"）
+REVERSE_TAG = "[反向跟单]"
+
 MAX_RECORDS = 500
 MAX_LOGS = 300
 RESTORE_WAIT_SECONDS = 180      # 登录后等账户数据加载完（合约 / 当日成交）再恢复反网格轮次的最长时间
@@ -389,7 +392,9 @@ class CopyEngine:
     # ------------------------------------------------------------------ 日志 / 记录
     def log(self, msg, level="info"):
         now = time.time()
-        entry = {"ts": now, "time": time.strftime("%H:%M:%S", time.localtime(now)), "level": level, "msg": msg}
+        local = time.localtime(now)
+        entry = {"ts": now, "date": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M:%S", local),
+                 "level": level, "msg": msg}
         with self._lock:
             self.logs.appendleft(entry)
         log_store.add(now, level, msg)      # 同时写入数据库，关闭客户端后不丢
@@ -402,7 +407,8 @@ class CopyEngine:
         if purge:
             log_store.purge_old()
         entries = [
-            {"ts": r["ts"], "time": time.strftime("%H:%M:%S", time.localtime(r["ts"])),
+            {"ts": r["ts"], "date": time.strftime("%Y-%m-%d", time.localtime(r["ts"])),
+             "time": time.strftime("%H:%M:%S", time.localtime(r["ts"])),
              "level": r["level"], "msg": r["msg"]}
             for r in log_store.recent(MAX_LOGS)
         ]
@@ -686,11 +692,12 @@ class CopyEngine:
             finally:
                 self._q.task_done()     # 标记「这个信号已处理完」：测试用 _q.join() 等真正处理完，而不是猜一个时间
 
-    def _skip(self, sig, action, message, status=ST_SKIPPED, volume=0, price=None, level="warn"):
+    def _skip(self, sig, action, message, status=ST_SKIPPED, volume=0, price=None, level="warn", tag=""):
+        """tag：记录说明的策略前缀（反向跟单传 REVERSE_TAG）；不传表示不属于任何一个策略（如无法识别的开平标志）。"""
         rec = self._new_record(
             symbol=sig["symbol"], src_action=f"{sig['offset']}{sig['direction']}",
             src_volume=sig["volume"], src_price=sig["price"], action=action or "",
-            volume=volume, price=price, status=status, message=message)
+            volume=volume, price=price, status=status, message=f"{tag} {message}" if tag else message)
         self.log(f"{sig['symbol']} {sig['offset']}{sig['direction']} {sig['volume']:g}手：{message}", level)
         return rec
 
@@ -743,18 +750,19 @@ class CopyEngine:
         if is_open:
             delay = time.time() - ref_ts
             if delay > cfg["follow_timeout"]:
-                self._skip(sig, action, f"信号延迟 {delay:.1f}s 超过跟单时限 {cfg['follow_timeout']:g}s，已丢弃")
+                self._skip(sig, action, f"信号延迟 {delay:.1f}s 超过跟单时限 {cfg['follow_timeout']:g}s，已丢弃",
+                           tag=REVERSE_TAG)
                 return
 
         # ---- 白名单 ----
         if cfg["symbol_whitelist"] and _product_of(sig["symbol"]) not in cfg["symbol_whitelist"]:
-            self._skip(sig, action, "不在品种白名单内")
+            self._skip(sig, action, "不在品种白名单内", tag=REVERSE_TAG)
             return
 
         # ---- 合约 ----
         contract = ctp_service.my_contract(sig["vt_symbol"])
         if not contract:
-            self._skip(sig, action, "当前交易账号查不到该合约（未就绪或不可交易）")
+            self._skip(sig, action, "当前交易账号查不到该合约（未就绪或不可交易）", tag=REVERSE_TAG)
             return
 
         # ---- 手数 ----
@@ -776,24 +784,24 @@ class CopyEngine:
                 avail = ctp_service.my_available_close(vt, side)
                 held = ctp_service.my_position_volume(vt, side)
             if held <= 0:
-                self._skip(sig, action, f"我方没有该合约的{side}单可平（{note}）")
+                self._skip(sig, action, f"我方没有该合约的{side}单可平（{note}）", tag=REVERSE_TAG)
                 return
             if vol > avail:
                 note += f"；可平仅 {avail} 手，已下调"
                 vol = avail
             if vol <= 0:
-                self._skip(sig, action, f"可平手数为 0（持仓 {held} 手，可能已被挂单冻结）")
+                self._skip(sig, action, f"可平手数为 0（持仓 {held} 手，可能已被挂单冻结）", tag=REVERSE_TAG)
                 return
 
         if vol <= 0:
-            self._skip(sig, action, f"计算手数为 0，已跳过（{note}）；余量已累积到下次")
+            self._skip(sig, action, f"计算手数为 0，已跳过（{note}）；余量已累积到下次", tag=REVERSE_TAG)
             return
 
         # 合约的最小 / 最大手数
         if contract.max_volume and vol > contract.max_volume:
             vol = int(contract.max_volume)
         if vol < max(1, int(contract.min_volume or 1)):
-            self._skip(sig, action, f"低于合约最小手数（{note}）")
+            self._skip(sig, action, f"低于合约最小手数（{note}）", tag=REVERSE_TAG)
             return
 
         # ---- 价格：开仓 = 对方成交价 ± N 跳（限价）；平仓固定市价 ----
@@ -805,7 +813,7 @@ class CopyEngine:
         else:
             price, perr = ctp_service.follow_price(vt, action, CLOSE_PRICE_MODE)
         if price is None:
-            self._skip(sig, action, f"取不到下单价格：{perr}", volume=vol)
+            self._skip(sig, action, f"取不到下单价格：{perr}", volume=vol, tag=REVERSE_TAG)
             return
 
         # ---- 真实下单（只走主会话）----
@@ -817,14 +825,14 @@ class CopyEngine:
             self._new_record(symbol=sig["symbol"], src_action=f"{sig['offset']}{sig['direction']}",
                              src_volume=sig["volume"], src_price=sig["price"], action=action,
                              volume=vol, price=price, status=ST_REJECTED if ids else ST_FAILED,
-                             message=res.get("message", "下单失败"), vt_orderids=ids)
+                             message=f"{REVERSE_TAG} {res.get('message', '下单失败')}", vt_orderids=ids)
             self.log(f"{sig['symbol']} {_ACTION_TEXT[action]} {vol} 手 @ {price:g} 失败：{res.get('message')}", "error")
             return
 
         rec = self._new_record(symbol=sig["symbol"], src_action=f"{sig['offset']}{sig['direction']}",
                                src_volume=sig["volume"], src_price=sig["price"], action=action,
                                volume=vol, price=price, status=ST_SUBMITTED,
-                               message=f"{res.get('message', '')}（{note}）", vt_orderids=ids)
+                               message=f"{REVERSE_TAG} {res.get('message', '')}（{note}）", vt_orderids=ids)
         self.log(f"{sig['symbol']} {_ACTION_TEXT[action]} {vol} 手 @ {price:g} 已委托", "info")
         # 开仓：撤单截止时刻 = 对方成交时刻 + 跟单时限（不是下单时刻 + 时限）。
         # 平仓是市价，不撤单（deadline 为 None），追踪线程只负责把最终成交结果写回记录

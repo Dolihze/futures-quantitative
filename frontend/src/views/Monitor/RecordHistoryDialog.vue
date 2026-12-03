@@ -22,7 +22,10 @@
       </el-table-column>
       <el-table-column prop="symbol" label="合约" width="76" show-overflow-tooltip />
       <el-table-column label="对方操作" min-width="110" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.src_action }} {{ row.src_volume }}手 @{{ row.src_price }}</template>
+        <template #default="{ row }">
+          <template v-if="row.src_action && row.src_action !== '-'">{{ row.src_action }} {{ row.src_volume }}手 @{{ row.src_price }}</template>
+          <template v-else>-</template>
+        </template>
       </el-table-column>
       <el-table-column label="我的操作" min-width="120" show-overflow-tooltip>
         <template #default="{ row }">
