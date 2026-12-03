@@ -14,6 +14,7 @@
 
 安全原则（涉及真实资金）：
   * 默认关闭；必须显式 start()，且 start() 之后才产生的成交才会被跟随（启动时记录基线）。
+  * 开始前交易账号必须是空仓（_flat_check）：异常退出期间遗留的老仓位没有跟单记录对应，必须人工先处理。
   * 监控账号只读，本模块永远只通过主会话下单。
   * 任何拿不准的情况（行情缺失、合约未就绪、手数算出 0、信号过期）一律放弃并留痕，
     绝不"猜"一个价格或手数去下单。
@@ -28,7 +29,7 @@ import time
 import queue
 import collections
 
-from backend.core import ctp_service, log_store, record_store, settings_store, db
+from backend.core import ctp_service, log_store, record_store, settings_store, db, notifier
 
 # 策略登记。每个策略在 config["strategies"][id] 里有自己独立的一份配置：
 #   {"enabled": 开关, ...该策略自己的参数}，策略之间互不共用任何参数（包括品种白名单）。
@@ -363,6 +364,21 @@ def reverse_open_price(src_action, src_price, pricetick, offset_ticks):
     return price, ""
 
 
+def _alert(event, text, key=None):
+    """发异常提醒。提醒模块出任何问题都不能影响跟单本身（暂停 / 停止 / 信号处理都在关键路径上）。"""
+    try:
+        notifier.alert(event, text, key=key)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Copy] 异常提醒失败（已忽略）：{type(e).__name__}: {e}")
+
+
+def _notifier_call(func):
+    try:
+        func()
+    except Exception as e:  # noqa: BLE001
+        print(f"[Copy] 提醒模块调用失败（已忽略）：{type(e).__name__}: {e}")
+
+
 class CopyEngine:
     def __init__(self):
         self._lock = threading.RLock()
@@ -466,9 +482,28 @@ class CopyEngine:
             ok, why = ctp_service.monitor_ready()
             if not ok:
                 return False, why
-            return ctp_service.my_ready()
+            ok, why = ctp_service.my_ready()
+            if not ok:
+                return False, why
+            return CopyEngine._flat_check()
         except Exception:  # noqa: BLE001
             return False, "账号数据状态获取失败"
+
+    @staticmethod
+    def _flat_check():
+        """量化（交易）账号必须是空仓才能开始跟单。返回 (ok, 原因)。
+
+        为什么：程序异常退出 / 断线期间对方平了仓而我方没平，重启后这些老仓位没有任何跟单记录对应，
+        跟单引擎按「合约 + 方向」的账户总持仓平仓，会和新仓位混在一起，既可能该平的平不掉，也可能误平。
+        所以开始前强制人工清掉。持仓数据还没从柜台返回时无法确认是否空仓，同样拒绝。"""
+        positions, err = ctp_service.my_open_positions()
+        if positions is None:
+            return False, err
+        if positions:
+            detail = "、".join(f"{p['symbol']} {p['direction']}{p['volume']:g}手" for p in positions[:5])
+            more = f" 等共 {len(positions)} 个" if len(positions) > 5 else ""
+            return False, f"当前交易账号还有未平仓的持仓（{detail}{more}），请先手动平仓后再开始跟单"
+        return True, ""
 
     def start(self, config):
         cfg, err = validate_config(config)
@@ -511,6 +546,7 @@ class CopyEngine:
         self._watch.start()
         on = "、".join(STRATEGIES[k]["label"] for k, v in enabled_strategies(cfg).items() if v)
         self.log(f"跟单已启动（策略：{on}），只跟随此刻之后的新成交", "warn")
+        _notifier_call(notifier.start_heartbeat)    # 外部心跳：进程崩溃 / 断网 / 关机时靠它兜底（未配置则什么都不做）
         return {"success": True, "message": "跟单已启动"}
 
     def stop(self, reason="用户停止"):
@@ -521,6 +557,10 @@ class CopyEngine:
             self._stop_evt.set()
         if was:
             self.log(f"跟单已停止：{reason}", "warn")
+            _notifier_call(notifier.stop_heartbeat)
+            # 用户自己点的「停止」「断开监控账号」不需要短信；其余原因（程序内部触发的停止）要通知
+            if reason not in _QUIET_STOP_REASONS:
+                _alert(notifier.EV_STOPPED, f"跟单已停止:{reason}")
         return {"success": True, "message": "跟单已停止"}
 
     def update_config(self, config):
@@ -574,12 +614,15 @@ class CopyEngine:
         self.log("已手动恢复跟单（暂停期间的成交不补跟）", "warn")
         return {"success": True, "message": "已恢复"}
 
-    def _pause(self, reason):
+    def _pause(self, reason, event=None):
         with self._lock:
             if self.paused_reason:
                 return
             self.paused_reason = reason
         self.log(f"跟单已自动暂停：{reason}", "error")
+        # 掉线 = 可能漏掉对方的成交，仓位随时会错位，必须立刻让人知道。
+        # 暂停期间对方的操作不会被补跟，所以短信里明确写「需人工处理」
+        _alert(event or notifier.EV_PAUSED, f"跟单已暂停:{reason},请人工核对持仓", key=event or notifier.EV_PAUSED)
 
     # ------------------------------------------------------------------ 信号入口
     def on_source_trade(self, session, trade):
@@ -628,6 +671,8 @@ class CopyEngine:
                     import traceback
                     self.log(f"处理信号异常：{type(e).__name__}: {e}", "error")
                     print(traceback.format_exc())
+                    # 这个信号没处理成：对方做了操作而我方可能没跟上，仓位可能错位
+                    _alert(notifier.EV_ERROR, f"跟单处理信号异常:{type(e).__name__},请核对持仓")
             finally:
                 self._q.task_done()     # 标记「这个信号已处理完」：测试用 _q.join() 等真正处理完，而不是猜一个时间
 
@@ -859,9 +904,9 @@ class CopyEngine:
             if not self.running:
                 return
             if not ctp_service.monitor_connected():
-                self._pause("被监控账号连接已断开")
+                self._pause("被监控账号连接已断开", notifier.EV_MONITOR_DOWN)
             elif not ctp_service.is_connected():
-                self._pause("当前交易账号连接已断开")
+                self._pause("当前交易账号连接已断开", notifier.EV_TRADE_DOWN)
 
     # ------------------------------------------------------------------ 状态
     @staticmethod
@@ -914,5 +959,8 @@ _ACTION_TEXT = {
     "open_long": "买多开仓", "open_short": "卖空开仓",
     "close_long": "卖出平多", "close_short": "买入平空",
 }
+
+# 这些停止原因是用户自己的操作，不发短信（其余如「测试结束」以外的程序内部停止原因都会通知）
+_QUIET_STOP_REASONS = ("用户停止", "断开被监控账号", "退出登录")
 
 engine = CopyEngine()

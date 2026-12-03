@@ -97,6 +97,17 @@
   font-size: 16px;
 }
 
+/* 面板标题行：标题在左，齿轮等操作按钮在右（标题的下边距挪到整行上，按钮才能和标题垂直居中） */
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 15px;
+}
+.panel-head h3 {
+  margin: 0;
+}
+
 .card,
 .stat {
   background: var(--bg-chart);

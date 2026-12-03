@@ -14,7 +14,7 @@ from flask_cors import CORS  # noqa: E402
 
 from backend import config  # noqa: E402
 from backend.errors import ApiError  # noqa: E402
-from backend.core import app_log, copy_trading, data_dirs  # noqa: E402
+from backend.core import app_log, copy_trading, data_dirs, notifier  # noqa: E402
 from backend.routes import init_runtime as routes_init_runtime  # noqa: E402
 from backend.routes import backup_routes, register_blueprints  # noqa: E402
 from backend.services import backup_service, depth_service  # noqa: E402
@@ -181,6 +181,40 @@ def _enable_crash_log():
             pass
 
 
+def _notify_on_exit(reason):
+    """后端进程即将退出（桌面壳被关 / 收到终止信号）时，若跟单正在运行就发一条短信。
+
+    只覆盖「能被捕获的退出」：窗口关闭时 Tauri 会 kill 子进程（TerminateProcess，Windows 上无法捕获），
+    所以这一条并不可靠——真正的兜底是外部心跳（跟单运行期间持续上报，失联即告警）。
+    这里尽力而为：atexit 和 SIGTERM / SIGINT / SIGBREAK 能走到就发，走不到由心跳覆盖。"""
+    try:
+        notifier.notify_exit(reason, copy_trading.engine.running)
+    except Exception as e:  # noqa: BLE001  退出路径上任何异常都不能阻碍退出
+        print(f"[Backend] 退出提醒失败: {e}")
+
+
+def _install_exit_hooks():
+    import atexit
+    import signal
+    atexit.register(_notify_on_exit, "进程退出")
+    for name in ('SIGTERM', 'SIGINT', 'SIGBREAK'):      # SIGBREAK 仅 Windows（控制台关闭 / Ctrl+Break）
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            prev = signal.getsignal(sig)
+
+            def handler(signum, frame, _prev=prev, _name=name):
+                _notify_on_exit(f"收到{_name}")
+                if callable(_prev):
+                    _prev(signum, frame)
+                else:
+                    raise SystemExit(0)
+            signal.signal(sig, handler)
+        except (ValueError, OSError):       # 非主线程 / 平台不支持：跳过
+            pass
+
+
 def main():
     _protect_stdio()           # 必须在第一次 print 之前（init_runtime 里就会打印）
     app_log.install()          # 之后的所有 print / 异常堆栈同步写入日志文件（界面「导出日志」用）
@@ -192,6 +226,7 @@ def main():
     data_dirs.migrate_all()
     backup_service.cleanup_stale_temp()    # 清理上次运行遗留的导出 / 上传临时文件
     init_runtime()
+    _install_exit_hooks()
     print("[Backend] Flask 后端启动中...")
     print(f"[Backend] 监听地址: http://{config.HOST}:{port}")
     app.run(host=config.HOST, port=port, debug=False, threaded=True)

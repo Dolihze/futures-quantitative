@@ -171,6 +171,30 @@ fn wait_ready_in_background(app: tauri::AppHandle, port: u16) {
     });
 }
 
+/// 关闭后端前先通知它一声（跟单运行中会发「已退出」短信）。最多等 6 秒，失败 / 超时都不影响退出。
+/// 后端是被强杀的（Windows 上 Python 捕获不到终止信号），所以必须由壳在杀进程前显式调用。
+fn notify_backend_shutdown(port: u16) {
+    let addr: SocketAddr = match format!("{}:{}", BACKEND_HOST, port).parse() {
+        Ok(a) => a,
+        Err(_) => return,
+    };
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(6)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let req = format!(
+        "POST /api/monitor/shutdown-notice HTTP/1.1\r\nHost: {}:{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        BACKEND_HOST, port
+    );
+    use std::io::{Read, Write};
+    if stream.write_all(req.as_bytes()).is_ok() {
+        let mut buf = [0u8; 256];
+        let _ = stream.read(&mut buf); // 后端发完短信才会返回；读到响应或超时即继续
+    }
+}
+
 /// 前端查询后端地址。端口在 setup 前已确定，所以总能立即返回。
 #[tauri::command]
 fn get_backend_url(state: State<Backend>) -> String {
@@ -251,6 +275,7 @@ fn main() {
             // 应用退出时终止后端，避免残留 python-backend 进程占用端口
             if let tauri::RunEvent::Exit = event {
                 let state: State<Backend> = app_handle.state();
+                notify_backend_shutdown(state.port);
                 let child = state.child.lock().unwrap().take();
                 if let Some(mut child) = child {
                     let _ = child.kill();

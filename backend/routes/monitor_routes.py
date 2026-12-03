@@ -7,7 +7,7 @@ from flask import Blueprint, Response, jsonify, request
 from openpyxl import Workbook
 from openpyxl.styles import Font
 
-from backend.core import copy_trading, credential_store, ctp_service, log_store, record_store
+from backend.core import copy_trading, credential_store, ctp_service, log_store, notifier, record_store
 
 bp = Blueprint('monitor', __name__)
 
@@ -204,3 +204,46 @@ def monitor_config_save():
 def monitor_resume():
     """人工解除断连造成的自动暂停"""
     return jsonify(copy_trading.engine.resume())
+
+
+@bp.route('/api/monitor/shutdown-notice', methods=['POST'])
+def monitor_shutdown_notice():
+    """桌面壳即将关闭后端前调用：跟单运行中就同步发一条「已退出」短信，发完才返回。
+
+    Tauri 退出时是强杀后端进程（Windows 上 Python 捕获不到），所以由壳在杀进程前显式通知一次。
+    只允许本机回环地址调用，避免被网页脚本随意触发。"""
+    if request.remote_addr not in ('127.0.0.1', '::1'):
+        return jsonify({"success": False, "message": "forbidden"}), 403
+    notifier.notify_exit("桌面程序被关闭", copy_trading.engine.running)
+    return jsonify({"success": True})
+
+
+@bp.route('/api/monitor/notify', methods=['GET'])
+def monitor_notify_get():
+    """异常提醒（短信 + 外部心跳）配置。AccessKey Secret 不回传，只返回 secret_set 表示是否已设置。"""
+    return jsonify({"success": True, "data": notifier.public_config()})
+
+
+@bp.route('/api/monitor/notify', methods=['POST'])
+def monitor_notify_save():
+    """保存提醒配置：{config: {...}, secret?: str}。secret 不传 = 不改；传空串 = 清除。
+    跟单运行中也可以改（只影响之后的提醒）；心跳相关改动在下次启动跟单时生效。"""
+    data = request.get_json(silent=True) or {}
+    secret = data.get('secret')
+    if secret is not None and not isinstance(secret, str):
+        return jsonify({"success": False, "message": "密钥格式不正确"}), 400
+    ok, err = notifier.save_config(data.get('config'), None if secret is None else secret.strip())
+    if not ok:
+        return jsonify({"success": False, "message": err}), 400
+    return jsonify({"success": True, "data": notifier.public_config()})
+
+
+@bp.route('/api/monitor/notify/test', methods=['POST'])
+def monitor_notify_test():
+    """发一条测试短信（同步，把云厂商返回的真实失败原因带回界面），并测一次心跳地址。"""
+    ok, msg = notifier.send_test()
+    cfg = notifier.load_config()
+    hb = None
+    if cfg["heartbeat_url"]:
+        hb = notifier.heartbeat_ping(force=True)
+    return jsonify({"success": ok, "message": msg, "heartbeat": hb})

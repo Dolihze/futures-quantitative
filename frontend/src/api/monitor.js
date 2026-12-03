@@ -116,3 +116,26 @@ export function saveCopyConfig(config) {
 export function resumeCopy() {
   return http({ url: '/api/monitor/resume', method: 'post', silent: true })
 }
+
+// 异常提醒（短信 + 外部心跳）配置。AccessKey Secret 不会回传，只有 secret_set 表示是否已设置
+/** @returns {Promise<ApiResult & { data?: Record<string, any> }>} */
+export function getNotifyConfig() {
+  return http({ url: '/api/monitor/notify', method: 'get', silent: true })
+}
+
+// secret：不传 = 不修改已保存的密钥；传空串 = 清除；其它 = 设置新密钥
+/**
+ * @param {Record<string, any>} config
+ * @param {string} [secret]
+ * @returns {Promise<ApiResult & { data?: Record<string, any> }>}
+ */
+export function saveNotifyConfig(config, secret) {
+  const data = secret === undefined ? { config } : { config, secret }
+  return http({ url: '/api/monitor/notify', method: 'post', data, silent: true })
+}
+
+// 发一条测试短信并测一次心跳地址（读的是已保存的配置，所以要先保存再测）
+/** @returns {Promise<ApiResult & { heartbeat?: boolean | null }>} */
+export function testNotify() {
+  return http({ url: '/api/monitor/notify/test', method: 'post', timeout: 30000, silent: true })
+}

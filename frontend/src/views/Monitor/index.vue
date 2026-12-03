@@ -165,9 +165,24 @@
         <!-- 历史跟单记录：数据库里永久保留的全部记录，分页 + 筛选 + 手动清理 -->
         <RecordHistoryDialog v-model="historyVisible" :on-purged="refresh" />
 
+        <!-- 设置：列出各设置项，点某项后关闭本弹窗并打开该项自己的弹窗 -->
+        <SettingsDialog v-model="settingsVisible" @open-item="openSetting" />
+
+        <!-- 异常提醒：掉线 / 暂停 / 退出时发短信，外加外部心跳兜底进程死亡（设置里的一项） -->
+        <NotifyDialog v-model="notifyVisible" />
+
         <!-- 步骤 3：启动 -->
         <section class="control-panel start-panel">
-          <h3>启动</h3>
+          <div class="panel-head">
+            <h3>启动</h3>
+            <!-- 设置入口：目前只有「异常提醒」一项，以后其它监控设置也放在这里 -->
+            <el-button class="gear-btn" text circle size="small" title="设置" @click="settingsVisible = true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+            </el-button>
+          </div>
 
           <template v-if="!running">
             <el-button type="success" size="large" style="width: 100%"
@@ -328,6 +343,8 @@ import {
 import { isTauri } from '@/utils/backend'
 import { useUserStore } from '@/stores/user'
 import RecordHistoryDialog from './RecordHistoryDialog.vue'
+import NotifyDialog from './NotifyDialog.vue'
+import SettingsDialog from './SettingsDialog.vue'
 import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 
 const userStore = useUserStore()
@@ -385,6 +402,12 @@ const buildConfig = () => JSON.parse(JSON.stringify({ strategies: cfg.strategies
 const status = ref(null)
 const records = ref([])
 const historyVisible = ref(false)    // 历史跟单记录弹窗
+const settingsVisible = ref(false)   // 设置弹窗（设置项列表）
+const notifyVisible = ref(false)     // 异常提醒设置弹窗（设置里的一项）
+// 设置项 id -> 打开对应弹窗。新增设置项：在 SettingsDialog 的 ITEMS 登记，并在这里加一个分支
+const openSetting = (id) => {
+  if (id === 'notify') notifyVisible.value = true
+}
 const logs = ref([])
 const busy = ref(false)
 const running = computed(() => !!status.value?.running)

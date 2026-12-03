@@ -263,6 +263,8 @@ def _build_gateway_class():
                 self._fut_finished = True
 
             self.contract_inited = True
+            # 重新登录（含断线重连）：旧的持仓应答不再可信，等新一轮完整应答
+            self.gateway.position_synced = False
             _save_product_cache(self._q_products)
             self.gateway.write_log("合约信息查询成功")
 
@@ -439,6 +441,15 @@ def _build_gateway_class():
                     self._q_pending.pop(reqid, None)
                 self._maybe_finish()
 
+        def onRspQryInvestorPosition(self, data, error, reqid, last):
+            """持仓回报：多记一个「本会话已收到过一次完整持仓应答」的标志。
+
+            vnpy 的持仓只在应答收完（last）时整批推送，登录后到首次应答之间 get_all_positions() 恒为空——
+            空仓检查若不等这个标志，会把「还没查到」误判成「空仓」放行。柜台没有任何持仓时 last 也会到达。"""
+            super().onRspQryInvestorPosition(data, error, reqid, last)
+            if last:
+                self.gateway.position_synced = True
+
         def onRspQryTradingAccount(self, data, error, reqid, last):
             """资金回报：vnpy 的 AccountData 只保留权益 / 冻结 / 可用，把算「今日盈亏」要用的字段另存一份。
 
@@ -461,6 +472,7 @@ def _build_gateway_class():
         def __init__(self, event_engine, gateway_name):
             super().__init__(event_engine, gateway_name)
             self.today_stats = None     # 最近一次资金回报里算今日盈亏要用的字段，首次回报前为 None
+            self.position_synced = False    # 本会话是否已收到过一次完整的持仓应答（空仓检查依赖它）
             self.td_api = _FuturesOnlyTdApi(self)
 
     _FuturesOnlyGateway = _FuturesOnlyGateway_
@@ -796,6 +808,24 @@ def my_ready():
     if not s.contracts_ready:
         return False, "当前交易账号合约信息加载中，请稍候再试"
     return True, ""
+
+
+def my_open_positions():
+    """当前交易账号尚未平掉的持仓。返回 (positions, error)。
+
+    positions 是 [{"symbol", "direction": "多"/"空", "volume"}]；error 非空表示【无法确认】持仓状态
+    （未连接 / 持仓数据还没从柜台返回），此时 positions 为 None，调用方必须按「不确定」处理，不能当成空仓。"""
+    s = _session
+    if not s or s.closed or not is_connected():
+        return None, "当前交易账号未连接，无法确认持仓"
+    try:
+        synced = s.engine.get_gateway(GATEWAY_NAME).position_synced
+    except Exception:  # noqa: BLE001
+        synced = False
+    if not synced:
+        return None, "当前交易账号持仓数据加载中，请稍候再试"
+    return [{"symbol": p.symbol, "direction": p.direction.value, "volume": p.volume}
+            for p in s.engine.get_all_positions() if p.volume], ""
 
 
 def monitor_contract(vt_symbol):

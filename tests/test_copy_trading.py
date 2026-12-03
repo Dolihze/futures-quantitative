@@ -31,6 +31,7 @@ class FakeCtp:
         self.monitor_ok = True
         self.trade_ok = True
         self.data_ready = True           # 监控账号权益 / 合约 / 当日历史成交是否加载完
+        self.position_synced = True      # 交易账号持仓是否已从柜台返回（没返回时不能确认空仓）
         self.my_bal = 100000.0
         self.src_bal = 100000.0
         self.contract = FakeContract()
@@ -49,6 +50,11 @@ class FakeCtp:
             return False, "请先登录被监控账号"
         return (True, "") if self.data_ready else (False, "被监控账号权益尚未加载完成，请稍候再试")
     def my_ready(self): return (True, "") if self.trade_ok else (False, "当前交易账号未连接，无法跟单")
+    def my_open_positions(self):
+        if not self.position_synced:
+            return None, "当前交易账号持仓数据加载中，请稍候再试"
+        return [{"symbol": vt.split(".")[0], "direction": side, "volume": v}
+                for (vt, side), (v, _f) in self.positions.items() if v], ""
     def my_balance(self): return self.my_bal
     def monitor_balance(self): return self.src_bal
     def my_contract(self, vt): return self.contract
@@ -86,7 +92,8 @@ def _isolate_config_dir(monkeypatch, tmp_path):
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeCtp()
-    for name in ("monitor_connected", "is_connected", "monitor_ready", "my_ready", "my_balance", "monitor_balance", "my_contract",
+    for name in ("monitor_connected", "is_connected", "monitor_ready", "my_ready", "my_open_positions",
+                 "my_balance", "monitor_balance", "my_contract",
                  "my_position_volume", "my_available_close", "follow_price",
                  "send_limit_order", "my_order", "my_cancel"):
         monkeypatch.setattr(ct.ctp_service, name, getattr(f, name))
@@ -97,7 +104,13 @@ def make_engine(fake, **overrides):
     e = ct.CopyEngine()
     params = {"size_mode": "multiple", "multiplier": 1}
     params.update(overrides)              # overrides 都是反向跟单自己的参数
-    res = e.start({"strategies": {"reverse": params}})
+    # 启动要求交易账号空仓。很多用例要「启动后我方已持有仓位」才能测平仓：
+    # 启动那一刻先把预置持仓挪开，启动成功再放回去（相当于启动后才开出的仓位）
+    preset, fake.positions = fake.positions, {}
+    try:
+        res = e.start({"strategies": {"reverse": params}})
+    finally:
+        fake.positions = preset
     assert res["success"], res
     return e
 
@@ -352,6 +365,41 @@ def test_start_refused_until_monitor_data_loaded(fake):
     e.stop()
 
 
+def test_start_refused_when_trade_account_has_open_positions(fake):
+    """交易账号还有未平仓位：拒绝启动并提示先手动处理；平掉后可以启动。"""
+    fake.positions[("rb2610.SHFE", "多")] = (2, 0)
+    fake.positions[("ag2612.SHFE", "空")] = (1, 0)
+    e = ct.CopyEngine()
+    cfg = {"strategies": {"reverse": {"size_mode": "multiple", "multiplier": 1}}}
+    res = e.start(cfg)
+    assert not res["success"] and not e.running
+    assert "未平仓" in res["message"] and "rb2610 多2手" in res["message"] and "手动平仓" in res["message"]
+    st = e.status()
+    assert st["start_ready"] is False and "未平仓" in st["start_block_reason"]
+
+    fake.positions.clear()
+    assert e.status()["start_ready"] is True
+    assert e.start(cfg)["success"]
+    e.stop()
+
+
+def test_start_refused_until_trade_positions_loaded(fake):
+    """持仓还没从柜台返回时无法确认是否空仓，不能当成空仓放行。"""
+    fake.position_synced = False
+    e = ct.CopyEngine()
+    res = e.start({})
+    assert not res["success"] and "持仓数据加载中" in res["message"]
+    fake.position_synced = True
+    assert e.start({})["success"]
+    e.stop()
+
+
+def test_flat_check_ignores_zero_volume_positions(fake):
+    """已平完的持仓（手数 0）不算未平仓。"""
+    fake.positions[("rb2610.SHFE", "多")] = (0, 0)
+    assert ct.CopyEngine._flat_check() == (True, "")
+
+
 # ----------------------------------------------------------------------------
 # 信号流
 # ----------------------------------------------------------------------------
@@ -559,6 +607,91 @@ def test_watchdog_pauses_on_disconnect(fake):
         time.sleep(0.1)
     assert "监控" in e.paused_reason
     e.stop()
+
+
+# ----------------------------------------------------------------------------
+# 异常提醒（短信 / 外部心跳）：只验证引擎在该发的时机调用了 notifier，发送本身见 test_notifier.py
+# ----------------------------------------------------------------------------
+
+@pytest.fixture
+def notes(monkeypatch):
+    rec = types.SimpleNamespace(alerts=[], hb=[])
+    monkeypatch.setattr(ct.notifier, "alert", lambda event, text, key=None, force=False: rec.alerts.append((event, text, key)) or True)
+    monkeypatch.setattr(ct.notifier, "start_heartbeat", lambda: rec.hb.append("start") or True)
+    monkeypatch.setattr(ct.notifier, "stop_heartbeat", lambda report=True: rec.hb.append("stop"))
+    return rec
+
+
+def test_monitor_disconnect_sends_alert_once(fake, notes):
+    e = make_engine(fake)
+    fake.monitor_ok = False
+    assert wait_until_paused(e)
+    time.sleep(2.5)                                   # 看门狗再转一轮：已暂停，不重复提醒
+    assert [a[0] for a in notes.alerts] == [ct.notifier.EV_MONITOR_DOWN]
+    assert "监控账号" in notes.alerts[0][1] and "核对持仓" in notes.alerts[0][1]
+    e.stop()
+
+
+def test_trade_disconnect_uses_its_own_event(fake, notes):
+    e = make_engine(fake)
+    fake.trade_ok = False
+    assert wait_until_paused(e)
+    assert [a[0] for a in notes.alerts] == [ct.notifier.EV_TRADE_DOWN]
+    e.stop()
+
+
+def test_heartbeat_follows_run_lifecycle(fake, notes):
+    e = make_engine(fake)
+    assert notes.hb == ["start"]
+    e.stop()
+    assert notes.hb == ["start", "stop"]
+
+
+def test_user_stop_is_quiet_but_internal_stop_alerts(fake, notes):
+    e = make_engine(fake)
+    e.stop()                                          # 默认原因「用户停止」
+    assert notes.alerts == []
+    e2 = make_engine(fake)
+    e2.stop("断开被监控账号")
+    assert notes.alerts == []
+    e3 = make_engine(fake)
+    e3.stop("某个内部原因")
+    assert [a[0] for a in notes.alerts] == [ct.notifier.EV_STOPPED] and "某个内部原因" in notes.alerts[0][1]
+
+
+def test_stop_when_not_running_sends_nothing(fake, notes):
+    ct.CopyEngine().stop("内部原因")
+    assert notes.alerts == [] and notes.hb == []
+
+
+def test_signal_processing_error_sends_alert(fake, notes, monkeypatch):
+    e = make_engine(fake)
+    monkeypatch.setattr(e, "_handle", lambda sig: (_ for _ in ()).throw(RuntimeError("boom")))
+    feed(e, tid="ERR1")
+    assert [a[0] for a in notes.alerts] == [ct.notifier.EV_ERROR]
+    e.stop()
+
+
+def test_notifier_failure_never_breaks_engine(fake, monkeypatch):
+    """提醒模块整个坏掉（抛异常）也不能影响暂停 / 停止本身。"""
+    def boom(*a, **k):
+        raise RuntimeError("notifier down")
+    monkeypatch.setattr(ct.notifier, "alert", boom)
+    monkeypatch.setattr(ct.notifier, "start_heartbeat", boom)
+    monkeypatch.setattr(ct.notifier, "stop_heartbeat", boom)
+    e = make_engine(fake)                             # start 里的心跳调用抛异常也要能启动
+    assert e.running
+    e._pause("x")
+    assert e.paused_reason == "x"
+    e.stop("内部原因")                                  # stop 里的心跳 / 提醒都抛异常，也要能停下来
+    assert not e.running
+
+
+def wait_until_paused(e, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end and not e.paused_reason:
+        time.sleep(0.1)
+    return bool(e.paused_reason)
 
 
 # ----------------------------------------------------------------------------
