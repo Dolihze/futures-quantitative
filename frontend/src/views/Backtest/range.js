@@ -17,8 +17,14 @@ export function buildDayOptions(availableDays) {
   return opts
 }
 
-// 把用户选择的天数收敛到可选项里：不在选项中（比如 URL 里带了 90，而数据只有 21 天）时取「全部」。
+// 把用户选择的天数收敛到可选项里，保证选中值一定等于某个按钮的 value（否则单选按钮组一个都不会高亮）：
+//   - 达到或超过可得天数（比如 URL 里带了 90，而数据只有 21 天）：取「全部」；
+//   - 不够可得天数但不是任何一档（比如上一个合约选了「全部(21天)」，换到有 122 天的合约后 days 仍是 21）：
+//     取不超过它的最大固定档位（21 -> 15）；比最小档位 7 还小就取 7。
+// 可得天数未知（0）时选项是固定档位，同样按「不超过它的最大档位」处理。
 export function clampDays(days, availableDays) {
-  if (!availableDays || days <= availableDays) return days
-  return availableDays
+  if (availableDays && days >= availableDays) return availableDays
+  const opts = buildDayOptions(availableDays).map((o) => o.value)
+  const fit = opts.filter((v) => v <= days)
+  return fit.length ? Math.max(...fit) : opts[0]
 }
