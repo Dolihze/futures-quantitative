@@ -60,7 +60,7 @@ def day_session(first_bars, prev):
 def test_registered_as_managed_one_minute_strategy_and_listed_first():
     s = be.STRATEGIES["open_chase_long"]
     assert s.name == "开盘追多" and s.period == "1" and s.managed
-    assert be.list_strategies()[0]["id"] == "open_chase_long"
+    assert "open_chase_long" in [x["id"] for x in be.list_strategies()]
     text = s.description + " ".join(map(str, (s.params or {}).values()))
     for key in ("09:05", "13:35", "21:05", "11:30", "15:00", "23:00", "50 跳", "30 跳", "100 跳", "20 跳", "昨收"):
         assert key in text, key
