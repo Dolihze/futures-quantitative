@@ -7,8 +7,9 @@
     <div class="glow-dot"></div>
     <div class="glow-dot"></div>
 
-    <!-- 右上角：调试模式（只有一个扳手图标，悬停提示“调试模式”）；主题切换需登录后在用户菜单中操作 -->
-    <div class="theme-corner">
+    <!-- 右上角：调试模式（只有一个扳手图标，悬停提示“调试模式”）；仅开发环境（npm run dev）显示，打包后不显示。
+         主题切换需登录后在用户菜单中操作 -->
+    <div v-if="isDev" class="theme-corner">
       <el-tooltip content="调试模式" placement="bottom" :show-after="200">
         <button type="button" class="debug-btn" aria-label="调试模式" @click="handleDebugLogin">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -168,6 +169,9 @@ import { notify } from '@/utils/notify'
 import { Close } from '@element-plus/icons-vue'
 import { getBrokers, login, getSavedCredentials, deleteSavedCredential } from '@/api'
 import { useUserStore } from '@/stores/user'
+
+// 调试模式入口只在开发环境提供（Vite 开发服务器为 true，打包后为 false）
+const isDev = import.meta.env.DEV
 
 const router = useRouter()
 const userStore = useUserStore()
