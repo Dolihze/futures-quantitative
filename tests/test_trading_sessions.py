@@ -201,3 +201,80 @@ def test_remap_trades_after_filter():
     kept2, _, _ = ts.filter_and_mark('rb2601', old2, bar_end=True)
     out2, hidden2 = ts.remap_trades([{'entryIndex': 0, 'exitIndex': 1}], old2, kept2)
     assert out2 == [] and hidden2 == 1
+
+
+# ---------------- 此刻所在连续时段的收盘时刻（实盘跟单收盘撤单用）----------------
+from datetime import datetime  # noqa: E402
+
+
+def _close(symbol, text):
+    r = ts.session_close_at(symbol, datetime.strptime(text, '%Y-%m-%d %H:%M:%S'))
+    return r.strftime('%m-%d %H:%M') if r else None
+
+
+def test_close_at_day_session_skips_the_short_break():
+    # 早盘一 09:00-10:15 与早盘二 10:30-11:30 之间的小节休息不算收盘：整段撤于 11:30
+    assert _close('rb2610', '2026-12-07 09:00:00') == '12-07 11:30'
+    assert _close('rb2610', '2026-12-07 10:00:00') == '12-07 11:30'
+    assert _close('rb2610', '2026-12-07 10:30:00') == '12-07 11:30'
+    # 下午 13:30-15:00
+    assert _close('rb2610', '2026-12-07 13:30:00') == '12-07 15:00'
+    assert _close('rb2610', '2026-12-07 14:59:59') == '12-07 15:00'
+
+
+def test_close_at_outside_sessions_is_none():
+    for t in ('2026-12-07 08:00:00',
+              '2026-12-07 12:00:00',                          # 午休：下一段是 13:30，不属于任何连续时段
+              '2026-12-07 15:00:00', '2026-12-07 16:30:00',   # 收盘本身已不在时段内
+              '2026-12-07 20:00:00'):
+        assert _close('rb2610', t) is None, t
+
+
+def test_close_at_short_break_belongs_to_the_surrounding_session():
+    # 10:15-10:30 的小节休息：挂着的单不该在休息开始时撤，要撑到这一整段的收盘 11:30
+    # （休息期间交易所不撮合但委托有效；这里按「连续时段」的口径返回 11:30，而不是 None）
+    assert _close('rb2610', '2026-12-07 10:15:00') == '12-07 11:30'
+    assert _close('rb2610', '2026-12-07 10:20:00') == '12-07 11:30'
+
+
+def test_close_at_night_session_differs_by_product():
+    # 同一刻 22:00：螺纹 23:00 收；铜 次日 01:00 收；黄金 / 白银 次日 02:30 收
+    assert _close('rb2610', '2026-12-07 22:00:00') == '12-07 23:00'
+    assert _close('cu2701', '2026-12-07 22:00:00') == '12-08 01:00'
+    assert _close('au2612', '2026-12-07 22:00:00') == '12-08 02:30'
+    assert _close('ag2702', '2026-12-07 22:00:00') == '12-08 02:30'
+    assert _close('sc2701', '2026-12-07 22:00:00') == '12-08 02:30'
+    # 夜盘开盘：20:59 的集合竞价撮合归入夜盘
+    assert _close('rb2610', '2026-12-07 20:59:30') == '12-07 23:00'
+    assert _close('rb2610', '2026-12-07 21:00:00') == '12-07 23:00'
+
+
+def test_close_at_night_tail_after_midnight_closes_same_calendar_day():
+    # 凌晨 00:30 属于【前一天】开的夜盘，收盘在当天凌晨
+    assert _close('cu2701', '2026-12-08 00:30:00') == '12-08 01:00'
+    assert _close('au2612', '2026-12-08 00:30:00') == '12-08 02:30'
+    assert _close('au2612', '2026-12-08 02:29:59') == '12-08 02:30'
+    assert _close('au2612', '2026-12-08 02:30:00') is None        # 收盘时刻本身已不在时段内
+    assert _close('cu2701', '2026-12-08 01:00:00') is None
+    assert _close('rb2610', '2026-12-08 00:30:00') is None        # 螺纹夜盘 23:00 就收了，凌晨没有交易
+
+
+def test_close_at_products_without_night_session():
+    assert _close('lh2609', '2026-12-07 22:00:00') is None
+    assert _close('lh2609', '2026-12-07 10:00:00') == '12-07 11:30'
+    assert _close('jd2701', '2026-12-07 21:30:00') is None
+
+
+def test_close_at_cffex_index_and_bond_differ():
+    assert _close('IF2612', '2026-12-07 09:30:00') == '12-07 11:30'
+    assert _close('IF2612', '2026-12-07 13:00:00') == '12-07 15:00'
+    assert _close('IF2612', '2026-12-07 15:10:00') is None
+    assert _close('T2703', '2026-12-07 15:10:00') == '12-07 15:15'     # 国债收盘 15:15
+    assert _close('T2703', '2026-12-07 15:15:00') is None
+
+
+def test_close_at_accepts_vt_symbol_and_tz_aware_now():
+    from datetime import timedelta, timezone
+    cn = timezone(timedelta(hours=8))
+    r = ts.session_close_at('ag2702.SHFE', datetime(2026, 12, 7, 22, 0, tzinfo=cn))
+    assert r == datetime(2026, 12, 8, 2, 30, tzinfo=cn)               # 结果保留 now 的时区信息

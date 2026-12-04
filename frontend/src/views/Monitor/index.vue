@@ -144,10 +144,6 @@
               <el-input-number v-model="cfg.strategies.reverse.price_offset_ticks" :min="0" :max="100" :step="1" :precision="0"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
-            <el-form-item label="开仓时限（秒）" class="inline-field">
-              <el-input-number v-model="cfg.strategies.reverse.follow_timeout" :min="30" :max="300" :step="10" :precision="0"
-                               controls-position="right" align="left" :disabled="running" />
-            </el-form-item>
             <el-form-item label="品种白名单">
               <el-select v-model="cfg.strategies.reverse.symbol_whitelist" multiple filterable allow-create default-first-option
                          :disabled="running" placeholder="不选 = 全部品种" style="width: 100%"
@@ -438,7 +434,7 @@ const STRATEGY_DEFS = [
 const defaultStrategies = () => ({
   reverse: {
     enabled: true, size_mode: 'multiple', multiplier: 1, fixed_volume: 1,
-    price_offset_ticks: 2, follow_timeout: 60, symbol_whitelist: []
+    price_offset_ticks: 2, symbol_whitelist: []
   }
 })
 const cfg = reactive({ strategies: defaultStrategies() })

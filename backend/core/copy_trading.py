@@ -5,7 +5,8 @@
 
 数据流：被监控账号（ctp_service 的只读监控会话）产生成交回报 -> on_source_trade()
         -> 入队 -> 工作线程按配置过滤信号并计算手数 / 价格 -> 通过【主会话】发出限价委托
-        -> 追踪委托，超时未成交则撤单（并记录），全部过程写入跟单记录。
+        -> 追踪委托：开仓限价单一直挂着，直到对方平仓或该品种当前交易时段收盘才撤单（并记录），
+           全部过程写入跟单记录。
 
 反向规则：与被监控账号做相反的操作。
   * 对方开多（成交价 P）-> 我开空，限价 = P + 偏移跳数 × 最小变动价位（对方成交价上方）
@@ -20,6 +21,7 @@
     绝不"猜"一个价格或手数去下单。
   * 平仓类信号只平主账号【实际持有】的手数，绝不会因为多平而反向开仓。
   * 同一笔源成交（vt_tradeid）只处理一次。
+  * 开仓单挂着期间不会被遗忘：对方平仓撤、收盘撤、停止跟单撤，三条路都有，不留无人管理的挂单。
 """
 import json
 import math
@@ -29,7 +31,7 @@ import time
 import queue
 import collections
 
-from backend.core import ctp_service, log_store, record_store, settings_store, db, notifier
+from backend.core import ctp_service, log_store, record_store, settings_store, db, notifier, trading_sessions
 
 # 策略登记。每个策略在 config["strategies"][id] 里有自己独立的一份配置：
 #   {"enabled": 开关, ...该策略自己的参数}，策略之间互不共用任何参数（包括品种白名单）。
@@ -68,10 +70,14 @@ REVERSE_DEFAULTS = {
     "fixed_volume": 1,          # fixed 模式的每笔手数
     "price_offset_ticks": 2,    # 开仓限价相对对方成交价的偏移跳数（反向跟单：我开空 +N 跳，我开多 -N 跳）；
                                 # 平仓固定用市价，见 CLOSE_PRICE_MODE
-    "follow_timeout": 60.0,     # 开仓跟单时限（秒，从对方成交算起）：信号到达时已超时则不跟；
-                                # 下单后到该时刻仍未全部成交则撤单。范围 FOLLOW_TIMEOUT_MIN ~ MAX
     "symbol_whitelist": [],     # 品种白名单（合约代码前缀字母，如 ["rb", "ag"]），空 = 全部
 }
+
+# 信号有效期（秒，从对方成交算起，固定值、不可配置）：信号到达时已过期的开仓信号直接丢弃。
+# 防的是掉线重连后回放的当日旧成交、网络严重延迟时用过期价格开仓。
+# 注意它只管「要不要跟」，与「已挂出的开仓单何时撤」无关：开仓单挂出后一直挂着，
+# 直到对方平仓（见 _cancel_pending_opens）或该品种当前交易时段收盘（见 _track / trading_sessions.session_close_at）。
+SIGNAL_MAX_AGE = 60.0
 
 
 def _strategy_defaults(sid):
@@ -86,20 +92,22 @@ def _strategy_defaults(sid):
 DEFAULT_CONFIG = {"strategies": {sid: _strategy_defaults(sid) for sid in STRATEGIES}}
 
 # 平仓一律用市价（用涨跌停价模拟的限价单）：平仓信号不管多久才到，到达即平，
-# 不受跟单时限约束，也不存在“未成交撤单”
+# 不受信号有效期约束，也不存在“未成交撤单”
 CLOSE_PRICE_MODE = "market"
 
 # 开仓偏移跳数的允许范围
 PRICE_OFFSET_TICKS_MIN = 0
 PRICE_OFFSET_TICKS_MAX = 100
 
-# 开仓跟单时限的允许范围（秒）
-FOLLOW_TIMEOUT_MIN = 30.0
-FOLLOW_TIMEOUT_MAX = 300.0
-
 # 平仓单（市价、不撤单）下单后最多追踪多久（秒）；超过就按当前状态写回记录
 _CLOSE_TRACK_SECONDS = 30
 _PNL_RETRY_SECONDS = 2.0     # 平仓单结束后等成交回报入库、重试算平仓盈亏的最长时间
+# 开仓单下单时算不出所在时段的收盘时间（时段表异常 / 下单时恰在休市）的兜底保留时长（秒）。
+# 正常情况用不到：开仓信号来自对方刚成交的操作，下单那一刻必然在某个交易时段内
+_FALLBACK_OPEN_HOLD_SECONDS = 300
+# 收盘撤单：最多发几次、每次间隔多久（秒）。撤单请求可能丢（网络抖动 / 柜台繁忙），发一次不确认不可靠
+_CLOSE_CANCEL_TRIES = 3
+_CLOSE_CANCEL_RETRY_SECONDS = 5.0
 
 
 def _product_of(symbol):
@@ -147,7 +155,7 @@ def _validate_reverse(raw):
     if ticks != int(ticks):
         raise ValueError("偏移跳数必须是整数")
     d["price_offset_ticks"] = int(ticks)
-    d["follow_timeout"] = num("follow_timeout", FOLLOW_TIMEOUT_MIN, FOLLOW_TIMEOUT_MAX)
+    # 旧配置里的 follow_timeout（开仓时限）已废弃：多余字段不报错、不保留，这里不读它
     d["symbol_whitelist"] = normalize_whitelist(raw.get("symbol_whitelist", d["symbol_whitelist"]))
     return d
 
@@ -550,14 +558,46 @@ class CopyEngine:
         _notifier_call(notifier.start_heartbeat)    # 外部心跳：进程崩溃 / 断网 / 关机时靠它兜底（未配置则什么都不做）
         return {"success": True, "message": "跟单已启动"}
 
+    def _cancel_all_pending_opens(self, why):
+        """撤掉所有还挂着的开仓单（跟单停止 / 自动暂停时用）。返回发出了撤单请求的笔数。
+
+        为什么必须撤：开仓单现在是一直挂着的，只有「对方平仓」或「收盘」才撤。停止 / 暂停期间对方的平仓信号不再处理，
+        这些单子若留着，之后一旦成交就会变成没有任何跟单逻辑管理的孤儿仓位（也正是启动前要求空仓所防的情形）。
+        已成交的部分不动（那是真实持仓，需要人工处理）；这里只撤未成交的部分。
+
+        日志区分两种结果：撤单请求已发出的笔数；以及「撤单时委托已经结束」（刚好成交 / 已撤）的笔数——
+        后者没有东西可撤，但若有成交，说明停止的同时多了一笔仓位，提醒人工核对。"""
+        with self._lock:
+            recs = [r for lst in self.pending_opens.values() for r in lst if not r.get("cancel_by_close")]
+            for r in recs:
+                r["cancel_by_stop"] = True          # 让 _track 收尾时写入正确的说明
+        sent_n = ended_n = 0
+        for r in recs:
+            sent = False
+            for oid in r["vt_orderids"]:
+                try:
+                    sent = ctp_service.my_cancel(oid) or sent
+                except Exception as e:  # noqa: BLE001  一笔撤单失败不能挡住其余的
+                    print(f"[Copy] {why}时撤单失败 {oid}: {type(e).__name__}: {e}")
+            if sent:
+                sent_n += 1
+            else:
+                ended_n += 1
+        if sent_n:
+            self.log(f"{why}：已撤销 {sent_n} 笔还没成交的开仓委托", "warn")
+        if ended_n:
+            self.log(f"{why}：另有 {ended_n} 笔开仓委托在撤单时已结束（可能刚好成交），请核对持仓", "warn")
+        return sent_n
+
     def stop(self, reason="用户停止"):
-        """停止跟单：不再处理新的对方成交；已发出的委托仍由各自的追踪线程跟到结束。"""
+        """停止跟单：不再处理新的对方成交，并撤掉还挂着的开仓单；已发出的平仓单仍由各自的追踪线程跟到结束。"""
         with self._lock:
             was = self.running
             self.running = False
             self._stop_evt.set()
         if was:
             self.log(f"跟单已停止：{reason}", "warn")
+            self._cancel_all_pending_opens("跟单已停止")
             _notifier_call(notifier.stop_heartbeat)
             # 用户自己点的「停止」「断开监控账号」不需要短信；其余原因（程序内部触发的停止）要通知
             if reason not in _QUIET_STOP_REASONS:
@@ -621,6 +661,13 @@ class CopyEngine:
                 return
             self.paused_reason = reason
         self.log(f"跟单已自动暂停：{reason}", "error")
+        # 暂停期间对方的平仓信号会被丢弃（见 _handle），「对方平仓就撤」这条路失效，挂着的开仓单只剩收盘才撤，
+        # 而掉线正是最容易错位的时候：先把还没成交的开仓单撤掉，已成交的部分留给人工核对。
+        # 撤单走交易账号；若掉线的正是交易账号，my_cancel 会失败并只记日志，不影响暂停与提醒
+        try:
+            self._cancel_all_pending_opens("跟单已暂停")
+        except Exception as e:  # noqa: BLE001  撤单出问题不能挡住暂停提醒
+            print(f"[Copy] 暂停时撤单异常：{type(e).__name__}: {e}")
         # 掉线 = 可能漏掉对方的成交，仓位随时会错位，必须立刻让人知道。
         # 暂停期间对方的操作不会被补跟，所以短信里明确写「需人工处理」
         _alert(event or notifier.EV_PAUSED, f"跟单已暂停:{reason},请人工核对持仓", key=event or notifier.EV_PAUSED)
@@ -721,13 +768,14 @@ class CopyEngine:
             if cancelled_recs:
                 self._wait_orders_done(cancelled_recs)   # 撤单异步，等结果出来再算持仓，避免按旧持仓平仓
 
-        # ---- 跟单时限（只对开仓）：从对方成交算起，信号到达时已超过时限就不跟，留痕 ----
-        # 平仓信号不管多久才到都立即按市价平，不受时限限制
+        # ---- 信号有效期（只对开仓）：从对方成交算起，信号到达时已超过 SIGNAL_MAX_AGE 秒就不跟，留痕 ----
+        # 防掉线重连后回放的旧成交 / 严重网络延迟时用过期价格开仓。
+        # 平仓信号不管多久才到都立即按市价平，不受限制
         ref_ts = sig["trade_ts"] or sig["recv"]       # 对方成交时刻（没有成交时间就用收到回报的时刻）
         if is_open:
             delay = time.time() - ref_ts
-            if delay > cfg["follow_timeout"]:
-                self._skip(sig, action, f"信号延迟 {delay:.1f}s 超过跟单时限 {cfg['follow_timeout']:g}s，已丢弃",
+            if delay > SIGNAL_MAX_AGE:
+                self._skip(sig, action, f"信号延迟 {delay:.1f}s 超过有效期 {SIGNAL_MAX_AGE:g}s，已丢弃",
                            tag=REVERSE_TAG)
                 return
 
@@ -807,14 +855,27 @@ class CopyEngine:
                                volume=vol, price=price, status=ST_SUBMITTED,
                                message=f"{REVERSE_TAG} {res.get('message', '')}（{note}）", vt_orderids=ids)
         self.log(f"{sig['symbol']} {_ACTION_TEXT[action]} {vol} 手 @ {price:g} 已委托", "info")
-        # 开仓：撤单截止时刻 = 对方成交时刻 + 跟单时限（不是下单时刻 + 时限）。
-        # 平仓是市价，不撤单（deadline 为 None），追踪线程只负责把最终成交结果写回记录
-        deadline = (ref_ts + cfg["follow_timeout"]) if is_open else None
+        # 开仓：限价单一直挂着，不按时间撤；只在两种情况撤——对方平仓（_cancel_pending_opens）、
+        # 该品种当前交易时段收盘（_track 里按 session_close_at 撤）。
+        # 平仓是市价，不撤单，追踪线程只负责把最终成交结果写回记录
+        late_cancel = False
         if is_open:
             with self._lock:
                 self.pending_opens[(vt, action)].append(rec)
-        threading.Thread(target=self._track, args=(rec, ids, deadline, cfg["follow_timeout"]),
-                         daemon=True).start()
+                # 下单（send_limit_order）到登记之间有空档：期间若跟单被停止 / 暂停，stop() / _pause() 收集挂单时
+                # 还看不到这一笔，它就会在「已停止」之后继续挂着。登记完在同一把锁内再看一次状态，
+                # 已停止 / 已暂停就当场撤掉（锁内只做判断，撤单在锁外）
+                if not self.running or self.paused_reason:
+                    rec["cancel_by_stop"] = True
+                    late_cancel = True
+        if late_cancel:
+            for oid in ids:
+                try:
+                    ctp_service.my_cancel(oid)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[Copy] 下单后发现跟单已停止 / 暂停，撤单失败 {oid}: {type(e).__name__}: {e}")
+            self.log(f"{sig['symbol']} 下单时跟单已停止 / 暂停，已撤销刚发出的开仓委托（记录 #{rec['id']}）", "warn")
+        threading.Thread(target=self._track, args=(rec, ids, is_open, sig["symbol"]), daemon=True).start()
 
     # ------------------------------------------------------------------ 对方平仓 -> 撤我方未成交的开仓单
     def _cancel_pending_opens(self, sig, open_action):
@@ -850,52 +911,106 @@ class CopyEngine:
             time.sleep(0.1)
 
     # ------------------------------------------------------------------ 委托追踪
-    def _track(self, rec, ids, deadline, timeout):
-        """等委托结束；到 deadline（绝对时刻）仍未全部成交就撤单。deadline 为 None 表示不撤单。
-        timeout 只用于日志里说明跟单时限是多少秒。"""
+    @staticmethod
+    def _close_deadline(symbol):
+        """这笔开仓单最晚撤单的时刻（epoch 秒）：下单此刻所在连续交易时段的收盘时间，按品种区分
+        （螺纹 23:00 / 有色次日 01:00 / 贵金属原油次日 02:30 / 无夜盘品种只有日盘 / 股指 15:00 / 国债 15:15）。
+
+        此刻不在任何时段内（时段表缺失、或下单时恰在休市）时返回 None，由调用方兜底。"""
+        from datetime import datetime
+        try:
+            end = trading_sessions.session_close_at(symbol, datetime.now())
+        except Exception as e:  # noqa: BLE001  时段表出问题不能挡住下单后的追踪
+            print(f"[Copy] 取交易时段收盘时间失败：{type(e).__name__}: {e}")
+            return None
+        return end.timestamp() if end else None
+
+    def _track(self, rec, ids, is_open, symbol):
+        """等委托结束。
+
+        平仓单（市价）：应当立刻成交，最多追踪 _CLOSE_TRACK_SECONDS 秒，之后按当前状态写回记录，不撤单。
+        开仓单（限价）：一直挂着，只有两种情况撤——
+          1. 对方平仓：由 _cancel_pending_opens 在别的线程里发撤单，这里只负责等它结束；
+          2. 到该品种当前交易时段收盘：这里撤单（收盘前最后一刻必须全部撤掉，不能把委托留到下个时段）。
+        """
         cancelled = False
-        # 平仓（deadline 为 None）是市价单，应当立刻成交；最多追踪这么久，之后按当前状态记录，不无限等
-        give_up_at = None if deadline else time.time() + _CLOSE_TRACK_SECONDS
+        cancel_tries = 0              # 收盘撤单已发出的次数
+        next_cancel_at = 0.0          # 下一次（重）发撤单的时刻
+        close_at = self._close_deadline(symbol) if is_open else None
+        if is_open and close_at is None:
+            # 下单时算不出收盘时间（休市 / 时段表异常）：不能放任单子无限期挂着，兜底给一个较短的期限
+            close_at = time.time() + _FALLBACK_OPEN_HOLD_SECONDS
+            self.log(f"{symbol} 取不到所在交易时段的收盘时间，开仓单最多保留 {_FALLBACK_OPEN_HOLD_SECONDS // 60:g} 分钟", "warn")
+        give_up_at = None if is_open else time.time() + _CLOSE_TRACK_SECONDS
         while True:
             orders = [ctp_service.my_order(i) for i in ids]
             orders = [o for o in orders if o]
             if orders and all(not o["active"] for o in orders):
                 break
-            if deadline and time.time() >= deadline and not cancelled:
+            now = time.time()
+            if close_at and now >= close_at and cancel_tries < _CLOSE_CANCEL_TRIES and now >= next_cancel_at:
+                # 收盘撤单：发出后委托还活跃（撤单请求丢了 / 柜台繁忙）就隔几秒再发，最多 _CLOSE_CANCEL_TRIES 次
                 for i in ids:
-                    ctp_service.my_cancel(i)
+                    try:
+                        ctp_service.my_cancel(i)
+                    except Exception as e:  # noqa: BLE001  一次撤单异常不能让追踪线程退出
+                        print(f"[Copy] 收盘撤单失败 {i}: {type(e).__name__}: {e}")
+                cancel_tries += 1
+                next_cancel_at = now + _CLOSE_CANCEL_RETRY_SECONDS
+                if not cancelled:
+                    self.log(f"{rec['symbol']} 已到本交易时段收盘时间 {time.strftime('%H:%M', time.localtime(close_at))}，"
+                             f"开仓单仍未全部成交，已撤单", "warn")
+                else:
+                    self.log(f"{rec['symbol']} 收盘撤单后委托仍未结束，第 {cancel_tries} 次重发撤单", "warn")
                 cancelled = True
-                self.log(f"{rec['symbol']} 已到跟单时限 {timeout:g}s（从对方成交算起）仍未全部成交，已撤单", "warn")
-            if give_up_at and time.time() >= give_up_at:
+            if give_up_at and now >= give_up_at:
                 break
-            if cancelled and time.time() > deadline + 10:
-                break   # 撤单后 10 秒还没结束，不再死等，用当前状态记录
+            if cancel_tries >= _CLOSE_CANCEL_TRIES and now >= next_cancel_at:
+                break   # 撤单已重发到上限、又等了一轮仍没结束：不再死等，下面按真实状态记录并告警
             time.sleep(0.3)
 
         orders = [ctp_service.my_order(i) for i in ids]
         orders = [o for o in orders if o]
         traded = sum(o["traded"] for o in orders)
+        still_active = any(o["active"] for o in orders)
+        if cancelled and still_active:
+            # 重试后委托仍挂在柜台：如实记录，不能写成「已撤单」，并提醒人工处理——
+            # 否则这张单子会跨过收盘留到下个时段，开盘后可能成交成无人管理的仓位
+            self.log(f"{rec['symbol']} 收盘撤单重试 {cancel_tries} 次后委托仍未结束，请立即手动撤单", "error")
+            _alert(notifier.EV_ERROR, f"{rec['symbol']}收盘撤单失败,委托仍挂着,请立即手动撤单",
+                   key=f"cancel_fail_{rec['id']}")
         with self._lock:
             # 委托已结束，不再是“待撤”的开仓单
             for lst in self.pending_opens.values():
                 if rec in lst:
                     lst.remove(rec)
             by_close = rec.get("cancel_by_close", False)
+            by_stop = rec.get("cancel_by_stop", False)
             rec["traded"] = traded
             if traded >= rec["volume"]:
                 rec["status"] = ST_FILLED
             elif traded > 0:
-                rec["status"] = ST_PARTIAL if not (cancelled or by_close) else ST_CANCELLED
+                rec["status"] = ST_PARTIAL if not (cancelled or by_close or by_stop) else ST_CANCELLED
                 if by_close:
                     rec["message"] += f"；对方已平仓，成交 {traded:g}/{rec['volume']} 手后撤销剩余"
+                elif by_stop:
+                    rec["message"] += f"；跟单已停止 / 暂停，成交 {traded:g}/{rec['volume']} 手后撤销剩余"
                 elif cancelled:
-                    rec["message"] += f"；成交 {traded:g}/{rec['volume']} 手后撤单"
+                    rec["message"] += f"；成交 {traded:g}/{rec['volume']} 手后收盘撤单"
             elif any(o["status"] == "已拒绝" for o in orders):
                 rec["status"] = ST_REJECTED
+            elif cancelled and still_active:
+                # 收盘撤单重试后委托仍挂在柜台：不能写成「已撤单」，保持「已委托」并写明，等人工处理
+                rec["status"] = ST_SUBMITTED
+                rec["message"] += "；收盘撤单未成功，委托仍挂着，请手动撤单"
             else:
                 rec["status"] = ST_CANCELLED
                 if by_close:
                     rec["message"] += "；对方已平仓，撤单且不再跟单"
+                elif by_stop:
+                    rec["message"] += "；跟单已停止 / 暂停，已撤单"
+                elif cancelled:
+                    rec["message"] += "；到收盘时间仍未成交，已撤单"
         # 平仓盈亏：只有平仓单、且有成交才有；开仓单 / 算不出来保持 None（界面显示 -）
         if rec["action"].startswith("close") and traded > 0:
             # 委托状态（已全成）和成交回报是两条独立的推送，成交回报可能晚到一点：算不出时短暂重试，最多等 2 秒。

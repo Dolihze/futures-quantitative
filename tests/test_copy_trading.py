@@ -123,13 +123,6 @@ def make_engine(fake, **overrides):
     return e
 
 
-def set_follow_timeout(e, seconds):
-    """直接改运行中引擎的跟单时限：配置校验要求 30~300 秒，测试想用几秒的小值就得绕过校验。"""
-    with e._lock:
-        rev = {**e.config["strategies"]["reverse"], "follow_timeout": seconds}
-        e.config = {"strategies": {**e.config["strategies"], "reverse": rev}}
-
-
 def trade(tid="T1", symbol="rb2610", offset="开", direction="多", volume=2, price=3500.0, ts=None):
     off = types.SimpleNamespace(value=offset)
     dr = types.SimpleNamespace(value=direction)
@@ -236,12 +229,11 @@ def test_validate_config():
     for bad in (-1, 101, 1.5, "abc", float("nan")):
         assert ct.validate_config(rev_cfg(price_offset_ticks=bad))[1], bad
     assert "price_mode" not in rev_of(ct.validate_config(rev_cfg(price_mode="last"))[0])    # 旧字段被忽略
-    # 跟单时限：只允许 30~300 秒（不支持 0），默认 60
-    assert rev_of(ct.validate_config({})[0])["follow_timeout"] == 60
-    for ok in (30, 60, 300, "45"):
-        assert ct.validate_config(rev_cfg(follow_timeout=ok))[1] == ""
-    for bad in (0, 29.9, 301, -1, "abc", float("nan")):
-        assert ct.validate_config(rev_cfg(follow_timeout=bad))[1], bad
+    # 开仓时限已取消（开仓单一直挂着，信号有效期是固定常量）：旧配置里的 follow_timeout 不报错、也不保留
+    assert "follow_timeout" not in rev_of(ct.validate_config({})[0])
+    for v in (30, 60, 300, 0, -1, "abc"):
+        cfg2, err2 = ct.validate_config(rev_cfg(follow_timeout=v))
+        assert err2 == "" and "follow_timeout" not in rev_of(cfg2), v
     cfg, _ = ct.validate_config(rev_cfg(symbol_whitelist="RB, ag，  cu"))
     assert rev_of(cfg)["symbol_whitelist"] == ["ag", "cu", "rb"]
     assert "simulate" not in rev_of(ct.validate_config(rev_cfg(simulate=True))[0])   # 模拟模式已移除，旧字段被忽略
@@ -254,7 +246,8 @@ def test_legacy_flat_config_migrates_into_reverse():
     assert not err
     r = rev_of(cfg)
     assert (r["multiplier"], r["size_mode"], r["fixed_volume"]) == (2, "fixed", 3)
-    assert (r["price_offset_ticks"], r["follow_timeout"], r["symbol_whitelist"]) == (5, 120, ["ag", "rb"])
+    assert (r["price_offset_ticks"], r["symbol_whitelist"]) == (5, ["ag", "rb"])
+    assert "follow_timeout" not in r                      # 旧版的开仓时限迁移时丢弃
     assert r["enabled"] is True
     assert set(cfg["strategies"]) == {"reverse"}
 
@@ -416,7 +409,7 @@ def test_source_open_long_is_reversed_to_open_short_above(fake):
     e = make_engine(fake)
     feed(e, offset="开", direction="多", volume=2, price=4000.0)
     assert fake.sent == [("rb2610.SHFE", "open_short", 4002.0, 2)]      # 对方成交价上方 2 跳
-    assert e.get_records()[0]["status"] == ct.ST_FILLED
+    assert wait_final(e)["status"] == ct.ST_FILLED                      # 追踪线程在后台收尾，要等它
     e.stop()
 
 
@@ -647,29 +640,31 @@ def test_whitelist(fake):
     e.stop()
 
 
-def test_open_signal_later_than_follow_timeout_is_dropped(fake):
-    e = make_engine(fake, follow_timeout=60)
+def test_open_signal_older_than_signal_max_age_is_dropped(fake):
+    """信号有效期是固定 60 秒：晚到的开仓信号不跟（防掉线重连后回放的旧成交 / 过期价格开仓），要留痕。"""
+    assert ct.SIGNAL_MAX_AGE == 60
+    e = make_engine(fake)
     old = datetime.datetime.now() - datetime.timedelta(seconds=90)      # 对方 90 秒前成交，信号才到
     feed(e, tid="D1", ts=old)
     assert fake.sent == []
-    r = e.get_records()[0]                                              # 要留痕
-    assert r["status"] == ct.ST_SKIPPED and "跟单时限" in r["message"]
+    r = e.get_records()[0]
+    assert r["status"] == ct.ST_SKIPPED and "有效期" in r["message"]
     e.stop()
 
 
-def test_open_signal_within_follow_timeout_is_followed(fake):
-    e = make_engine(fake, follow_timeout=60)
+def test_open_signal_within_signal_max_age_is_followed(fake):
+    e = make_engine(fake)
     feed(e, tid="D2", ts=datetime.datetime.now() - datetime.timedelta(seconds=40))
     assert len(fake.sent) == 1
     e.stop()
 
 
-def test_close_signal_ignores_follow_timeout_and_uses_market_price(fake):
+def test_close_signal_ignores_signal_max_age_and_uses_market_price(fake):
     prices = []
     fake.follow_price = lambda vt, action, mode: (prices.append((action, mode)) or (3600.0, ""))
     ct.ctp_service.follow_price = fake.follow_price
     fake.positions[("rb2610.SHFE", "空")] = (3, 0)
-    e = make_engine(fake, follow_timeout=30)
+    e = make_engine(fake)
     old = datetime.datetime.now() - datetime.timedelta(seconds=600)     # 平仓信号晚到 10 分钟
     feed(e, tid="C9", offset="平", direction="空", volume=2, ts=old)     # 对方卖出平多 -> 我买入平空
     assert len(fake.sent) == 1 and fake.sent[0][1] == "close_short"     # 照常平
@@ -809,44 +804,299 @@ def test_rejected_order_recorded(fake):
     e.stop()
 
 
-def test_timeout_cancels_unfilled_order(fake):
+def _pending_send(fake):
+    """下单后委托一直挂着（未成交），返回其 vt_orderid。"""
     def slow_send(vt, action, price, volume):
         fake.sent.append((vt, action, price, volume))
         fake.orders["CTP.S"] = {"vt_orderid": "CTP.S", "active": True, "traded": 0, "status": "未成交"}
         return {"success": True, "message": "委托已提交", "vt_orderids": ["CTP.S"]}
     fake.send_limit_order = slow_send
     ct.ctp_service.send_limit_order = slow_send
+
+
+def _close_at(monkeypatch, seconds_from_now):
+    """让「本交易时段的收盘时间」是此刻之后 N 秒（None = 取不到）。"""
+    monkeypatch.setattr(
+        ct.CopyEngine, "_close_deadline",
+        staticmethod(lambda symbol: None if seconds_from_now is None else time.time() + seconds_from_now))
+
+
+def _wait_not_submitted(e, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end and e.get_records()[0]["status"] == ct.ST_SUBMITTED:
+        time.sleep(0.05)
+    return e.get_records()[0]
+
+
+def test_open_order_stays_pending_long_after_the_old_one_minute_limit(fake, monkeypatch):
+    """新规则的核心：开仓单不再按时间撤。收盘还远，挂多久都不撤。"""
+    _pending_send(fake)
+    _close_at(monkeypatch, 3600)                  # 一小时后才收盘
     e = make_engine(fake)
-    set_follow_timeout(e, 0.5)                    # 对方成交后 0.5 秒还没成交就撤
     feed(e)
-    deadline = time.time() + 5
-    while time.time() < deadline and e.get_records()[0]["status"] == ct.ST_SUBMITTED:
-        time.sleep(0.1)
-    assert fake.cancelled == ["CTP.S"]
-    assert e.get_records()[0]["status"] == ct.ST_CANCELLED
+    time.sleep(1.5)                               # 远超过任何「几秒」级别的旧时限
+    assert fake.cancelled == []
+    assert e.get_records()[0]["status"] == ct.ST_SUBMITTED
     e.stop()
 
 
-def test_cancel_deadline_counts_from_source_trade_not_from_order_time(fake):
-    """对方成交已过去一段时间，下单后只剩余下的时间可等：撤单截止 = 对方成交时刻 + 时限。"""
-    def slow_send(vt, action, price, volume):
+def test_open_order_is_cancelled_at_session_close(fake, monkeypatch):
+    _pending_send(fake)
+    _close_at(monkeypatch, 0.5)                   # 0.5 秒后收盘
+    e = make_engine(fake)
+    feed(e)
+    r = _wait_not_submitted(e)
+    assert fake.cancelled == ["CTP.S"]
+    assert r["status"] == ct.ST_CANCELLED and "收盘" in r["message"]
+    assert any("收盘时间" in l["msg"] for l in e.get_logs())
+    e.stop()
+
+
+def test_open_order_filled_before_close_is_not_cancelled(fake, monkeypatch):
+    _pending_send(fake)
+    _close_at(monkeypatch, 3600)
+    e = make_engine(fake)
+    feed(e)
+    fake.orders["CTP.S"].update(active=False, traded=2, status="全部成交")
+    r = _wait_not_submitted(e)
+    assert r["status"] == ct.ST_FILLED and fake.cancelled == []
+    e.stop()
+
+
+def test_partially_filled_open_order_cancelled_at_close_keeps_filled_part(fake, monkeypatch):
+    _pending_send(fake)
+    _close_at(monkeypatch, 0.5)
+    e = make_engine(fake)
+    feed(e)
+    fake.orders["CTP.S"]["traded"] = 1            # 2 手只成交了 1 手
+    # 撤单后委托结束（fake 的 my_cancel 只记录，这里手动让它变成非活跃）
+    orig_cancel = fake.my_cancel
+    fake.my_cancel = lambda oid: (orig_cancel(oid), fake.orders[oid].update(active=False))[0]
+    ct.ctp_service.my_cancel = fake.my_cancel
+    r = _wait_not_submitted(e)
+    assert r["traded"] == 1 and r["status"] == ct.ST_CANCELLED and "收盘撤单" in r["message"]
+    e.stop()
+
+
+def test_open_order_without_known_close_time_falls_back_instead_of_hanging_forever(fake, monkeypatch):
+    """下单时算不出收盘时间（时段表异常 / 休市）：不能让单子无限期挂着，兜底一个有限的保留时长。"""
+    _pending_send(fake)
+    _close_at(monkeypatch, None)
+    monkeypatch.setattr(ct, "_FALLBACK_OPEN_HOLD_SECONDS", 0.5)
+    e = make_engine(fake)
+    feed(e)
+    r = _wait_not_submitted(e)
+    assert fake.cancelled == ["CTP.S"] and r["status"] == ct.ST_CANCELLED
+    assert any("取不到所在交易时段" in l["msg"] for l in e.get_logs())
+    e.stop()
+
+
+def test_close_deadline_uses_the_products_own_session_end(monkeypatch):
+    """差异化撤单：同一时刻下的单，不同品种取各自的收盘时间（夜盘 23:00 / 01:00 / 02:30、日盘 15:00 …）。"""
+    from datetime import datetime as real_dt
+
+    class FakeDT(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return real_dt(2026, 12, 7, 22, 0, 0)       # 周一夜盘 22:00
+    import datetime as dtmod
+    monkeypatch.setattr(dtmod, "datetime", FakeDT)
+
+    def hm(symbol):
+        t = ct.CopyEngine._close_deadline(symbol)
+        return None if t is None else real_dt.fromtimestamp(t).strftime("%d %H:%M")
+
+    assert hm("rb2610") == "07 23:00"
+    assert hm("cu2701") == "08 01:00"
+    assert hm("au2612") == "08 02:30"
+    assert hm("ag2702") == "08 02:30"
+    assert hm("lh2609") is None                         # 生猪没有夜盘：夜里不在任何时段内
+
+
+def test_close_deadline_never_raises_when_session_table_breaks(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("table broken")
+    monkeypatch.setattr(ct.trading_sessions, "session_close_at", boom)
+    assert ct.CopyEngine._close_deadline("rb2610") is None
+
+
+def test_stop_cancels_pending_open_orders(fake, monkeypatch):
+    """停止跟单：还挂着的开仓单必须撤掉，否则之后成交就是没人管的孤儿仓位。"""
+    _pending_send(fake)
+    _close_at(monkeypatch, 3600)
+    e = make_engine(fake)
+    feed(e)
+    assert fake.cancelled == []
+    e.stop()
+    assert fake.cancelled == ["CTP.S"]
+    assert any("跟单已停止：已撤销 1 笔" in l["msg"] for l in e.get_logs())
+
+
+def test_stop_marks_cancelled_open_record_with_stop_reason(fake, monkeypatch):
+    _pending_send(fake)
+    _close_at(monkeypatch, 3600)
+    orig_cancel = fake.my_cancel
+    fake.my_cancel = lambda oid: (orig_cancel(oid), fake.orders[oid].update(active=False))[0]
+    ct.ctp_service.my_cancel = fake.my_cancel
+    e = make_engine(fake)
+    feed(e)
+    e.stop()
+    r = _wait_not_submitted(e)
+    assert r["status"] == ct.ST_CANCELLED and "跟单已停止" in r["message"]
+
+
+def test_pause_cancels_pending_open_orders(fake, monkeypatch):
+    """自动暂停（掉线）：暂停期间对方的平仓信号会被丢弃，「对方平仓就撤」失效，所以暂停时就要把挂单撤掉。"""
+    _pending_send(fake)
+    _close_at(monkeypatch, 3600)
+    e = make_engine(fake)
+    feed(e)
+    assert fake.cancelled == []
+    e._pause("被监控账号连接已断开")
+    assert fake.cancelled == ["CTP.S"]
+    assert any("跟单已暂停：已撤销 1 笔" in l["msg"] for l in e.get_logs())
+    e.stop()
+
+
+def test_pause_with_nothing_pending_is_a_noop(fake):
+    e = make_engine(fake)
+    e._pause("x")
+    assert fake.cancelled == [] and e.paused_reason == "x"
+    e.stop()
+
+
+def test_pause_cancel_failure_does_not_block_pause_or_alert(fake, monkeypatch):
+    """掉线的恰好是交易账号时撤单会失败：暂停和提醒短信照常走。"""
+    _pending_send(fake)
+    _close_at(monkeypatch, 3600)
+    alerts = []
+    monkeypatch.setattr(ct.notifier, "alert", lambda event, text, key=None, force=False: alerts.append(event) or True)
+
+    def boom(oid):
+        raise RuntimeError("交易账号已断开")
+    fake.my_cancel = boom
+    ct.ctp_service.my_cancel = boom
+    e = make_engine(fake)
+    feed(e)
+    e._pause("当前交易账号连接已断开", ct.notifier.EV_TRADE_DOWN)
+    assert e.paused_reason and alerts == [ct.notifier.EV_TRADE_DOWN]
+    e.stop()
+
+
+def test_order_placed_while_stopping_is_cancelled_on_the_spot(fake, monkeypatch):
+    """下单到登记挂单之间的空档里跟单被停止：stop() 收集挂单时看不到这一笔，下单方登记后必须自己撤掉。"""
+    _close_at(monkeypatch, 3600)
+    e = make_engine(fake)
+
+    def send_then_stop(vt, action, price, volume):
         fake.sent.append((vt, action, price, volume))
         fake.orders["CTP.S"] = {"vt_orderid": "CTP.S", "active": True, "traded": 0, "status": "未成交"}
+        e.stop("用户停止")                                   # 恰好在「已下单、还没登记」这个空档里停止
         return {"success": True, "message": "委托已提交", "vt_orderids": ["CTP.S"]}
-    fake.send_limit_order = slow_send
-    ct.ctp_service.send_limit_order = slow_send
-    e = make_engine(fake)
-    set_follow_timeout(e, 2.0)
-    t0 = time.time()
-    # 对方 1.2 秒前成交：如果从下单时刻算要等 2 秒，从对方成交算只需再等约 0.8 秒
-    feed(e, ts=datetime.datetime.now() - datetime.timedelta(seconds=1.2))
-    deadline = time.time() + 5
-    while time.time() < deadline and e.get_records()[0]["status"] == ct.ST_SUBMITTED:
-        time.sleep(0.05)
-    elapsed = time.time() - t0
-    e.stop()          # 必须收尾：不停的话看门狗线程会一直活着，之后读到别的测试换上的假连接状态，往全局日志库里写「已自动暂停」，污染其它用例
+    fake.send_limit_order = send_then_stop
+    ct.ctp_service.send_limit_order = send_then_stop
+    feed(e)
     assert fake.cancelled == ["CTP.S"]
-    assert elapsed < 1.9, elapsed                 # 明显早于“下单时刻 + 2 秒”
+    assert any("下单时跟单已停止" in l["msg"] for l in e.get_logs())
+
+
+def test_order_placed_while_paused_is_cancelled_on_the_spot(fake, monkeypatch):
+    _close_at(monkeypatch, 3600)
+    e = make_engine(fake)
+
+    def send_then_pause(vt, action, price, volume):
+        fake.sent.append((vt, action, price, volume))
+        fake.orders["CTP.S"] = {"vt_orderid": "CTP.S", "active": True, "traded": 0, "status": "未成交"}
+        e._pause("被监控账号连接已断开")
+        return {"success": True, "message": "委托已提交", "vt_orderids": ["CTP.S"]}
+    fake.send_limit_order = send_then_pause
+    ct.ctp_service.send_limit_order = send_then_pause
+    feed(e)
+    assert fake.cancelled == ["CTP.S"]
+    e.stop()
+
+
+def test_cancel_log_distinguishes_already_ended_orders(fake, monkeypatch):
+    """撤单时委托刚好已结束（成交）：没有东西可撤，但要提醒核对持仓，不能悄悄吞掉。"""
+    _pending_send(fake)
+    _close_at(monkeypatch, 3600)
+    e = make_engine(fake)
+    feed(e)
+    fake.orders["CTP.S"].update(active=False, traded=2, status="全部成交")   # 撤单前一瞬间成交了
+
+    def real_like_cancel(oid):
+        # 与真实 ctp_service.my_cancel 一致：委托已不活跃就没有撤单请求可发，返回 False
+        fake.cancelled.append(oid)
+        o = fake.orders.get(oid)
+        return bool(o and o["active"])
+    fake.my_cancel = real_like_cancel
+    ct.ctp_service.my_cancel = real_like_cancel
+    e.stop()
+    assert any("撤单时已结束" in l["msg"] and "核对持仓" in l["msg"] for l in e.get_logs())
+    assert not any("已撤销" in l["msg"] and "笔还没成交" in l["msg"] for l in e.get_logs())   # 没有东西被撤，不能报「已撤销」
+
+
+def test_close_cancel_is_retried_until_the_order_ends(fake, monkeypatch):
+    """收盘撤单请求丢了一次：隔几秒重发，直到委托结束，最终记为已撤单。"""
+    _pending_send(fake)
+    _close_at(monkeypatch, 0.3)
+    monkeypatch.setattr(ct, "_CLOSE_CANCEL_RETRY_SECONDS", 0.3)
+    calls = []
+
+    def flaky_cancel(oid):
+        calls.append(oid)
+        if len(calls) >= 2:                                  # 第一次「丢了」，第二次才真正撤掉
+            fake.orders[oid].update(active=False, status="已撤销")
+        return True
+    fake.my_cancel = flaky_cancel
+    ct.ctp_service.my_cancel = flaky_cancel
+    e = make_engine(fake)
+    feed(e)
+    r = _wait_not_submitted(e, timeout=8)
+    assert len(calls) == 2
+    assert r["status"] == ct.ST_CANCELLED and "收盘" in r["message"]
+    assert any("重发撤单" in l["msg"] for l in e.get_logs())
+    e.stop()
+
+
+def test_close_cancel_giving_up_is_loud_and_not_recorded_as_cancelled(fake, monkeypatch):
+    """撤单重发到上限委托仍活跃：不能写成「已撤单」，要报错并发提醒，让人工去撤。"""
+    _pending_send(fake)
+    _close_at(monkeypatch, 0.2)
+    monkeypatch.setattr(ct, "_CLOSE_CANCEL_RETRY_SECONDS", 0.2)
+    monkeypatch.setattr(ct, "_CLOSE_CANCEL_TRIES", 2)
+    alerts = []
+    monkeypatch.setattr(ct.notifier, "alert", lambda event, text, key=None, force=False: alerts.append((event, text)) or True)
+    calls = []
+    fake.my_cancel = lambda oid: calls.append(oid) or True  # 撤单请求发出了，但委托始终没结束
+    ct.ctp_service.my_cancel = fake.my_cancel
+    e = make_engine(fake)
+    feed(e)
+    end = time.time() + 8
+    while time.time() < end and not any("请立即手动撤单" in l["msg"] for l in e.get_logs()):
+        time.sleep(0.1)
+    time.sleep(0.3)
+    assert len(calls) == 2                                   # 只重发到上限，不无限重试
+    r = e.get_records()[0]
+    assert r["status"] == ct.ST_SUBMITTED and "手动撤单" in r["message"]      # 如实：仍挂着
+    assert any(a[0] == ct.notifier.EV_ERROR and "手动撤单" in a[1] for a in alerts)
+    e.stop()
+
+
+def test_stop_without_pending_orders_cancels_nothing(fake):
+    e = make_engine(fake)
+    e.stop()
+    assert fake.cancelled == []
+
+
+def test_stop_does_not_touch_close_orders(fake):
+    """平仓单是市价、不属于挂单：停止跟单时不撤。"""
+    _pending_send(fake)
+    fake.positions[("rb2610.SHFE", "空")] = (3, 0)
+    e = make_engine(fake)
+    feed(e, tid="C1", offset="平", direction="空", volume=1)
+    e.stop()
+    assert fake.cancelled == []
 
 
 def test_close_order_is_never_cancelled(fake):
@@ -858,9 +1108,8 @@ def test_close_order_is_never_cancelled(fake):
     ct.ctp_service.send_limit_order = slow_send
     fake.positions[("rb2610.SHFE", "空")] = (3, 0)
     e = make_engine(fake)
-    set_follow_timeout(e, 0.3)
     feed(e, tid="C1", offset="平", direction="空", volume=1)
-    time.sleep(1.0)                               # 远超过时限
+    time.sleep(1.0)
     assert fake.cancelled == []                   # 平仓不撤单
     fake.orders["CTP.S"].update(active=False, traded=1, status="全部成交")
     deadline = time.time() + 3
@@ -969,7 +1218,7 @@ def cfg_dir(tmp_path):
 
 def test_config_persists_across_restart(fake, cfg_dir):
     e = make_engine(fake, size_mode="fixed", fixed_volume=3, price_offset_ticks=5,
-                    follow_timeout=120, symbol_whitelist="rb,ag")
+                    symbol_whitelist="rb,ag")
     e.stop()
     assert ct.settings_store.has(ct.settings_store.KEY_COPY_CONFIG)    # 配置存进了设置库
     assert not os.path.exists(ct.config_path())                        # 不再写旧版 JSON 文件
@@ -978,7 +1227,7 @@ def test_config_persists_across_restart(fake, cfg_dir):
     e2.load_saved_config()
     r = rev_of(e2.config)
     assert r["size_mode"] == "fixed" and r["fixed_volume"] == 3
-    assert r["price_offset_ticks"] == 5 and r["follow_timeout"] == 120
+    assert r["price_offset_ticks"] == 5
     assert r["symbol_whitelist"] == ["ag", "rb"]
 
 
@@ -1125,6 +1374,8 @@ def test_records_are_persisted_with_full_timestamp(fake):
     from backend.core import record_store
     e = make_engine(fake)
     feed(e, offset="开", direction="多", volume=2, price=4000.0)
+    wait_final(e)                                                   # 追踪线程在后台收尾并写回库
+    time.sleep(0.2)
     (saved,) = record_store.recent(10)
     assert saved["symbol"] == "rb2610" and saved["status"] == ct.ST_FILLED and saved["traded"] == 2
     assert saved["day"] == time.strftime("%Y-%m-%d") and saved["ts"] > 0
@@ -1141,12 +1392,12 @@ def test_skipped_signal_is_persisted(fake):
     e.stop()
 
 
-def test_final_status_change_is_written_back_to_database(fake):
-    """已委托 -> 超时撤单：数据库里的状态也要跟着变，不能停在「已委托」。"""
+def test_final_status_change_is_written_back_to_database(fake, monkeypatch):
+    """已委托 -> 收盘撤单：数据库里的状态也要跟着变，不能停在「已委托」。"""
     from backend.core import record_store
     _slow_send(fake)
+    _close_at(monkeypatch, 0.5)
     e = make_engine(fake)
-    set_follow_timeout(e, 0.5)
     feed(e)
     assert record_store.recent(1)[0]["status"] == ct.ST_SUBMITTED   # 刚下单时是已委托
     deadline = time.time() + 5
@@ -1208,6 +1459,7 @@ def test_database_failure_does_not_break_following(fake, monkeypatch):
     feed(e, tid="A")
     feed(e, tid="B")
     assert len(fake.sent) == 2
+    wait_final(e)                                   # 追踪线程在后台收尾
     recs = e.get_records()
     assert [r["id"] for r in recs] == [2, 1] and recs[0]["status"] == ct.ST_FILLED
     e.stop()

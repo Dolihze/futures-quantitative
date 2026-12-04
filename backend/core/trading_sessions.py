@@ -280,6 +280,52 @@ def round_plan(symbol):
     return plan
 
 
+def _continuous_sessions(symbol):
+    """合并小节休息之后的连续时段 [(开盘分钟, 收盘分钟(夜盘跨零点 > 1440))]，同 round_plan 的口径。"""
+    merged = []
+    for s in get_template(symbol)['sessions']:
+        night = s['key'] == 'night'
+        if merged and not night and not merged[-1][2] and s['start'] - merged[-1][1] <= ROUND_GAP_MINUTES:
+            merged[-1][1] = s['end']
+        else:
+            merged.append([s['start'], s['end'], night])
+    return [(a, b) for a, b, _ in merged]
+
+
+def session_close_at(symbol, now):
+    """此刻（北京时间 datetime，naive 或带时区均按其墙上时间）所在【连续交易时段】的收盘时刻。
+
+    返回 datetime（和 now 同一时区信息）；此刻不在任何连续时段内返回 None。
+
+    用途：实盘跟单挂着的开仓单最晚要在收盘时撤掉。各品种差异全部来自时段表：
+      * 小节休息（10:15 - 10:30）不算收盘：09:00 下的单撤于 11:30，不是 10:15；休息期间本身也算在这一整段里，
+        返回 11:30（委托在休息期间仍然有效）；午休（11:30 - 13:30）才是真正的收盘；
+      * 夜盘按品种 23:00 / 01:00 / 02:30 收，凌晨 00:00 - 02:30 的尾段属于前一天开的夜盘，收盘在【当天】凌晨；
+      * 中金所股指 15:00、国债 15:15；没有夜盘的品种夜里返回 None。
+    边界：[开盘, 收盘) —— 收盘时刻本身已不在时段内；开盘前 AUCTION_MINUTES 分钟（夜盘 20:59、日盘首段 08:59）
+    的集合竞价撮合算在随后开盘的时段内。比较精确到秒。
+
+    局限：只看时钟，【不识别周末 / 节假日】（时段表本身不含日历）。例如周日凌晨对贵金属仍会返回 02:30，
+    节前最后一晚不开夜盘时也会返回 23:00。实盘跟单调用它时，开仓信号来自对方刚成交的操作，下单那一刻对方的账户
+    必然正在交易，所以不会在休市日触发；需要日历判断的调用方请另行结合 calendar_service。"""
+    from datetime import timedelta
+    minute = now.hour * 60 + now.minute + now.second / 60
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    sessions = get_template(symbol)['sessions']
+    # 开盘前的集合竞价只对夜盘开头和日盘第一段生效（和 session_index 一致）
+    auction_starts = {s['start'] for s in sessions if s['key'] == 'night'}
+    day_starts = [s['start'] for s in sessions if s['key'] != 'night']
+    if day_starts:
+        auction_starts.add(min(day_starts))
+    for start, end in _continuous_sessions(symbol):
+        lead = AUCTION_MINUTES if start in auction_starts else 0
+        # 同一个时段在「今天」和「昨天开的」（夜盘尾段，end > 1440）两种日历位置上各试一次
+        for shift in (0, 1440):
+            if start - lead <= minute + shift < end:
+                return midnight + timedelta(minutes=end - shift)
+    return None
+
+
 def close_times(symbol):
     """品种每天的收盘平仓时点 [(hh, mm)]，按一天里的先后排列（夜盘跨零点的收盘排在凌晨，如 02:30）。
 
