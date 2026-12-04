@@ -1,5 +1,5 @@
 {
-  "productName": "期货量化交易系统",
+  "productName": "缘码期货量化交易系统",
   "version": "1.0.0",
   "identifier": "com.futures-quantitative.app",
   "build": {
@@ -25,7 +25,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "期货量化交易系统",
+        "title": "缘码期货量化交易系统",
         "label": "main",
         "width": 1500,
         "height": 950,

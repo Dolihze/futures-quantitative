@@ -58,7 +58,7 @@
 /* Logo 区域 */
 .logo-area {
   text-align: center;
-  margin-bottom: 32px;
+  margin-bottom: 40px;     /* 原来标题下还有一行英文副标题（约 19px），去掉后把标题到登录卡片的距离补回一部分 */
 }
 
 .logo-icon {
@@ -83,13 +83,6 @@
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: 2px;
-}
-
-.logo-subtitle {
-  font-size: 13px;
-  color: var(--text-muted);
-  margin-top: 6px;
-  letter-spacing: 1px;
 }
 
 /* 登录卡片 */
@@ -147,18 +140,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 24px;
-}
-
-.forgot-link {
-  font-size: 13px;
-  color: var(--primary);
-  text-decoration: none;
-  transition: color 0.2s;
-}
-
-.forgot-link:hover {
-  color: var(--primary-light);
+  margin-bottom: 16px;
+  padding-left: 5px;       /* 勾选框连同文字整体右移 5px */
 }
 
 /* 登录按钮 */
@@ -266,6 +249,12 @@
   font-size: 12px;
   line-height: 1.4;
   padding-top: 0;
+}
+
+/* 交易密码（登录按钮前的最后一个输入框）下方收紧：下面紧跟「记住账号密码」，不需要像前两行那样留大间距。
+   校验提示语是绝对定位在输入框下面的，20px 仍放得下一行 12px 的提示（约 17px） */
+:deep(.el-form-item:has(.custom-input input[type="password"])) {
+  margin-bottom: 20px;
 }
 
 /* 登录按钮所在的表单项不需要额外下边距 */

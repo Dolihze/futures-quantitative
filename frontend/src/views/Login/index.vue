@@ -26,8 +26,7 @@
             <path d="M3 20h18M3 20l4-8 4 4 4-10 4 6" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
           </svg>
         </div>
-        <div class="logo-title">期货量化交易系统</div>
-        <div class="logo-subtitle">Futures Quantitative Trading</div>
+        <div class="logo-title">缘码期货量化交易系统</div>
       </div>
 
       <!-- 登录卡片 -->
@@ -134,12 +133,11 @@
             </div>
           </el-form-item>
 
-          <!-- 记住密码 & 忘记密码 -->
+          <!-- 记住账号 -->
           <div class="form-options">
             <label class="checkbox-wrapper">
-              <el-checkbox v-model="rememberAccount">记住账号</el-checkbox>
+              <el-checkbox v-model="rememberAccount">记住账号密码</el-checkbox>
             </label>
-            <a href="#" class="forgot-link">忘记密码？</a>
           </div>
 
           <!-- 登录按钮 -->

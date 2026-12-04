@@ -1,4 +1,4 @@
-"""期货量化交易系统 Python 后端（Tauri sidecar）。
+"""缘码期货量化交易系统 Python 后端（Tauri sidecar）。
 
 分层：
   app.py       应用工厂与入口（装配 CORS、错误处理、Blueprint、监听端口）

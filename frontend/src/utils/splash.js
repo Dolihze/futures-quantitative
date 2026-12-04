@@ -6,7 +6,7 @@
  */
 import '../styles/Splash.css'
 
-const APP_TITLE = '期货量化交易系统'
+const APP_TITLE = '缘码期货量化交易系统'
 
 /** @type {HTMLElement | null} */
 let el = null

@@ -105,7 +105,7 @@ def build():
 
     return {
         "openapi": "3.1.0",
-        "info": {"title": "期货量化交易系统 后端接口", "version": "1.0.0",
+        "info": {"title": "缘码期货量化交易系统 后端接口", "version": "1.0.0",
                  "description": "由 scripts/gen_openapi.py 生成，勿手改。字段以 backend/schemas.py 为准。"},
         "paths": dict(sorted(paths.items())),
         "components": {"schemas": dict(sorted(components.items()))},

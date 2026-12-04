@@ -1,7 +1,7 @@
 {
   "name": "futures-quantitative-frontend",
   "version": "1.0.0",
-  "description": "期货量化交易系统前端 - Vue3 + Element Plus",
+  "description": "缘码期货量化交易系统前端 - Vue3 + Element Plus",
   "type": "module",
   "scripts": {
     "predev": "npm run api:types",

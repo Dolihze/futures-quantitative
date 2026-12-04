@@ -8,7 +8,7 @@
             <path d="M3 20h18M3 20l4-8 4 4 4-10 4 6" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
           </svg>
         </div>
-        <span class="nav-title">期货量化交易系统</span>
+        <span class="nav-title">缘码期货量化交易系统</span>
       </div>
       <div class="nav-right">
         <UserMenu />
