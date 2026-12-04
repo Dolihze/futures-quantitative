@@ -235,6 +235,67 @@ fn save_file(path: String, data: Vec<u8>) -> Result<(), String> {
     std::fs::write(&path, data).map_err(|e| format!("写入文件失败: {}", e))
 }
 
+/// 让 Rust 直接从本机后端把文件流式下载到用户选定的路径（用于体积很大的导出包）。
+/// 前端不能把几百 MB 的 Blob 转成 JS 数组再经 IPC 传过来（会报「Invalid array length」或撑爆内存），
+/// 所以这里只收一个后端相对路径（如 /api/backup/download?id=xxx），边读边写盘，内存占用恒定。
+#[tauri::command]
+fn download_to_file(state: State<Backend>, url_path: String, path: String) -> Result<u64, String> {
+    use std::io::Write;
+
+    if !url_path.starts_with("/api/") || url_path.contains(['\r', '\n', ' ']) {
+        return Err("下载地址不合法".to_string());
+    }
+    let addr: SocketAddr = format!("{}:{}", BACKEND_HOST, state.port)
+        .parse()
+        .map_err(|_| "后端地址不合法".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|e| format!("连接后端失败: {}", e))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
+    let req = format!(
+        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
+        url_path, BACKEND_HOST, state.port
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("请求后端失败: {}", e))?;
+
+    // 先读响应头（读到空行为止），剩余部分是正文
+    let mut reader = BufReader::with_capacity(1024 * 1024, stream);
+    let mut status_line = String::new();
+    reader
+        .read_line(&mut status_line)
+        .map_err(|e| format!("读取后端响应失败: {}", e))?;
+    if !status_line.contains(" 200 ") {
+        return Err(format!("后端返回异常：{}", status_line.trim()));
+    }
+    let mut chunked = false;
+    loop {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("读取后端响应失败: {}", e))?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+            chunked = true;
+        }
+    }
+    if chunked {
+        return Err("后端使用了分块传输，暂不支持".to_string());
+    }
+
+    let file = std::fs::File::create(&path).map_err(|e| format!("创建文件失败: {}", e))?;
+    let mut out = std::io::BufWriter::with_capacity(1024 * 1024, file);
+    let written = std::io::copy(&mut reader, &mut out).map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        format!("写入文件失败: {}", e)
+    })?;
+    out.flush().map_err(|e| format!("写入文件失败: {}", e))?;
+    Ok(written)
+}
+
 fn main() {
     bind_children_to_app_lifetime();
 
@@ -267,7 +328,8 @@ fn main() {
             open_devtools,
             close_devtools,
             toggle_devtools,
-            save_file
+            save_file,
+            download_to_file
         ])
         .build(tauri::generate_context!())
         .expect("Error while building Tauri application")

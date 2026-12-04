@@ -245,9 +245,9 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { notify } from '@/utils/notify'
-import { saveBlobAs } from '@/utils/saveFile'
+import { saveUrlAs } from '@/utils/saveFile'
 import {
-  getBackupEstimate, startBackupExport, getBackupTask, downloadBackup,
+  getBackupEstimate, startBackupExport, getBackupTask,
   inspectBackup, startBackupImport, cancelBackupUpload, getImportRecords, deleteImportRecords
 } from '@/api/backup'
 
@@ -334,7 +334,19 @@ const formatSize = (n) => {
   if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`
   return `${Math.max(1, Math.round(n / 1024))} KB`
 }
-const errText = (e, fallback) => e?.response?.data?.message || e?.message || fallback
+// 浏览器 / 网络层抛出的英文错误看不懂，换成中文说明；后端返回的 message 本身就是中文，原样显示
+const friendlyMessage = (msg) => {
+  if (!msg) return ''
+  if (/Invalid array length|out of memory|Array buffer allocation failed/i.test(msg)) {
+    return '文件太大，内存不足，无法完成保存'
+  }
+  if (/Network Error/i.test(msg)) return '网络错误，请检查网络连接'
+  if (/timeout/i.test(msg)) return '请求超时，请稍后重试'
+  return msg
+}
+const errText = (e, fallback) => e?.response?.data?.message || friendlyMessage(
+  typeof e === 'string' ? e : e?.message
+) || fallback
 
 // ---------------- 导出 ----------------
 const exportVisible = ref(false)
@@ -404,10 +416,15 @@ const startExport = async () => {
 
     exportText.value = '正在保存文件...'
     exportPercent.value = 100
-    const blob = await downloadBackup(started.taskId)
-    const saved = await saveBlobAs(blob, started.fileName, { name: '数据导出包', extensions: ['zip'] })
+    // 导出包可能有几个 GB：不能先下载成 Blob 再转数组交给桌面端写盘（会报 Invalid array length），
+    // 改为由桌面端直接从后端流式下载到所选路径
+    const saved = await saveUrlAs(
+      `/api/backup/download?id=${encodeURIComponent(started.taskId)}`,
+      started.fileName,
+      { name: '数据导出包', extensions: ['zip'] }
+    )
     if (saved) {
-      notify.success(`已导出（${formatSize(blob.size)}），保存到：${saved}`, { title: '导出完成', duration: 6000 })
+      notify.success(`已导出，保存到：${saved}`, { title: '导出完成', duration: 6000 })
       exportVisible.value = false      // 导出完成：关闭对话框，结果用右上角通知提示
     } else {
       notify.info('已取消保存')        // 取消保存：留在对话框里，可以改选内容或重新导出
