@@ -1,16 +1,11 @@
 <template>
-  <el-dialog v-model="visible" title="异常提醒（短信 / 心跳）" width="520px" append-to-body align-center
+  <el-dialog v-model="visible" title="异常提醒" width="520px" append-to-body align-center
              class="notify-dialog" destroy-on-close @open="onOpen">
-    <el-alert type="info" :closable="false" show-icon class="nf-alert"
-              title="跟单中账号掉线、被自动暂停、处理信号出错、后端退出时发短信。"
-              description="断网、程序崩溃、电脑关机时本机发不出短信，请同时配置下方的「外部心跳」：程序定时向外部服务报到，它超时没收到就由它通知你。" />
-
     <el-form label-position="top" size="small" v-loading="loading" @submit.prevent>
       <el-form-item>
         <el-switch v-model="form.enabled" active-text="开启异常提醒" />
       </el-form-item>
 
-      <h4 class="nf-title">短信</h4>
       <el-form-item label="短信服务商">
         <el-radio-group v-model="form.provider">
           <el-radio value="aliyun">阿里云</el-radio>
@@ -56,7 +51,6 @@
         模板正文建议写成：「量化监控提醒：${msg}」，变量只填一段不含链接的短文字。
       </p>
 
-      <h4 class="nf-title">外部心跳（进程死亡 / 断网 / 关机兜底）</h4>
       <el-form-item label="心跳地址（如 Healthchecks.io 的 ping 链接，留空 = 不启用）">
         <el-input v-model="form.heartbeat_url" placeholder="https://hc-ping.com/xxxxxxxx-xxxx-..." />
       </el-form-item>
@@ -172,7 +166,5 @@ const onTest = async () => {
 </script>
 
 <style scoped>
-.nf-alert { margin-bottom: 12px; }
-.nf-title { margin: 12px 0 8px; font-size: 13px; color: var(--el-text-color-primary); }
 .nf-sub { margin: 4px 0 8px; font-size: 12px; line-height: 1.6; color: var(--el-text-color-secondary); }
 </style>

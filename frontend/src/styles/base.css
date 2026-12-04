@@ -25,5 +25,6 @@ body {
 
 .el-notification.app-notification .el-notification__content {
   word-break: break-all;
+  white-space: pre-line;
   user-select: text;
 }
