@@ -404,6 +404,7 @@ class CopyEngine:
         self.pending_opens = collections.defaultdict(list)
         self.records = collections.deque(maxlen=MAX_RECORDS)   # 最新在左
         self.logs = collections.deque(maxlen=MAX_LOGS)
+        self._loaded_acc = None          # 内存里的记录 / 日志当前属于哪个交易账号 (broker, username)；None = 还没加载过
         self._seq = 0
         self._q = queue.Queue()
         self._worker = None
@@ -416,9 +417,11 @@ class CopyEngine:
         local = time.localtime(now)
         entry = {"ts": now, "date": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M:%S", local),
                  "level": level, "msg": msg}
+        acc = self._account()
+        self._ensure_account(acc)       # 账号变了（换号登录）先把内存列表换成新账号的，再追加这一条
         with self._lock:
             self.logs.appendleft(entry)
-        log_store.add(now, level, msg)      # 同时写入数据库，关闭客户端后不丢
+        log_store.add(now, level, msg, acc[0], acc[1])      # 同时写入数据库（带账号），关闭客户端后不丢
         print(f"[Copy] {msg}")
 
     def load_saved_logs(self, purge=True):
@@ -427,15 +430,39 @@ class CopyEngine:
         purge=False：只重新载入、不清理（导入数据后刷新界面用——清理是启动时的职责，不能把刚导入的日志顺手删掉）。"""
         if purge:
             log_store.purge_old()
+        acc = self._account()
+        with self._lock:
+            self._loaded_acc = acc
+        self._reload_logs(acc)
+
+    @staticmethod
+    def _logged_in(acc):
+        return bool(acc[0] or acc[1])
+
+    def _reload_logs(self, acc):
+        """把内存里的运行日志换成交易账号 acc 的（最近 MAX_LOGS 条）。没登录交易账号时为空——不显示任何账号的日志。"""
+        rows = log_store.recent(MAX_LOGS, acc[0], acc[1]) if self._logged_in(acc) else []
         entries = [
             {"ts": r["ts"], "date": time.strftime("%Y-%m-%d", time.localtime(r["ts"])),
              "time": time.strftime("%H:%M:%S", time.localtime(r["ts"])),
              "level": r["level"], "msg": r["msg"]}
-            for r in log_store.recent(MAX_LOGS)
+            for r in rows
         ]
         with self._lock:
             self.logs.clear()
             self.logs.extend(entries)      # recent() 已是最新在前，与 appendleft 的顺序一致
+
+    def _ensure_account(self, acc):
+        """界面展示的跟单记录 / 运行日志按【交易账号】区分：账号变了（换号登录 / 退出登录）就把内存列表换成新账号的。
+
+        不在登录 / 退出的路由里挂钩，而是每次读写前对一下账号：不管账号是怎么变的（重新登录、会话断开后重连、
+        测试里直接换会话），列表都不会错位。账号没变时只比较两个字符串，开销可忽略。"""
+        with self._lock:
+            if self._loaded_acc == acc:
+                return
+            self._loaded_acc = acc          # 先占位：reload 里还会调用 log() / 取锁，避免重复触发
+        self._reload_logs(acc)
+        self._reload_records(acc)
 
     def _new_record(self, **kw):
         now = time.time()
@@ -446,6 +473,7 @@ class CopyEngine:
                "vt_orderids": [], "traded": 0, "close_pnl": None}
         rec.update(kw)
         acc = self._account()
+        self._ensure_account(acc)
         # 入库拿到数据库分配的 id（重启后编号接着往下排）；入库失败退回内存自增编号，界面照常显示
         db_id = record_store.add(now, rec["day"], acc[0], acc[1], rec)
         with self._lock:
@@ -474,7 +502,14 @@ class CopyEngine:
         """启动软件时：把数据库里最近的跟单记录载入内存，重启后界面仍能看到之前的记录。
 
         只载入【当前内存里还没有的】，且按 id 倒序（最新在左，与 appendleft 的顺序一致）。"""
-        saved = record_store.recent(MAX_RECORDS)
+        acc = self._account()
+        with self._lock:
+            self._loaded_acc = acc
+        self._reload_records(acc)
+
+    def _reload_records(self, acc):
+        """把内存里的跟单记录换成交易账号 acc 的（最近 MAX_RECORDS 条）。没登录交易账号时为空。"""
+        saved = record_store.recent(MAX_RECORDS, acc[0], acc[1]) if self._logged_in(acc) else []
         entries = []
         for r in saved:
             r["time"] = time.strftime("%H:%M:%S", time.localtime(r["ts"]))
@@ -1079,6 +1114,7 @@ class CopyEngine:
             }
 
     def get_records(self):
+        self._ensure_account(self._account())      # 换号登录后，界面下一次轮询就看到新账号的记录
         with self._lock:
             return [dict(r) for r in self.records]
 
@@ -1091,6 +1127,7 @@ class CopyEngine:
             self.records.extend(keep)
 
     def get_logs(self):
+        self._ensure_account(self._account())
         with self._lock:
             return list(self.logs)
 

@@ -1408,8 +1408,9 @@ def test_final_status_change_is_written_back_to_database(fake, monkeypatch):
     e.stop()
 
 
-def test_records_survive_restart_and_ids_continue(fake):
+def test_records_survive_restart_and_ids_continue(fake, as_account):
     from backend.core import record_store
+    as_account()
     e = make_engine(fake)
     feed(e, tid="T1")
     feed(e, tid="T2")
@@ -1417,7 +1418,7 @@ def test_records_survive_restart_and_ids_continue(fake):
     e.stop()
 
     e2 = ct.CopyEngine()                                            # 模拟重启：全新引擎，内存空白
-    assert e2.get_records() == []
+    assert len(e2.records) == 0                                     # 直接看内存（get_records 会按当前账号自动载入）
     e2.load_saved_records()
     assert [r["id"] for r in e2.get_records()] == first_ids         # 最新在前，顺序和编号都一致
     assert e2.get_records()[0]["time"]                              # 界面用的 HH:MM:SS 也补上了
@@ -1428,9 +1429,10 @@ def test_records_survive_restart_and_ids_continue(fake):
     e2.stop()
 
 
-def test_loaded_record_is_still_updated_after_restart(fake):
+def test_loaded_record_is_still_updated_after_restart(fake, as_account):
     """重启时还处于「已委托」的旧记录，重启后不会再有人追踪它；但载入后依然可被读取，不丢。"""
     from backend.core import record_store
+    as_account()
     record_store.add(1000.0, "2026-12-01", "simnow", "u1", {
         "symbol": "rb2610", "status": ct.ST_SUBMITTED, "volume": 2, "vt_orderids": ["X"]})
     e = ct.CopyEngine()
@@ -1499,3 +1501,21 @@ def test_trading_day_start_uses_calendar_for_holidays(monkeypatch):
     assert _day_start("2026-12-04 14:50", days=days, monkeypatch=monkeypatch) == "2026-12-02 20:00"
     # 节假日当晚不开夜盘：12-03 21:00 的起点仍是上一个交易日
     assert _day_start("2026-12-03 21:00", days=days, monkeypatch=monkeypatch) == "2026-12-02 20:00"
+
+
+def test_records_are_separated_by_trading_account(fake, as_account):
+    from backend.core import record_store
+    as_account("simnow", "u1")
+    e = make_engine(fake)
+    feed(e, tid="U1-1")
+    assert len(e.get_records()) == 1
+
+    as_account("simnow", "u2")                     # 换号登录：u1 的记录不再显示，u2 从空白开始
+    assert e.get_records() == []
+    feed(e, tid="U2-1")
+    assert len(e.get_records()) == 1
+
+    as_account("simnow", "u1")                     # 换回 u1：只看到 u1 自己的那条
+    assert len(e.get_records()) == 1
+    assert record_store.count() == 2               # 数据库里两个账号的都在
+    e.stop()

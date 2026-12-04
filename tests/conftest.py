@@ -97,3 +97,20 @@ def _isolate_trading_calendar(tmp_path_factory, monkeypatch):
     calendar_service.reset_memory()
     yield
     calendar_service.reset_memory()
+
+
+@pytest.fixture
+def as_account(monkeypatch):
+    """假装交易账号已登录：跟单记录 / 运行日志按交易账号区分，未登录时界面什么都不显示。
+
+    用法：as_account()                 -> 登录 (simnow, u1)
+          as_account("b", "u2")        -> 换成别的账号（中途再调一次就是「换号登录」）"""
+    from backend.core import ctp_service
+    current = {"acc": None}
+    monkeypatch.setattr(ctp_service, "current_user", lambda: current["acc"])
+
+    def login(broker="simnow", username="u1"):
+        current["acc"] = (broker, username)
+        return current["acc"]
+
+    return login

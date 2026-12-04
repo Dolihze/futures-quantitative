@@ -1,4 +1,4 @@
-"""跟单历史记录接口：python -m pytest tests/test_monitor_records_api.py -q"""
+﻿"""跟单历史记录接口：python -m pytest tests/test_monitor_records_api.py -q"""
 import os
 import sys
 
@@ -10,7 +10,8 @@ from backend.core import copy_trading, record_store  # noqa: E402
 
 
 @pytest.fixture
-def client():
+def client(as_account):
+    as_account()        # 历史记录只返回当前交易账号的：add() 写的是 (simnow, u1)
     app.config["TESTING"] = True
     return app.test_client()
 
@@ -75,3 +76,26 @@ def test_purge_rejects_invalid_date_and_deletes_nothing(client, body):
     resp = client.post("/api/monitor/records/purge", json=body)
     assert resp.status_code == 400 and resp.get_json()["success"] is False
     assert record_store.count() == 1
+
+
+def test_history_and_purge_only_touch_current_account(client, as_account):
+    add("2026-11-01")                                                    # (simnow, u1)
+    record_store.add(1000.0, "2026-11-01", "simnow", "u2", {"symbol": "hc2610", "status": "已成交", "message": "别人的"})
+    assert client.get("/api/monitor/records/history").get_json()["data"]["total"] == 1
+
+    as_account("simnow", "u2")                                           # 换号登录
+    got = client.get("/api/monitor/records/history").get_json()["data"]
+    assert [r["message"] for r in got["records"]] == ["别人的"]
+
+    r = client.post("/api/monitor/records/purge", json={"before": "2026-12-01"}).get_json()
+    assert r["data"]["deleted"] == 1                                     # 只删 u2 自己的
+    assert record_store.count() == 1 and record_store.recent(5)[0]["username"] == "u1"
+
+
+def test_history_is_empty_when_not_logged_in(client, monkeypatch):
+    from backend.core import ctp_service
+    add("2026-12-01")
+    monkeypatch.setattr(ctp_service, "current_user", lambda: None)
+    assert client.get("/api/monitor/records/history").get_json()["data"] == {"total": 0, "records": []}
+    r = client.post("/api/monitor/records/purge", json={"before": "2026-12-31"}).get_json()
+    assert r["data"]["deleted"] == 0 and record_store.count() == 1

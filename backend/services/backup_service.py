@@ -363,7 +363,8 @@ def _merge_autoinc(conn, table, key_cols, replace):
     if replace:
         conn.execute(f"DELETE FROM main.{table}")
     col_sql = ", ".join(cols)
-    same = " AND ".join(f"m.{c} IS i.{c}" for c in key_cols)
+    # 去重只比两边都有的列：旧版导出包没有后加的列（如 run_logs 的 broker / username），比较它们会报「没有这一列」
+    same = " AND ".join(f"m.{c} IS i.{c}" for c in key_cols if c in cols)
     cur = conn.execute(
         f"INSERT INTO main.{table} ({col_sql}) SELECT {', '.join('i.' + c for c in cols)} FROM imp.{table} i "
         f"WHERE NOT EXISTS (SELECT 1 FROM main.{table} m WHERE {same}) ORDER BY i.id")
@@ -379,7 +380,7 @@ _PLAN = {
     "copy_records.db": [("copy_records", "autoinc",
                          ("ts", "day", "broker", "username", "symbol", "src_action", "src_volume", "src_price",
                           "action", "volume", "price", "status", "message", "vt_orderids"))],
-    "copy_logs.db": [("run_logs", "autoinc", ("ts", "level", "msg"))],
+    "copy_logs.db": [("run_logs", "autoinc", ("ts", "level", "msg", "broker", "username"))],
 }
 
 

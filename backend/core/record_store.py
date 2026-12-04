@@ -169,10 +169,14 @@ def recent(limit, broker=None, username=None):
         return []
 
 
-def query(page=1, page_size=20, start=None, end=None, status=None, keyword=None):
-    """分页查询历史记录（最新在前）。start / end 是 YYYY-MM-DD（含两端）；status 精确匹配；keyword 匹配合约 / 说明。
+def query(page=1, page_size=20, start=None, end=None, status=None, keyword=None, broker=None, username=None):
+    """分页查询历史记录（最新在前）。start / end 是 YYYY-MM-DD（含两端）；status 精确匹配；keyword 匹配合约 / 说明；
+    传了 broker / username 只查该交易账号的。
     返回 {"total": 总条数, "records": [...]}；失败返回 {"total": 0, "records": []}。"""
     where, args = [], []
+    if broker is not None and username is not None:
+        where.append("broker = ? AND username = ?")
+        args += [broker, username]
     if start:
         where.append("day >= ?")
         args.append(str(start))
@@ -225,12 +229,17 @@ def stats_since(since_ts, broker=None, username=None):
         return {"orders": 0, "closed": 0, "wins": 0}
 
 
-def purge_before(day):
-    """手动清理：删除 day（YYYY-MM-DD）之前（不含当天）的全部记录，返回删除条数。失败返回 0。"""
+def purge_before(day, broker=None, username=None):
+    """手动清理：删除 day（YYYY-MM-DD）之前（不含当天）的记录，返回删除条数。失败返回 0。
+    传了 broker / username 只删该交易账号的（界面上只看得到当前账号的记录，不能顺手把别的账号的删了）。"""
+    sql, args = "DELETE FROM copy_records WHERE day < ?", [str(day)]
+    if broker is not None and username is not None:
+        sql += " AND broker = ? AND username = ?"
+        args += [broker, username]
     try:
         with _lock:
             conn = _connect()
-            cur = conn.execute("DELETE FROM copy_records WHERE day < ?", (str(day),))
+            cur = conn.execute(sql, args)
             conn.commit()
             return cur.rowcount
     except (sqlite3.Error, OSError) as e:

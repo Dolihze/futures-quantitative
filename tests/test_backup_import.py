@@ -1,4 +1,4 @@
-"""数据导入（backend/services/backup_service.import_backup）：往返、合并 / 覆盖、安全校验、回滚。
+﻿"""数据导入（backend/services/backup_service.import_backup）：往返、合并 / 覆盖、安全校验、回滚。
 
 用「同一台机器上先导出、清空、再导入」模拟换电脑。全部在 tmp_path 里操作，不碰真实数据。
 """
@@ -35,7 +35,7 @@ def fill_machine_a(tmp_path):
     for i in range(5):
         record_store.add(1000.0 + i, "2026-12-01", "simnow", "u1",
                          {"symbol": "rb2610", "status": "已成交", "message": f"A{i}", "vt_orderids": [f"O{i}"]})
-    log_store.add(2000.0, "info", "A 机日志")
+    log_store.add(2000.0, "info", "A 机日志", "simnow", "u1")
     recent_store.touch("backtest_symbol", "rb2610")
     (tmp_path / "review_files" / "a.xlsx").write_bytes(b"EXCEL-A")
     (tmp_path / "depth_files" / "store" / "rb2610_20261001.npz").write_bytes(b"NPZ-A" * 50)
@@ -107,7 +107,8 @@ def test_imported_records_keep_content_and_order_with_fresh_ids(tmp_path):
     assert all(r["vt_orderids"] == [f"O{i}"] for i, r in enumerate(sorted(a, key=lambda r: r["id"])))
 
 
-def test_engine_memory_is_refreshed_after_import(tmp_path):
+def test_engine_memory_is_refreshed_after_import(tmp_path, as_account):
+    as_account()
     fill_machine_a(tmp_path)
     pkg = make_package(tmp_path)
     wipe_machine(tmp_path)

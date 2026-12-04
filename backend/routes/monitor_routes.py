@@ -119,10 +119,15 @@ def monitor_records_history():
         except (TypeError, ValueError):
             return default
 
+    # 只查当前交易账号的记录；没登录交易账号时什么都不返回（与页面上的跟单记录口径一致）
+    acc = copy_trading.engine._account()
+    if not copy_trading.engine._logged_in(acc):
+        return jsonify({"success": True, "data": {"total": 0, "records": []}})
     data = record_store.query(
         page=to_int('page', 1), page_size=to_int('pageSize', 20),
         start=request.args.get('start') or None, end=request.args.get('end') or None,
-        status=request.args.get('status') or None, keyword=(request.args.get('keyword') or '').strip() or None)
+        status=request.args.get('status') or None, keyword=(request.args.get('keyword') or '').strip() or None,
+        broker=acc[0], username=acc[1])
     return jsonify({"success": True, "data": data})
 
 
@@ -136,7 +141,10 @@ def monitor_records_purge():
         time.strptime(before, "%Y-%m-%d")
     except ValueError:
         return jsonify({"success": False, "message": "请提供有效的日期（YYYY-MM-DD）"}), 400
-    deleted = record_store.purge_before(before)
+    acc = copy_trading.engine._account()
+    if not copy_trading.engine._logged_in(acc):
+        return jsonify({"success": True, "data": {"deleted": 0}})
+    deleted = record_store.purge_before(before, acc[0], acc[1])    # 只清当前账号的，不动别的账号
     copy_trading.engine.drop_records_before(before)
     return jsonify({"success": True, "data": {"deleted": deleted}})
 
@@ -168,7 +176,8 @@ def build_logs_xlsx(logs):
 def monitor_logs_export():
     """导出运行日志为 Excel（.xlsx），时间正序"""
     # 导出数据库里保留期内的全部历史日志（不只是界面显示的最近 300 条）
-    history = log_store.all_logs()
+    acc = copy_trading.engine._account()
+    history = log_store.all_logs(acc[0], acc[1]) if copy_trading.engine._logged_in(acc) else []
     # build_logs_xlsx 接收「最新在前」的列表；数据库读不出来（异常 / 空）时退回内存里的日志
     logs = list(reversed(history)) if history else copy_trading.engine.get_logs()
     data = build_logs_xlsx(logs)
