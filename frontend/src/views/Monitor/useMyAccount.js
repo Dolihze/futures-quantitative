@@ -1,8 +1,8 @@
 /**
  * 量化监控页里「量化账号」（即交易账号，实际下单的那个）的数据与操作：
  * 顶部四个指标（账户权益 / 可用资金 / 使用率 / 今日盈亏）、当前持仓（含「平仓」）、当前委托（含「撤单」）。
- * 口径与「下单交易」页完全一致（同样的接口、同样的公式、同样的平仓价与确认逻辑），
- * 区别只是这里的数据全部属于量化账号，不是被监控账号。
+ * 口径与「下单交易」页一致（同样的接口、同样的公式、同样的平仓价），
+ * 区别：数据全部属于量化账号，不是被监控账号；平仓 / 撤单【必须】二次确认，不受交易页确认开关影响。
  *
  * 数据来源：GET /api/account（资金 + 今日盈亏）、GET /api/positions（持仓，含可平手数 / 最新价 / 浮动盈亏）、
  * GET /api/orders（委托）。由页面的 2 秒轮询调用 refresh()；平仓 / 撤单后再主动刷新一次。
@@ -11,7 +11,6 @@ import { computed, reactive, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { notify } from '@/utils/notify'
 import { cancelOrder, getAccount, getOrders, getPositions, getQuote, placeOrder } from '@/api/trading'
-import { getSetting, SETTING_TRADING } from '@/api/settings'
 
 const fmtMoney2 = (n) =>
   Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -51,25 +50,6 @@ export function useMyAccount() {
   const orders = ref([])
   const closing = ref(false)
 
-  // 「下单确认」「撤单确认」开关：和下单交易页共用同一个设置（用户在那边关了确认，这里也不再弹窗）。
-  // 只读不写：Monitor 页绝不能把自己手里的默认值写回去覆盖交易页保存的设置。读不到时按「需要确认」处理（更安全）
-  const confirmFlags = { order: true, cancel: true }
-  let confirmLoaded = false
-  const loadConfirm = async () => {
-    if (confirmLoaded) return
-    try {
-      const res = await getSetting(SETTING_TRADING)
-      if (res?.success && res.exists) {
-        for (const k of Object.keys(confirmFlags)) {
-          if (typeof res.value?.confirm?.[k] === 'boolean') confirmFlags[k] = res.value.confirm[k]
-        }
-      }
-      confirmLoaded = !!res?.success
-    } catch (e) {
-      // 后端暂不可用：保持「需要确认」，下次再读
-    }
-  }
-
   const refresh = async () => {
     try {
       const [acc, pos, ord] = await Promise.all([getAccount(), getPositions(), getOrders()])
@@ -92,7 +72,7 @@ export function useMyAccount() {
 
   /**
    * 平仓（同下单交易页）：只平「可平手数」（已扣掉挂单冻结），价格取对手价（平多用买一、平空用卖一），
-   * 先弹确认（受交易页「下单确认」开关控制），再走同一个下单接口。平今 / 平昨由后端按今昨仓自动拆分。
+   * 先弹确认（一律确认，不受交易页开关控制），再走同一个下单接口。平今 / 平昨由后端按今昨仓自动拆分。
    * 跟单运行中不允许手动平仓（手动平仓会让我方仓位与对方脱节）：由页面把「平仓」置灰，调用方负责拦截，
    * 本函数不感知跟单状态。
    */
@@ -102,31 +82,39 @@ export function useMyAccount() {
       notify.warning(`${contractLabel(p.name, p.symbol)} 的持仓都被挂单占用，没有可平手数，请先撤销相关委托`)
       return
     }
-    let q = null
+    // 该合约第一次取行情时后端只是「订阅」，价格要等行情推送到才有（下单交易页因为一直在轮询行情所以没这个问题）。
+    // 这里没有轮询，所以订阅后隔一会儿再取，最多等约 3 秒，拿到对手价就继续
+    closing.value = true
+    let price = null
     try {
-      const res = await getQuote(p.vt_symbol)
-      if (res.success) q = res.data
-    } catch (e) {
-      // 取不到盘口：下面统一提示
+      for (let i = 0; i < 6 && !price; i++) {
+        if (i > 0) await new Promise((resolve) => setTimeout(resolve, 500))
+        try {
+          const res = await getQuote(p.vt_symbol)
+          const q = res.success ? res.data : null
+          price = q ? (p.direction === '多' ? q.bid_price : q.ask_price) : null
+        } catch (e) {
+          // 本次取不到：继续重试
+        }
+      }
+    } finally {
+      closing.value = false
     }
-    const price = q ? (p.direction === '多' ? q.bid_price : q.ask_price) : null
     if (!price) {
       notify.warning('暂时没有该合约的盘口行情，无法平仓，请稍后再试（非交易时段没有行情）')
       return
     }
     const action = p.direction === '多' ? 'close_long' : 'close_short'
 
-    await loadConfirm()
-    if (confirmFlags.order) {
-      try {
-        await ElMessageBox.confirm(
-          `${CLOSE_TEXT[action]}　${contractLabel(p.name, p.symbol)}\n对手价（限价单） ${price}　${volume} 手`,
-          '确认平仓',
-          { confirmButtonText: '确认平仓', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
-        )
-      } catch (e) {
-        return   // 用户取消
-      }
+    // 平仓 / 撤单一律二次确认：量化监控页不受交易页「下单确认」「撤单确认」开关影响
+    try {
+      await ElMessageBox.confirm(
+        `${CLOSE_TEXT[action]}　${contractLabel(p.name, p.symbol)}\n对手价（限价单） ${price}　${volume} 手`,
+        '确认平仓',
+        { confirmButtonText: '确认平仓', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
+      )
+    } catch (e) {
+      return   // 用户取消
     }
 
     closing.value = true
@@ -143,22 +131,19 @@ export function useMyAccount() {
   }
 
   /**
-   * 撤单（同下单交易页）：确认框受交易页「撤单确认」开关控制。
+   * 撤单：一律弹确认框，不受交易页「撤单确认」开关控制。
    * 跟单运行中不允许手动撤单（挂单多半是跟单引擎自己的，手动撤会打乱它的追单 / 超时处理）：
    * 由页面把「撤单」置灰，调用方负责拦截，本函数不感知跟单状态。
    */
   const cancelOne = async (o) => {
-    await loadConfirm()
-    if (confirmFlags.cancel) {
-      try {
-        await ElMessageBox.confirm(
-          `撤单　${o.symbol}　${o.direction}${o.offset}\n委托价 ${fmtPrice(o.price)}　已成 ${o.traded} / ${o.volume} 手`,
-          '确认撤单',
-          { confirmButtonText: '确认撤单', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
-        )
-      } catch (e) {
-        return   // 用户取消
-      }
+    try {
+      await ElMessageBox.confirm(
+        `撤单　${o.symbol}　${o.direction}${o.offset}\n委托价 ${fmtPrice(o.price)}　已成 ${o.traded} / ${o.volume} 手`,
+        '确认撤单',
+        { confirmButtonText: '确认撤单', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
+      )
+    } catch (e) {
+      return   // 用户取消
     }
     try {
       const res = await cancelOrder(o.vt_orderid)

@@ -1053,9 +1053,16 @@ class CopyEngine:
     def status(self):
         # 启动前置条件（权益 / 合约 / 当日历史成交是否加载完），前端据此禁用启动按钮并提示原因
         start_ready, start_block = self._start_precheck()
+        # 今日统计（交易日起点起）：直接从数据库聚合，不受界面 500 条内存列表限制；
+        # 查库放在引擎锁外，慢查询不能阻塞跟单线程。只统计当前交易账号的记录
+        day_start = trading_day_start()
+        acc = self._account()
+        today = record_store.stats_since(day_start, acc[0], acc[1])
+        today["day_start"] = day_start
         with self._lock:
             cfg = {"strategies": {sid: dict(s) for sid, s in self.config["strategies"].items()}}
             return {
+                "today": today,
                 "start_ready": start_ready,
                 "start_block_reason": start_block,
                 "running": self.running,
@@ -1086,6 +1093,43 @@ class CopyEngine:
     def get_logs(self):
         with self._lock:
             return list(self.logs)
+
+
+NIGHT_OPEN_HOUR = 20   # 夜盘 21:00 开盘（含集合竞价）；20:00 之后属于下一个交易日
+
+
+def _is_trading_day(d, days):
+    """days：交易日历（'YYYY-MM-DD' 集合，已剔除周末 / 节假日）；日历不可用（None）时只剔除周末。"""
+    if days is None:
+        return d.weekday() < 5
+    return d.strftime("%Y-%m-%d") in days
+
+
+def trading_day_start(now=None):
+    """当前【交易日】的起点（时间戳）：昨晚夜盘 + 今天日盘，从上一个交易日 20:00 算起。
+
+    期货的交易日不是自然日：夜盘（21:00 起）算下一个交易日。所以
+      * 此刻 >= 20:00 且今天是交易日：今天的夜盘已经属于「下一个交易日」，起点 = 今天 20:00；
+      * 否则：起点 = 上一个交易日（周一是上周五、节后是节前最后一个交易日）的 20:00。
+    用交易日历判断周末 / 法定节假日；日历取不到时退化为只认周末（节假日会算偏，但不会报错）。"""
+    from datetime import datetime, timedelta
+    now = now or datetime.now()
+    try:
+        from backend.services import calendar_service
+        cal = calendar_service.cached()
+        days = set(cal["days"]) if cal else None
+    except Exception:  # noqa: BLE001  日历读不到不能影响页面
+        days = None
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if now.hour >= NIGHT_OPEN_HOUR and _is_trading_day(today, days):
+        start_day = today
+    else:
+        start_day = today - timedelta(days=1)
+        for _ in range(15):     # 最长的假期也不会超过 15 天，防止日历异常时死循环
+            if _is_trading_day(start_day, days):
+                break
+            start_day -= timedelta(days=1)
+    return start_day.replace(hour=NIGHT_OPEN_HOUR).timestamp()
 
 
 _ACTION_TEXT = {

@@ -149,3 +149,43 @@ def test_database_errors_do_not_propagate(monkeypatch):
     assert rs.query() == {"total": 0, "records": []}
     assert rs.purge_before("2026-12-01") == 0
     assert rs.count() == 0
+
+
+# ---- 今日统计（stats_since）：直接在库里聚合，不受界面 500 条列表限制 ----
+
+def test_stats_since_counts_orders_closed_and_wins():
+    add(rec(action="open_short", status="已成交"), ts=2000.0)
+    add(rec(action="close_long", status="已成交", close_pnl=100.0), ts=2001.0)      # 盈利
+    add(rec(action="close_long", status="已成交", close_pnl=-50.0), ts=2002.0)      # 亏损
+    add(rec(action="close_short", status="已成交", close_pnl=0.0), ts=2003.0)       # 持平：算一笔平仓，不算盈利
+    add(rec(action="close_long", status="已成交", close_pnl=None), ts=2004.0)       # 算不出盈亏：不参与胜率
+    add(rec(action="close_long", status="已跳过"), ts=2005.0)                       # 没下单：不算笔数
+    assert rs.stats_since(2000.0) == {"orders": 5, "closed": 3, "wins": 1}
+
+
+def test_stats_since_respects_start_boundary_inclusive():
+    add(rec(action="close_long", status="已成交", close_pnl=10.0), ts=1999.9)
+    add(rec(action="close_long", status="已成交", close_pnl=10.0), ts=2000.0)
+    assert rs.stats_since(2000.0) == {"orders": 1, "closed": 1, "wins": 1}
+
+
+def test_stats_since_filters_by_trading_account_and_handles_empty():
+    add(rec(status="已成交"), ts=3000.0, username="u1")
+    add(rec(status="已成交"), ts=3001.0, username="u2")
+    assert rs.stats_since(3000.0, "simnow", "u1")["orders"] == 1
+    assert rs.stats_since(3000.0)["orders"] == 2
+    assert rs.stats_since(9999.0) == {"orders": 0, "closed": 0, "wins": 0}
+
+
+def test_stats_since_is_not_capped_at_500_records():
+    for i in range(520):
+        add(rec(action="close_long", status="已成交", close_pnl=1.0), ts=4000.0 + i)
+    assert rs.stats_since(4000.0) == {"orders": 520, "closed": 520, "wins": 520}
+
+
+def test_stats_since_database_error_returns_zeros(monkeypatch):
+    def boom():
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(rs, "_connect", boom)
+    assert rs.stats_since(0) == {"orders": 0, "closed": 0, "wins": 0}

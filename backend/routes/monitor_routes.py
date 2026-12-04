@@ -33,6 +33,7 @@ def monitor_login():
     result = ctp_service.monitor_login(broker, username, password,
                                        copy_trading.engine.on_source_trade)
     if result.get("success"):
+        copy_trading.engine.log(f"监控账号 {username} 已连接")
         # 「记住账号密码」：只在登录成功后才保存（避免存下输错的密码）。
         # 取消勾选只删除「这个期货公司下的这个账号」的记录，不影响其它已保存的账号（与登录页一致）。
         # 存在独立槽位，不影响登录页记住的交易账号
@@ -42,6 +43,8 @@ def monitor_login():
         else:
             credential_store.remove(broker, username, slot=MONITOR_CRED_SLOT)
         result = {**result, "password_saved": password_saved}
+    else:
+        copy_trading.engine.log(f"监控账号 {username} 连接失败：{result.get('message') or '未知原因'}", "warn")
     return jsonify(result)
 
 
@@ -74,8 +77,11 @@ def monitor_credentials_delete():
 @bp.route('/api/monitor/logout', methods=['POST'])
 def monitor_logout():
     """断开被监控账号（同时停止跟单）"""
+    user = ctp_service.monitor_user()
     copy_trading.engine.stop("断开被监控账号")
     ctp_service.monitor_logout()
+    if user:
+        copy_trading.engine.log(f"监控账号 {user[1]} 已断开")
     return jsonify({"success": True})
 
 

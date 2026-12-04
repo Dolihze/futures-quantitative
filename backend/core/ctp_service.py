@@ -176,6 +176,7 @@ class _Session:
         self.reverse_tasks = {}         # task_id -> 反手任务（先平仓，平仓全部成交后再反向开仓）
         self.reverse_lock = threading.Lock()   # 事件线程与 HTTP 线程都会改任务状态
         self.closed = False             # 已开始关闭：之后不能再调用任何会进入 C++ 接口的方法（订阅 / 查询）
+        self.connected_at = 0.0         # 登录成功的时间戳（监控页的「连接时长」）
 
     def on_log(self, event):
         msg = str(getattr(event.data, "msg", "") or "")
@@ -716,6 +717,7 @@ def monitor_login(broker, username, password, on_trade):
         session, err = _connect(broker, username, password, on_trade=on_trade)
         if not session:
             return _fail(err)
+        session.connected_at = time.time()
         _monitor_session = session
 
     engine = session.engine
@@ -759,9 +761,11 @@ def monitor_snapshot():
         account = {"account": a.accountid, "balance": a.balance,
                    "available": a.available, "frozen": a.frozen}
     positions = []
+    position_profit = 0.0
     for p in s.engine.get_all_positions():
         if not p.volume:
             continue
+        position_profit += p.pnl
         # 最新价用来算前端的「盈利价差」；持仓合约要先订阅行情才有 tick（首次为 None，下一次轮询即可拿到）
         tick = s.engine.get_tick(p.vt_symbol)
         contract = s.engine.get_contract(p.vt_symbol)
@@ -774,7 +778,27 @@ def monitor_snapshot():
             "vt_symbol": p.vt_symbol, "symbol": p.symbol, "direction": p.direction.value,
             "volume": p.volume, "price": p.price, "pnl": p.pnl, "last_price": last,
         })
-    return {"broker": s.broker, "username": s.username, "account": account, "positions": positions}
+    return {"broker": s.broker, "username": s.username, "account": account, "positions": positions,
+            "today_profit": _today_profit(s, position_profit),   # 今日盈亏（平仓盈亏 + 持仓盈亏 - 手续费）
+            "today": _today_trading_stats(s),
+            "connected_at": s.connected_at or None}
+
+
+def _today_trading_stats(s):
+    """会话今日的下单笔数与平仓胜率（监控页「监控账号」模块展示的是被监控账号自己的数据）。
+
+    orders：今日的委托笔数（含已成交 / 已撤销 / 已拒绝）；
+    closed / wins：今日平仓成交里，能按先进先出配对算出盈亏的笔数 / 其中盈利（> 0）的笔数。
+    算不出盈亏的（平的是昨仓、没有今日开仓价）不参与胜率，胜率没有可统计的样本时由前端显示 -。
+    登录后会回放当日历史委托 / 成交（见 history_ready），回放完成前数字可能偏小。"""
+    try:
+        orders = s.engine.get_all_orders()
+        trades = s.engine.get_all_trades()
+        pnls = _close_pnls(s, trades)
+    except Exception:  # noqa: BLE001  会话正在关闭等：不影响账号快照
+        return {"orders": 0, "closed": 0, "wins": 0}
+    values = [v for v in pnls.values() if v is not None]
+    return {"orders": len(orders), "closed": len(values), "wins": sum(1 for v in values if v > 0)}
 
 
 def monitor_balance():
@@ -796,7 +820,7 @@ def monitor_ready():
     if not s.contracts_ready:
         return False, "被监控账号合约信息加载中，请稍候再试"
     if not s.history_ready:
-        return False, "被监控账号当日成交记录加载中，请稍候再试"
+        return False, "监控账号当日成交记录加载中，请稍后再试"
     return True, ""
 
 
@@ -1556,7 +1580,8 @@ def list_orders():
     if not s or not is_connected():
         return None, "未连接期货账户或连接已断开"
     orders = s.engine.get_all_orders()
-    orders.sort(key=lambda o: (o.datetime.timestamp() if o.datetime else 0), reverse=True)
+    # 没有时间戳的委托（刚发出、柜台还没回报）是最新的，排最前；其余按委托时间倒序
+    orders.sort(key=lambda o: (o.datetime.timestamp() if o.datetime else float("inf")), reverse=True)
     return [_order_dict(o) for o in orders], ""
 
 

@@ -201,6 +201,30 @@ def query(page=1, page_size=20, start=None, end=None, status=None, keyword=None)
         return {"total": 0, "records": []}
 
 
+def stats_since(since_ts, broker=None, username=None):
+    """从 since_ts（epoch 秒）起的统计，直接在库里聚合，不受界面内存列表的 500 条上限影响。
+
+    orders：真正发给柜台的单子数（状态不是「已跳过」；含已成交 / 部分成交 / 已撤单 / 已拒绝 / 失败）；
+    closed：其中平仓单里已算出平仓盈亏的笔数；wins：这些里盈利（> 0）的笔数。
+    传了 broker / username 只统计该交易账号的。失败返回全 0（只打印）。"""
+    where, args = ["ts >= ?"], [float(since_ts)]
+    if broker is not None and username is not None:
+        where += ["broker = ?", "username = ?"]
+        args += [broker, username]
+    sql = ("SELECT"
+           " COALESCE(SUM(CASE WHEN status != '已跳过' THEN 1 ELSE 0 END), 0),"
+           " COALESCE(SUM(CASE WHEN action LIKE 'close%' AND close_pnl IS NOT NULL THEN 1 ELSE 0 END), 0),"
+           " COALESCE(SUM(CASE WHEN action LIKE 'close%' AND close_pnl > 0 THEN 1 ELSE 0 END), 0)"
+           " FROM copy_records WHERE " + " AND ".join(where))
+    try:
+        with _lock:
+            orders, closed, wins = _connect().execute(sql, args).fetchone()
+        return {"orders": int(orders), "closed": int(closed), "wins": int(wins)}
+    except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+        print(f"[Copy] 跟单记录统计失败: {e}")
+        return {"orders": 0, "closed": 0, "wins": 0}
+
+
 def purge_before(day):
     """手动清理：删除 day（YYYY-MM-DD）之前（不含当天）的全部记录，返回删除条数。失败返回 0。"""
     try:

@@ -82,10 +82,11 @@
 
           <!-- 登录后：行高、行距与登录前的表单一致，面板高度不随登录状态变化 -->
           <div v-else class="account-info">
-            <div class="kv"><span>账号</span><b>{{ account?.username }}</b></div>
-            <div class="kv"><span>权益</span><b>{{ money(account?.account?.balance) }}</b></div>
-            <div class="kv"><span>可用</span><b>{{ money(account?.account?.available) }}</b></div>
-            <div class="kv"><span>持仓</span><b>{{ account?.positions?.length || 0 }} 个</b></div>
+            <div class="kv"><span>期货公司</span><b>{{ monitorBrokerName }}</b></div>
+            <div class="kv"><span>交易账号</span><b>{{ account?.username }}</b></div>
+            <div class="kv"><span>今日下单笔数</span><b>{{ monitorToday.orders }}</b></div>
+            <div class="kv"><span>今日胜率</span><b :title="monitorToday.winTitle">{{ monitorToday.winRate }}</b></div>
+            <div class="kv"><span>连接时长</span><b>{{ connectedText }}</b></div>
             <el-button size="small" style="width: 100%" :disabled="running"
                        @click="handleMonitorLogout">
               断开监控账号
@@ -224,19 +225,20 @@
                   :title="`跟单已自动暂停：${status.paused_reason}`"
                   description="暂停期间的成交不会补跟。请核对两个账号的持仓后，点击左侧「恢复跟单」。" />
 
-        <!-- 概览：四项都是量化账号（实际下单的交易账号）的数据，口径与「下单交易」页一致 -->
+        <!-- 概览：可用资金 / 今日盈亏是量化账号（实际下单的交易账号）的数据，口径与「下单交易」页一致；
+             今日跟单笔数 / 今日胜率由后端从数据库按交易日统计（见 todayStats） -->
         <div class="stats">
-          <div class="stat">
-            <div class="stat-label">账户权益</div>
-            <div class="stat-value">{{ myStat.balance }}</div>
-          </div>
           <div class="stat">
             <div class="stat-label">可用资金</div>
             <div class="stat-value">{{ myStat.available }}</div>
           </div>
           <div class="stat">
-            <div class="stat-label">使用率</div>
-            <div class="stat-value">{{ myStat.usageRate }}</div>
+            <div class="stat-label">今日跟单笔数</div>
+            <div class="stat-value">{{ todayStats.orders }}</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">今日胜率</div>
+            <div class="stat-value" :title="todayStats.winTitle">{{ todayStats.winRate }}</div>
           </div>
           <div class="stat">
             <div class="stat-label">今日盈亏</div>
@@ -410,6 +412,13 @@ const MONITOR_BROKERS = ['citic', 'simnow', 'simnow_724', 'ctp_eval', 'ctp_sim']
 const brokerOptions = computed(() =>
   brokerGroups.value.flatMap(g => g.items).filter(b => MONITOR_BROKERS.includes(b.value))
 )
+// 已连接的监控账号所属期货公司的显示名：后端快照里的 broker 是 value，对应到列表里的名称；列表还没加载 / 找不到时退回 value
+const monitorBrokerName = computed(() => {
+  const v = account.value?.broker
+  if (!v) return '-'
+  const hit = brokerGroups.value.flatMap(g => g.items).find(b => b.value === v)
+  return hit?.name || v
+})
 const form = reactive({ broker: '', username: '', password: '' })
 const rememberAccount = ref(true)   // 记住账号密码：登录成功后由后端保存（勾选）或清除（未勾选）
 const loggingIn = ref(false)
@@ -419,6 +428,18 @@ const {
   stat: myStat, positions: myPositions, orders: myOrders, closing, refresh: refreshMyAccount, closePosition, cancelOne
 } = useMyAccount()
 const monitorOn = computed(() => !!status.value?.monitor_connected)
+// 连接时长：以后端记录的登录成功时间为起点，每秒刷新（时钟用本机时间，与后端同机）
+const nowSec = ref(Date.now() / 1000)
+let clockTimer = setInterval(() => { nowSec.value = Date.now() / 1000 }, 1000)
+const connectedText = computed(() => {
+  const at = account.value?.connected_at
+  if (!at) return '-'
+  const s = Math.max(0, Math.floor(nowSec.value - at))
+  const pad = (n) => String(n).padStart(2, '0')
+  const d = Math.floor(s / 86400)
+  const hms = `${pad(Math.floor(s % 86400 / 3600))}:${pad(Math.floor(s % 3600 / 60))}:${pad(s % 60)}`
+  return d ? `${d}天 ${hms}` : hms
+})
 // 监控账号权益 / 合约 / 当日成交、交易账号合约都加载完才允许启动（后端 start 也会再校验一次）
 const startReady = computed(() => !!status.value?.start_ready)
 
@@ -564,6 +585,30 @@ const priceDiffClass = (p) => {
 
 const money = (v) => (v === null || v === undefined ? '-' : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 }))
 const num = (v) => (v === null || v === undefined ? '-' : Number(v).toFixed(2))
+// 顶部卡片的今日跟单笔数 / 胜率（我方跟单记录）：由后端直接从数据库按【交易日】统计（status.today），
+// 交易日 = 昨晚夜盘 + 今天日盘（起点是上一个交易日 20:00，已考虑周末 / 节假日），不依赖页面上最多 500 条的记录列表。
+//  - orders：真正发给柜台的单子（含已成交 / 部分成交 / 已撤单 / 已拒绝 / 失败）；「已跳过」没有下单，不算
+//  - closed / wins：已算出平仓盈亏的平仓单数 / 其中盈利（> 0）的数；开仓单没有已实现盈亏，不参与
+const todayStats = computed(() => {
+  const t = status.value?.today
+  if (!t) return { orders: '-', winRate: '-', winTitle: '' }
+  return {
+    orders: t.orders,
+    winRate: t.closed ? `${((t.wins / t.closed) * 100).toFixed(1)}%` : '-',
+    winTitle: t.closed ? `今日已平仓 ${t.closed} 笔，盈利 ${t.wins} 笔` : '今日暂无已算出盈亏的平仓单'
+  }
+})
+// 监控账号模块里的今日下单笔数 / 胜率：是【被监控账号自己】的数据（后端按它的当日委托 / 成交统计），
+// 和上面顶部卡片（我方跟单记录的统计）不是一回事。胜率 = 今日已算出盈亏的平仓成交里盈利的占比
+const monitorToday = computed(() => {
+  const t = account.value?.today
+  if (!t) return { orders: '-', winRate: '-', winTitle: '' }
+  return {
+    orders: t.orders,
+    winRate: t.closed ? `${((t.wins / t.closed) * 100).toFixed(1)}%` : '-',
+    winTitle: t.closed ? `今日平仓成交 ${t.closed} 笔，盈利 ${t.wins} 笔` : '今日暂无已算出盈亏的平仓成交'
+  }
+})
 // 平仓盈亏列：只有平仓类记录、有成交、且后端算得出来（close_pnl 不是 null）才显示数字，其余一律显示 -
 const hasClosePnl = (r) => String(r.action || '').startsWith('close') && r.close_pnl !== null && r.close_pnl !== undefined
 
@@ -734,6 +779,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   timer && clearInterval(timer)
+  clearInterval(clockTimer)
   clearTimeout(logsScrollTimer)
   // 离开页面时立即保存尚未落盘的修改
   if (saveTimer) {

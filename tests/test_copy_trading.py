@@ -1,4 +1,4 @@
-"""量化监控跟单引擎的单元测试：python -m pytest tests/test_copy_trading.py -q
+﻿"""量化监控跟单引擎的单元测试：python -m pytest tests/test_copy_trading.py -q
 
 用 FakeCtp 替换 ctp_service，不依赖真实 CTP / 网络，覆盖：
 手数计算、开平分类、配置校验、品种白名单 / 信号延迟、平仓防多平、去重、基线过滤、下单与撤单。"""
@@ -1463,3 +1463,39 @@ def test_database_failure_does_not_break_following(fake, monkeypatch):
     recs = e.get_records()
     assert [r["id"] for r in recs] == [2, 1] and recs[0]["status"] == ct.ST_FILLED
     e.stop()
+
+
+# ---- 交易日起点（今日统计从昨晚夜盘开始算）----
+
+def _day_start(text, days=None, monkeypatch=None):
+    from datetime import datetime
+    from backend.services import calendar_service
+    cal = None if days is None else {"days": days, "fetchedAt": 0, "stale": False}
+    monkeypatch.setattr(calendar_service, "cached", lambda: cal)
+    got = ct.trading_day_start(datetime.strptime(text, "%Y-%m-%d %H:%M"))
+    return datetime.fromtimestamp(got).strftime("%Y-%m-%d %H:%M")
+
+
+def test_trading_day_start_daytime_includes_last_night_session(monkeypatch):
+    # 周五白天：起点 = 周四 20:00（含周四夜盘）
+    assert _day_start("2026-12-04 14:50", monkeypatch=monkeypatch) == "2026-12-03 20:00"
+    assert _day_start("2026-12-04 19:59", monkeypatch=monkeypatch) == "2026-12-03 20:00"
+
+
+def test_trading_day_start_after_night_open_moves_to_today(monkeypatch):
+    assert _day_start("2026-12-04 20:00", monkeypatch=monkeypatch) == "2026-12-04 20:00"
+    assert _day_start("2026-12-04 22:30", monkeypatch=monkeypatch) == "2026-12-04 20:00"
+    assert _day_start("2026-12-05 01:00", monkeypatch=monkeypatch) == "2026-12-04 20:00"   # 周六凌晨仍是周五夜盘
+
+
+def test_trading_day_start_weekend_falls_back_to_friday_night(monkeypatch):
+    assert _day_start("2026-12-07 09:00", monkeypatch=monkeypatch) == "2026-12-04 20:00"   # 周一
+    assert _day_start("2026-12-06 12:00", monkeypatch=monkeypatch) == "2026-12-04 20:00"   # 周日
+
+
+def test_trading_day_start_uses_calendar_for_holidays(monkeypatch):
+    # 日历里 12-03 是节假日（不在交易日列表）：周五白天往前找，跳过 12-03，落到 12-02 20:00
+    days = ["2026-12-01", "2026-12-02", "2026-12-04"]
+    assert _day_start("2026-12-04 14:50", days=days, monkeypatch=monkeypatch) == "2026-12-02 20:00"
+    # 节假日当晚不开夜盘：12-03 21:00 的起点仍是上一个交易日
+    assert _day_start("2026-12-03 21:00", days=days, monkeypatch=monkeypatch) == "2026-12-02 20:00"
