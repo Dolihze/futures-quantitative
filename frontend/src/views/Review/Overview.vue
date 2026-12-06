@@ -54,7 +54,7 @@
         <div class="empty-icon">📈</div>
         <div class="empty-title">{{ fileCount ? '所选时间范围内没有成交记录' : '还没有交易记录' }}</div>
         <div class="empty-desc">
-          {{ fileCount ? '请换一个时间范围' : '请先到「数据库管理 → 历史交易记录管理」导入期货公司的成交明细' }}
+          {{ fileCount ? '请换一个时间范围' : '请先到「数据库管理 → 交易记录」导入期货公司的成交明细' }}
         </div>
         <router-link v-if="!fileCount" to="/database" class="ov-empty-btn">去导入</router-link>
       </div>

@@ -60,7 +60,7 @@
         v-if="contractsLoaded && !contracts.length"
         class="overview-alert"
         type="warning"
-        title="本地历史行情库为空：回测使用「数据库管理 → 历史行情数据管理」里导入的 tick 数据，请先导入合约。"
+        title="本地历史行情库为空：回测使用「数据库管理 → 历史行情」里导入的 tick 数据，请先导入合约。"
         show-icon
         :closable="false"
       >

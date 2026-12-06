@@ -18,14 +18,14 @@
     <div class="db-body">
       <div class="db-tabs" role="tablist">
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'trades' }"
-                :aria-selected="tab === 'trades'" @click="tab = 'trades'">历史交易记录管理</button>
+                :aria-selected="tab === 'trades'" @click="tab = 'trades'">交易记录</button>
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'market' }"
-                :aria-selected="tab === 'market'" @click="tab = 'market'">历史行情数据管理</button>
+                :aria-selected="tab === 'market'" @click="tab = 'market'">历史行情</button>
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'backup' }"
                 :aria-selected="tab === 'backup'" @click="tab = 'backup'">数据备份与迁移</button>
       </div>
 
-      <!-- ============ 历史交易记录管理 ============ -->
+      <!-- ============ 交易记录 ============ -->
       <div v-if="tab === 'trades'" class="db-content">
         <el-dialog v-model="reviewImportVisible" title="导入交易记录" width="480px" class="db-import-dialog"
                    @closed="resetReviewImport" append-to-body :close-on-click-modal="!reviewImporting" :close-on-press-escape="!reviewImporting">
@@ -145,7 +145,7 @@
         </div>
       </div>
 
-      <!-- ============ 历史行情数据管理 ============ -->
+      <!-- ============ 历史行情 ============ -->
       <div v-else-if="tab === 'market'" class="db-content">
         <el-dialog v-model="marketImportVisible" title="导入历史行情" width="480px" class="db-import-dialog"
                    @closed="resetMarketImport" append-to-body :close-on-click-modal="!marketImporting" :close-on-press-escape="!marketImporting">
@@ -454,7 +454,7 @@ import { useDepthImportStore } from '@/stores/depthImport'
 import BackupPanel from './BackupPanel.vue'
 
 const route = useRoute()
-// 当前 Tab：trades = 历史交易记录管理，market = 历史行情数据管理，backup = 数据备份与迁移（可用 ?tab=market / ?tab=backup 直达）
+// 当前 Tab：trades = 交易记录，market = 历史行情，backup = 数据备份与迁移（可用 ?tab=market / ?tab=backup 直达）
 const TABS = ['trades', 'market', 'backup']
 const queryTab = String(route.query.tab || '')     // ?tab= 可能是数组或空，统一成字符串再比较
 const tab = ref(TABS.includes(queryTab) ? queryTab : 'trades')
@@ -913,7 +913,7 @@ async function removeUnrecognized(name) {
   loadContracts()
 }
 
-// ==================== 历史交易记录管理（交易复盘的文件） ====================
+// ==================== 交易记录（交易复盘的文件） ====================
 const reviewUploadRef = ref(null)
 const reviewImportVisible = ref(false)   // 「导入交易记录」弹窗
 const reviewLoading = ref(false)

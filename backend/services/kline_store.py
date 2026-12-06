@@ -1,6 +1,6 @@
 """本地历史行情库 -> 分钟 K 线。
 
-数据来源是「数据库管理 / 历史行情数据管理」维护的 depth_files 里的 tick CSV（见 depth_service）。
+数据来源是「数据库管理 / 历史行情」维护的 depth_files 里的 tick CSV（见 depth_service）。
 回测与交易复盘都从这里取 K 线，不再访问任何在线行情接口。
 
 约定（沿用原先在线分钟线的格式，前端不用改）：
@@ -20,7 +20,7 @@ KLINE_PERIODS = ('1', '5', '15', '30', '60')
 
 # 合约 tick 的解析缓存和分钟 K 线缓存都在 services/tick_cache.py（和深度行情共用，同一合约只解析一次，按内存预算淘汰）。
 # 缓存签名 = 该合约所有文件的 (名称, 大小, mtime_ns)，导入 / 删除 / 覆盖文件后自动失效。
-IMPORT_HINT = '请先到「数据库管理 → 历史行情数据管理」导入该合约的 tick 数据'
+IMPORT_HINT = '请先到「数据库管理 → 历史行情」导入该合约的 tick 数据'
 
 
 def normalize_symbol(symbol):

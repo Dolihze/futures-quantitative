@@ -88,7 +88,7 @@ export function logout() {
   })
 }
 
-// 量化回测：可回测的合约 = 「数据库管理 → 历史行情数据管理」里已导入的合约。
+// 量化回测：可回测的合约 = 「数据库管理 → 历史行情」里已导入的合约。
 // recent = 最近手动选过的合约（最新在前，最多 3 个）；default = 进页面默认加载的合约（最近使用的第一个）
 /** @returns {Promise<import('./types').BacktestContracts>} */
 export function getBacktestContracts() {
