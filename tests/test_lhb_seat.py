@@ -259,6 +259,39 @@ def test_upload_and_summary():
     assert c["contracts"][1]["rows"] == 3
 
 
+def test_ranking_by_date_and_product():
+    other = HEAD + "\n20200319,SHFE,AG.SHFE,AG2006.SHFE,国泰君安,0,合约级,10,1,5,1,5\n"
+    upload(SAMPLE, name="a.csv")
+    upload(other, name="b.csv")
+
+    # 缺省 = 最新交易日、全部品种
+    d = client.get("/api/lhb-seat/ranking").get_json()
+    assert d["success"] and d["date"] == "2020-03-19"
+    assert d["dates"] == ["2020-03-19", "2020-03-18"]
+    assert [(p["product"], p["exchange"]) for p in d["products"]] == [("AG", "SHFE"), ("MA", "CZCE")]
+    assert {(r["product"], r["seat"]) for r in d["rows"]} == {("AG", "国泰君安"), ("MA", "东海期货")}
+    assert d["rows"][0]["short_position"] == 5 and d["rows"][1]["short_position"] is None
+
+    # 指定日期 + 品种（品种大小写不敏感），同合约内按多头持仓降序
+    d = client.get("/api/lhb-seat/ranking?date=2020-03-18&product=ma").get_json()
+    assert d["date"] == "2020-03-18" and d["product"] == "MA"
+    assert [r["seat"] for r in d["rows"] if r["contract"] == "MA2005"] == ["东吴期货", "一德期货"]
+    assert len(d["rows"]) == 5 and {r["trade_date"] for r in d["rows"]} == {"2020-03-18"}
+
+    # 只选品种：取该品种最新有数据的交易日
+    assert client.get("/api/lhb-seat/ranking?product=AG").get_json()["date"] == "2020-03-19"
+    assert client.get("/api/lhb-seat/ranking?product=MA").get_json()["date"] == "2020-03-19"
+
+    # 当天没有的品种 / 没有数据的日期 -> 空结果，不报错
+    assert client.get("/api/lhb-seat/ranking?date=2020-03-18&product=AG").get_json()["rows"] == []
+    assert client.get("/api/lhb-seat/ranking?date=1999-01-01").get_json()["rows"] == []
+
+
+def test_ranking_empty_db():
+    d = client.get("/api/lhb-seat/ranking").get_json()
+    assert d == {"success": True, "date": "", "product": "", "rows": [], "dates": [], "products": []}
+
+
 def test_upload_rejects_bad_file_without_partial_import():
     bad = SAMPLE + "20200320,CZCE,MA.CZCE,MA005.CZCE,坏,0,合约级,x,0,0,0,0\n"
     r = upload(bad)

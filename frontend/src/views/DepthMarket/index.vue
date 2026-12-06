@@ -20,21 +20,27 @@
       <el-radio-group v-model="scope" size="small">
         <el-radio-button value="watch">自选合约</el-radio-button>
         <el-radio-button value="all">所有合约</el-radio-button>
+        <el-radio-button value="lhb">龙虎榜</el-radio-button>
       </el-radio-group>
       <el-input
+        v-if="scope !== 'lhb'"
         v-model="keyword"
         size="small"
         clearable
         placeholder="搜索合约代码 / 名称"
         class="all-search"
       />
-      <span class="all-count">
+      <span v-if="scope !== 'lhb'" class="all-count">
         <template v-if="scope === 'all'">共 {{ filteredContracts.length }} 个合约，自选 {{ watchCount }}/{{ MAX_WATCH }} 个</template>
         <template v-else>自选 {{ watchCount }}/{{ MAX_WATCH }} 个合约</template>
       </span>
-      <a class="saved-files-refresh" :class="{ disabled: contractsLoading }" @click="loadContracts">刷新</a>
+      <a v-if="scope !== 'lhb'" class="saved-files-refresh" :class="{ disabled: contractsLoading }" @click="loadContracts">刷新</a>
+      <a v-else class="saved-files-refresh" @click="lhbRef?.reload()">刷新</a>
       <router-link to="/database" class="manage-link inline">管理 / 导入数据 →</router-link>
     </div>
+
+    <!-- 龙虎榜：每日席位持仓排名，支持日期 / 品种筛选。v-if 切走时卸载，切回来重新取最新数据 -->
+    <DepthLhb v-if="scope === 'lhb'" ref="lhbRef" />
 
     <!-- 所有合约：一张大表，列出全部已导入合约；不展示深度行情，选合约加入自选后进入自选查看 -->
     <div v-if="scope === 'all'" class="all-container">
@@ -89,7 +95,7 @@
       </div>
     </div>
 
-    <div v-else class="main-container">
+    <div v-else-if="scope === 'watch'" class="main-container">
       <!-- 左侧：自选合约，点击切换 -->
       <aside class="sidebar">
         <div class="control-panel">
@@ -250,6 +256,7 @@ import {
 import DepthKline from './DepthKline.vue'
 import DepthFootprint from './DepthFootprint.vue'
 import DepthBook from './DepthBook.vue'
+import DepthLhb from './DepthLhb.vue'
 
 const PERIOD_OPTIONS = [
   { value: 1, label: '1分' }, { value: 5, label: '5分' }, { value: 15, label: '15分' },
@@ -383,8 +390,10 @@ async function openContract(symbol) {
 }
 
 // ---------- 自选合约 / 所有合约 ----------
-// scope：watch = 自选合约（默认，深度行情页面）；all = 所有合约（只有一张大表，不展示深度行情）
+// scope：watch = 自选合约（默认，深度行情页面）；all = 所有合约（只有一张大表，不展示深度行情）；
+// lhb = 龙虎榜（每日席位持仓排名，独立子组件 DepthLhb，自带日期 / 品种筛选，不依赖合约列表）
 const scope = ref('watch')
+const lhbRef = ref(null)   // 龙虎榜子组件，用于顶部「刷新」
 const keyword = ref('')
 const WATCH_KEY = 'depth.watchlist'   // 自选合约代码列表：存后端数据库，localStorage 只作本地副本
 
@@ -496,7 +505,7 @@ function enterWatch(symbol) {
 
 // 离开自选界面（切到所有合约）时停掉回放，避免后台继续请求
 watch(scope, (v) => {
-  if (v === 'all') stopPlay()
+  if (v !== 'watch') stopPlay()
   else if (!fileInfo.value) openDefault()
 })
 

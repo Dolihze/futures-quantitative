@@ -70,6 +70,25 @@ def lhb_seat_contracts():
     return jsonify({"success": True, "product": product, "contracts": contracts})
 
 
+@bp.route('/api/lhb-seat/ranking')
+def lhb_seat_ranking():
+    """深度行情「龙虎榜」：某个交易日的席位持仓排名。参数：date（YYYY-MM-DD，缺省 = 最新交易日）、product（可选，缺省 = 全部品种）。
+
+    返回 dates（有数据的全部交易日，新到旧，供日期选择器禁用无数据日期）、products（有数据的品种）、
+    date（实际查询的日期）、rows（该日明细）。选了品种但缺省日期时，取该品种最新有数据的交易日。"""
+    date = (request.args.get('date') or '').strip()
+    product = (request.args.get('product') or '').strip().upper()
+    opts = store.ranking_options()
+    if not date:
+        if product:
+            date = max((p["end"] for p in opts["products"] if p["product"] == product), default="")
+        else:
+            date = opts["dates"][0] if opts["dates"] else ""
+    rows = store.ranking(date, product or None) if date else []
+    return jsonify({"success": True, "date": date, "product": product, "rows": rows,
+                    "dates": opts["dates"], "products": opts["products"]})
+
+
 @bp.route('/api/lhb-seat/products', methods=['DELETE'])
 def lhb_seat_product_delete():
     """删除一个品种的全部龙虎榜数据。"""

@@ -502,6 +502,37 @@ class LhbSeatContracts(ApiResult):
     contracts: list[LhbSeatContract]
 
 
+class LhbSeatRankingRow(_Model):
+    """龙虎榜一行：品种 x 合约 x 席位（持仓类字段为空 = 交易所未披露）。"""
+    trade_date: str
+    exchange: str
+    product: str
+    contract: str       # 品种级汇总行为空串
+    seat: str
+    is_total: int       # 1 = 汇总行
+    granularity: str
+    long_position: Optional[float] = None
+    long_change: Optional[float] = None
+    short_position: Optional[float] = None
+    short_change: Optional[float] = None
+    net_position: Optional[float] = None
+
+
+class LhbSeatRankingProduct(_Model):
+    product: str
+    exchange: str
+    start: str
+    end: str
+
+
+class LhbSeatRanking(ApiResult):
+    date: str           # 实际查询的交易日，库里没有任何数据时为空串
+    product: str        # 筛选的品种，空串 = 全部
+    rows: list[LhbSeatRankingRow]
+    dates: list[str]    # 有数据的全部交易日（新到旧）
+    products: list[LhbSeatRankingProduct]
+
+
 class LhbSeatImportResult(ApiResult):
     name: str
     overwritten: bool
@@ -552,6 +583,7 @@ RESPONSES: dict[tuple[str, str], type[BaseModel]] = {
     ("POST", "/api/lhb-seat/upload"): LhbSeatImportResult,
     ("GET", "/api/lhb-seat/summary"): LhbSeatSummary,
     ("GET", "/api/lhb-seat/contracts"): LhbSeatContracts,
+    ("GET", "/api/lhb-seat/ranking"): LhbSeatRanking,
     ("GET", "/api/calendar/trading-days"): CalendarTradingDays,
     ("GET", "/api/sessions"): SessionResult,
     ("GET", "/api/sessions/all"): SessionsAll,

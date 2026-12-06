@@ -44,6 +44,23 @@ export function getLhbSeatContracts(product, exchange) {
 }
 
 /**
+ * 深度行情「龙虎榜」：某个交易日的席位持仓排名（同时返回可选的交易日 / 品种）
+ * @param {{ date?: string, product?: string }} [params] date 缺省 = 最新交易日；product 缺省 = 全部品种
+ * @returns {Promise<import('./types').LhbSeatRanking>}
+ */
+export function getLhbSeatRanking(params = {}) {
+  return http({
+    url: '/api/lhb-seat/ranking',
+    method: 'get',
+    params: {
+      ...(params.date ? { date: params.date } : {}),
+      ...(params.product ? { product: params.product } : {})
+    },
+    silent: true
+  })
+}
+
+/**
  * 删除一个品种的全部龙虎榜数据
  * @param {string} product
  * @param {string} [exchange]

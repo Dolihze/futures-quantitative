@@ -312,6 +312,46 @@ def query(product=None, contract=None, start=None, end=None, seat=None, is_total
         return []
 
 
+def ranking_options():
+    """龙虎榜页面的筛选项：{dates: [有数据的交易日，新到旧], products: [{product, exchange, start, end}]}。
+
+    products 按品种排序；库不可用返回空。"""
+    try:
+        with _lock:
+            conn = _connect()
+            dates = [r[0] for r in conn.execute(
+                "SELECT DISTINCT trade_date FROM lhb_seat ORDER BY trade_date DESC").fetchall()]
+            prods = conn.execute(
+                "SELECT product, exchange, MIN(trade_date), MAX(trade_date) FROM lhb_seat"
+                " GROUP BY product, exchange ORDER BY product, exchange").fetchall()
+    except (sqlite3.Error, OSError) as e:
+        print(f"[LhbSeatStore] 读取龙虎榜筛选项失败: {e}")
+        return {"dates": [], "products": []}
+    return {"dates": dates,
+            "products": [{"product": r[0], "exchange": r[1], "start": r[2], "end": r[3]} for r in prods]}
+
+
+def ranking(trade_date, product=None):
+    """某个交易日的龙虎榜明细：一行 = 品种 x 合约 x 席位。
+
+    product 为空 = 当天全部品种。排序：品种、汇总行（品种级）在前、合约，再按多头持仓降序、席位名。
+    返回 dict 列表（键同 COLUMNS）；库不可用返回 []。"""
+    sql = "SELECT " + ", ".join(COLUMNS) + " FROM lhb_seat WHERE trade_date = ?"
+    args = [trade_date]
+    if product:
+        sql += " AND product = ?"
+        args.append(product)
+    sql += (" ORDER BY product ASC, is_total DESC, contract ASC,"
+            " COALESCE(long_position, -1) DESC, seat ASC")
+    try:
+        with _lock:
+            rows = _connect().execute(sql, args).fetchall()
+        return [dict(zip(COLUMNS, r)) for r in rows]
+    except (sqlite3.Error, OSError) as e:
+        print(f"[LhbSeatStore] 查询龙虎榜失败 {trade_date}: {e}")
+        return []
+
+
 def remove_product(product, exchange=None):
     """删除某品种全部龙虎榜数据，并清掉涉及的品种已经一个都不剩的导入记录。返回删除的行数；失败抛 SeatStoreError。"""
     sql = "DELETE FROM lhb_seat WHERE product = ?"

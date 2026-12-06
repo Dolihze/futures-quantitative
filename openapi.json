@@ -1179,6 +1179,37 @@
         }
       }
     },
+    "/api/lhb-seat/ranking": {
+      "get": {
+        "operationId": "get_lhb_seat_lhb_seat_ranking",
+        "summary": "深度行情「龙虎榜」：某个交易日的席位持仓排名。参数：date（YYYY-MM-DD，缺省 = 最新交易日）、product（可选，缺省 = 全部品种）。",
+        "tags": [
+          "lhb_seat"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LhbSeatRanking"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/lhb-seat/summary": {
       "get": {
         "operationId": "get_lhb_seat_lhb_seat_summary",
@@ -4833,6 +4864,233 @@
           "seatCount"
         ],
         "title": "LhbSeatProduct",
+        "type": "object"
+      },
+      "LhbSeatRanking": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expired"
+          },
+          "exists": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exists"
+          },
+          "fileMissing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filemissing"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/LhbSeatRankingRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "dates": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dates",
+            "type": "array"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/LhbSeatRankingProduct"
+            },
+            "title": "Products",
+            "type": "array"
+          }
+        },
+        "required": [
+          "success",
+          "date",
+          "product",
+          "rows",
+          "dates",
+          "products"
+        ],
+        "title": "LhbSeatRanking",
+        "type": "object"
+      },
+      "LhbSeatRankingProduct": {
+        "properties": {
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "product",
+          "exchange",
+          "start",
+          "end"
+        ],
+        "title": "LhbSeatRankingProduct",
+        "type": "object"
+      },
+      "LhbSeatRankingRow": {
+        "description": "龙虎榜一行：品种 x 合约 x 席位（持仓类字段为空 = 交易所未披露）。",
+        "properties": {
+          "trade_date": {
+            "title": "Trade Date",
+            "type": "string"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "contract": {
+            "title": "Contract",
+            "type": "string"
+          },
+          "seat": {
+            "title": "Seat",
+            "type": "string"
+          },
+          "is_total": {
+            "title": "Is Total",
+            "type": "integer"
+          },
+          "granularity": {
+            "title": "Granularity",
+            "type": "string"
+          },
+          "long_position": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Long Position"
+          },
+          "long_change": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Long Change"
+          },
+          "short_position": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Short Position"
+          },
+          "short_change": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Short Change"
+          },
+          "net_position": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Net Position"
+          }
+        },
+        "required": [
+          "trade_date",
+          "exchange",
+          "product",
+          "contract",
+          "seat",
+          "is_total",
+          "granularity"
+        ],
+        "title": "LhbSeatRankingRow",
         "type": "object"
       },
       "LhbSeatSummary": {
