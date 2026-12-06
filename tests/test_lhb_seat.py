@@ -1,0 +1,414 @@
+"""龙虎榜席位 CSV 导入测试：python -m pytest tests/test_lhb_seat.py -q
+
+覆盖：CSV 解析（表头 / 日期 / 代码 / 空值 / 编码）、整体校验（有坏行则一行都不入库）、入库与台账、
+重复导入 409 + 覆盖、品种汇总 / 合约明细、删除、与 futures_lhb 互不影响、备份导出导入带上新库。
+"""
+import io
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from backend import app as backend  # noqa: E402
+from backend.core import lhb_seat_store, lhb_store  # noqa: E402
+from backend.services import lhb_seat_service as svc  # noqa: E402
+
+client = backend.app.test_client()
+
+HEAD = "交易日期,交易所,品种代码,合约代码,席位,是否汇总,数据粒度,多头持仓,多头变动,空头持仓,空头变动,净持仓"
+SAMPLE = "\n".join([
+    HEAD,
+    "20200318,CZCE,MA.CZCE,MA004.CZCE,东方汇金期货,0,合约级,2,0,0,0,2",
+    "20200318,CZCE,MA.CZCE,MA004.CZCE,广州期货,0,合约级,1,0,0,0,1",
+    "20200318,CZCE,MA.CZCE,MA004.CZCE,建信期货,0,合约级,0,0,9,0,-9",
+    "20200318,CZCE,MA.CZCE,MA005.CZCE,一德期货,0,合约级,14181,0,8290,0,5891",
+    "20200318,CZCE,MA.CZCE,MA005.CZCE,东吴期货,0,合约级,24507,0,20784,0,3723",
+    "20200319,CZCE,MA.CZCE,MA005.CZCE,东海期货,0,合约级,15961,0,,,15961",
+]) + "\n"
+
+
+def upload(text, name="lhb.csv", overwrite=False, encoding="utf-8-sig"):
+    data = {"file": (io.BytesIO(text.encode(encoding)), name)}
+    if overwrite:
+        data["overwrite"] = "1"
+    return client.post("/api/lhb-seat/upload", data=data, content_type="multipart/form-data")
+
+
+# ---------------------------------------------------------------------------
+# 解析
+# ---------------------------------------------------------------------------
+def test_parse_sample():
+    rows = svc.parse(SAMPLE.encode("utf-8-sig"))
+    assert len(rows) == 6
+    r = rows[0]
+    assert (r["trade_date"], r["exchange"], r["product"], r["contract"]) == ("2020-03-18", "CZCE", "MA", "MA2004")
+    assert (r["seat"], r["is_total"], r["granularity"]) == ("东方汇金期货", 0, "合约级")
+    assert r["long_position"] == 2 and r["net_position"] == 2
+    assert rows[2]["net_position"] == -9
+    # 空值存 None，和 0 区分
+    assert rows[5]["short_position"] is None and rows[5]["short_change"] is None
+    assert rows[0]["short_position"] == 0
+
+
+def test_parse_gbk_and_column_order():
+    cols = HEAD.split(",")
+    shuffled = ",".join(reversed(cols)) + "\n" + ",".join(reversed(
+        "20200318,CZCE,MA.CZCE,MA004.CZCE,东方汇金期货,0,合约级,2,0,0,0,2".split(","))) + "\n"
+    rows = svc.parse(shuffled.encode("gbk"))
+    assert rows[0]["seat"] == "东方汇金期货" and rows[0]["trade_date"] == "2020-03-18"
+
+
+@pytest.mark.parametrize("day,expected", [
+    ("20200318", "2020-03-18"), ("2020-03-18", "2020-03-18"), ("2020/3/8", "2020-03-08"),
+    ("20200318.0", "2020-03-18"), ("2020-03-18 00:00:00", "2020-03-18"),
+    ("20201318", None), ("abc", None), ("", None),
+])
+def test_date_formats(day, expected):
+    assert svc._date(day) == expected
+
+
+@pytest.mark.parametrize("contract,exchange,day,expected", [
+    ("MA004", "CZCE", "2020-03-18", "MA2004"),
+    ("MA005", "CZCE", "2020-03-18", "MA2005"),
+    ("MA707", "CZCE", "2026-11-04", "MA2707"),      # 截图里的 MA707：2027 年 7 月
+    ("MA611", "CZCE", "2026-06-01", "MA2611"),      # 同年稍后的月份仍是本年
+    ("MA701", "CZCE", "2026-03-13", "MA2701"),
+    ("MA012", "CZCE", "2020-12-31", "MA2012"),      # 交割月 = 交易日所在月，仍有效
+    ("MA001", "CZCE", "2020-12-31", "MA3001"),      # 2020-01 已到期 -> 下一个十年
+    ("MA901", "CZCE", "2019-06-03", "MA2901"),
+    ("MA009", "CZCE", "2019-09-10", "MA2009"),      # 跨十年：2019 年看 9 月合约 = 2020 年 9 月
+    ("MA001", "CZCE", "2029-12-28", "MA3001"),
+    ("CF001", "CZCE", "2020-03-18", "CF3001"),      # 其它郑商所品种同样处理
+    ("MA2707", "CZCE", "2026-11-04", "MA2707"),     # 已是 4 位：原样
+    ("FU2707", "SHFE", "2026-11-04", "FU2707"),     # 其它交易所本来就是 4 位：不动
+    ("I707", "DCE", "2026-11-04", "I707"),          # 非郑商所即使是 3 位也不猜
+    ("", "CZCE", "2026-11-04", ""),                 # 品种级汇总行没有合约
+    ("MA799", "CZCE", "2026-11-04", "MA799"),       # 月份非法（脏数据）：不猜
+    ("MA700", "CZCE", "2026-11-04", "MA700"),
+])
+def test_czce_contract_expanded_to_four_digits(contract, exchange, day, expected):
+    assert svc._full_contract(contract, exchange, day) == expected
+
+
+def test_czce_three_digit_contract_stored_as_four_digits():
+    """端到端：CSV 里的 MA707 入库后是 MA2707，台账里也显示 4 位，同一天的 3 位 / 4 位写法不会成为两个合约。"""
+    text = HEAD + "\n" + "\n".join([
+        "20261104,CZCE,MA.CZCE,MA707.CZCE,甲,0,合约级,3,0,0,0,3",
+        "20261104,CZCE,MA.CZCE,MA611.CZCE,乙,0,合约级,5,0,0,0,5",
+        "20261104,SHFE,AG.SHFE,AG2612.SHFE,丙,0,合约级,7,0,0,0,7",
+    ]) + "\n"
+    assert upload(text).status_code == 200
+    assert {r["contract"] for r in lhb_seat_store.query(product="MA")} == {"MA2707", "MA2611"}
+    assert [x["contract"] for x in client.get("/api/lhb-seat/contracts?product=MA").get_json()["contracts"]] == \
+        ["MA2707", "MA2611"]
+    assert {r["contract"] for r in lhb_seat_store.query(product="AG")} == {"AG2612"}
+
+
+def test_total_rows_placeholder_contract_normalised():
+    """「是否汇总=1」行的占位合约 MA000（品种合计）存空串、不算合约；汇总=0 的真合约行即使以 000 结尾也不动。"""
+    text = HEAD + "\n" + "\n".join([
+        "20261104,CZCE,MA.CZCE,MA000.CZCE,甲,1,品种级,10,0,5,0,5",
+        "20261104,CZCE,MA.CZCE,MA707.CZCE,甲,0,合约级,3,0,0,0,3",
+    ]) + "\n"
+    assert upload(text).status_code == 200
+    by = {(r["is_total"], r["contract"]) for r in lhb_seat_store.query(product="MA")}
+    assert by == {(1, ""), (0, "MA2707")}
+    assert lhb_seat_store.summary()[0]["contractCount"] == 1            # 汇总行不算合约
+    names = [x["contract"] for x in client.get("/api/lhb-seat/contracts?product=MA").get_json()["contracts"]]
+    assert names == ["MA2707", ""]                                       # 品种级汇总排最后
+
+
+def test_total_flag_required_for_000_normalisation():
+    """汇总=0 且代码是 MA000 的行不是品种合计，不能被当成汇总行吞掉（走普通的郑商所补全，月份 00 非法 -> 原样）。"""
+    assert svc._normalize_contract("MA000", "MA", "CZCE", 0, "2026-11-04") == "MA000"
+    assert svc._normalize_contract("MA000", "MA", "CZCE", 1, "2026-11-04") == ""
+    assert svc._normalize_contract("AG000", "AG", "SHFE", 1, "2026-11-04") == ""
+
+
+def test_migration_v2_normalises_existing_rows():
+    """升级：v1 时期入库的 3 位郑商所合约 / MA000 汇总行，打开库时自动规整，行数和数值不变。"""
+    import sqlite3
+    from backend.core import db
+    path = lhb_seat_store.db_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    conn = sqlite3.connect(path)
+    lhb_seat_store._v1(conn)
+    conn.execute("PRAGMA user_version = 1")
+    ins = ("INSERT INTO lhb_seat (trade_date, exchange, product, contract, seat, is_total, granularity,"
+           " long_position, long_change, short_position, short_change, net_position)"
+           " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?)")
+    conn.executemany(ins, [
+        ("2026-11-04", "CZCE", "MA", "MA707", "甲", 0, "合约级", 3, 3),
+        ("2020-03-18", "CZCE", "MA", "MA004", "甲", 0, "合约级", 2, 2),
+        ("2026-11-04", "CZCE", "MA", "MA000", "甲", 1, "品种级", 9, 9),
+        ("2026-11-04", "CZCE", "MA", "MA2707", "乙", 0, "合约级", 4, 4),        # 已是 4 位的不动
+        ("2026-11-04", "SHFE", "AG", "AG2612", "丙", 0, "合约级", 7, 7),         # 其它交易所不动
+        ("2026-11-04", "CZCE", "MA", "MA611", "甲", 0, "合约级", 1, 1),
+        ("2026-11-04", "CZCE", "MA", "MA2611", "甲", 0, "合约级", 5, 5),        # 与上一行改名后撞主键：保留一行
+    ])
+    conn.commit()
+    conn.close()
+
+    rows = lhb_seat_store.query()                      # 打开库 -> 触发迁移
+    got = {(r["product"], r["contract"], r["seat"], r["is_total"]): r["long_position"] for r in rows}
+    assert got[("MA", "MA2707", "甲", 0)] == 3
+    assert got[("MA", "MA2004", "甲", 0)] == 2
+    assert got[("MA", "", "甲", 1)] == 9
+    assert got[("MA", "MA2707", "乙", 0)] == 4
+    assert got[("AG", "AG2612", "丙", 0)] == 7
+    assert ("MA", "MA611", "甲", 0) not in got and ("MA", "MA000", "甲", 1) not in got
+    assert len(rows) == 6                              # 7 行 - 1 行主键撞车
+    assert lhb_seat_store._connect().execute("PRAGMA user_version").fetchone()[0] == len(lhb_seat_store.MIGRATIONS)
+    names = {r[0] for r in lhb_seat_store._connect().execute(
+        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='lhb_seat'")}
+    assert {"idx_lhb_seat_product_day", "idx_lhb_seat_contract_day"} <= names
+
+
+def test_migration_v2_noop_when_nothing_to_change():
+    import sqlite3
+    path = lhb_seat_store.db_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    conn = sqlite3.connect(path)
+    lhb_seat_store._v1(conn)
+    conn.execute("PRAGMA user_version = 1")
+    conn.execute("INSERT INTO lhb_seat VALUES ('2026-11-04','SHFE','AG','AG2612','丙',0,'合约级',1,0,0,0,1)")
+    conn.commit()
+    conn.close()
+    assert len(lhb_seat_store.query()) == 1
+    assert lhb_seat_store._connect().execute("PRAGMA user_version").fetchone()[0] == 2
+
+
+def test_backup_import_upgrades_old_snapshot(tmp_path):
+    """旧版（v1）导出包里的 3 位合约 / MA000 汇总行，导入时先规整，不会把旧写法写回本机库。"""
+    import sqlite3
+    from backend.services import backup_service as bs
+
+    snap = str(tmp_path / "old.db")
+    c = sqlite3.connect(snap)
+    lhb_seat_store._v1(c)
+    c.execute("PRAGMA user_version = 1")
+    c.execute("INSERT INTO lhb_seat VALUES ('2026-11-04','CZCE','MA','MA707','甲',0,'合约级',3,0,0,0,3)")
+    c.execute("INSERT INTO lhb_seat VALUES ('2026-11-04','CZCE','MA','MA000','甲',1,'品种级',9,0,0,0,9)")
+    c.commit()
+    c.close()
+    bs._import_one_db("lhb_seat.db", snap, bs.MERGE)
+    assert {(r["contract"], r["is_total"]) for r in lhb_seat_store.query()} == {("MA2707", 0), ("", 1)}
+
+
+def test_czce_three_and_four_digit_same_row_is_duplicate():
+    """MA707 和 MA2707 是同一个合约：文件里同一天同一席位各写一行，补全后主键相同，按重复拒绝。"""
+    text = HEAD + "\n" + "\n".join([
+        "20261104,CZCE,MA.CZCE,MA707.CZCE,甲,0,合约级,3,0,0,0,3",
+        "20261104,CZCE,MA.CZCE,MA2707.CZCE,甲,0,合约级,3,0,0,0,3",
+    ]) + "\n"
+    r = upload(text)
+    assert r.status_code == 400 and "重复" in r.get_json()["message"]
+
+
+def test_parse_missing_columns():
+    with pytest.raises(svc.SeatParseError, match="缺少必需的列：.*净持仓"):
+        svc.parse("交易日期,交易所,品种代码,合约代码,席位,是否汇总,数据粒度,多头持仓,多头变动,空头持仓,空头变动\n".encode())
+
+
+def test_parse_empty():
+    with pytest.raises(svc.SeatParseError):
+        svc.parse(b"")
+    with pytest.raises(svc.SeatParseError, match="没有数据行"):
+        svc.parse((HEAD + "\n").encode())
+
+
+def test_parse_reports_all_bad_rows_and_dupes():
+    text = "\n".join([
+        HEAD,
+        "20200318,CZCE,MA.CZCE,MA004.CZCE,甲,0,合约级,1,0,0,0,1",
+        "2020xx18,CZCE,MA.CZCE,MA004.CZCE,乙,0,合约级,1,0,0,0,1",
+        "20200318,CZCE,MA.CZCE,MA004.CZCE,丙,2,合约级,1,0,0,0,1",
+        "20200318,CZCE,MA.CZCE,MA004.CZCE,丁,0,合约级,abc,0,0,0,1",
+        "20200318,CZCE,MA.CZCE,MA004.CZCE,甲,0,合约级,1,0,0,0,1",
+    ])
+    with pytest.raises(svc.SeatParseError) as e:
+        svc.parse(text.encode())
+    msg = str(e.value)
+    assert "4 处问题" in msg and "第 3 行" in msg and "交易日期" in msg
+    assert "第 4 行" in msg and "是否汇总" in msg
+    assert "第 5 行" in msg and "多头持仓" in msg
+    assert "第 6 行：与第 2 行重复" in msg
+
+
+# ---------------------------------------------------------------------------
+# 导入接口
+# ---------------------------------------------------------------------------
+def test_upload_and_summary():
+    r = upload(SAMPLE)
+    assert r.status_code == 200, r.get_json()
+    d = r.get_json()
+    assert d["success"] and d["rows"] == 6 and d["days"] == 2
+    assert d["start"] == "2020-03-18" and d["end"] == "2020-03-19" and d["products"] == ["MA"]
+
+    s = client.get("/api/lhb-seat/summary").get_json()
+    assert s["totalRows"] == 6 and s["size"] > 0
+    p = s["products"][0]
+    assert (p["product"], p["exchange"], p["contractCount"], p["days"], p["rows"], p["seatCount"]) == \
+        ("MA", "CZCE", 2, 2, 6, 6)
+    assert s["files"][0]["name"] == "lhb.csv" and s["files"][0]["rows"] == 6
+
+    c = client.get("/api/lhb-seat/contracts?product=ma").get_json()
+    assert [x["contract"] for x in c["contracts"]] == ["MA2005", "MA2004"]    # 新合约在前；郑商所 3 位年月已补成 4 位
+    assert c["contracts"][1]["rows"] == 3
+
+
+def test_upload_rejects_bad_file_without_partial_import():
+    bad = SAMPLE + "20200320,CZCE,MA.CZCE,MA005.CZCE,坏,0,合约级,x,0,0,0,0\n"
+    r = upload(bad)
+    assert r.status_code == 400 and "第 8 行" in r.get_json()["message"]
+    assert lhb_seat_store.summary() == [] and lhb_seat_store.files() == []
+
+
+def test_upload_requires_csv_and_file():
+    assert client.post("/api/lhb-seat/upload", data={}, content_type="multipart/form-data").status_code == 400
+    r = upload(SAMPLE, name="a.xlsx")
+    assert r.status_code == 400 and "csv" in r.get_json()["message"]
+
+
+def test_duplicate_upload_409_then_overwrite():
+    assert upload(SAMPLE).status_code == 200
+    r = upload(SAMPLE)
+    d = r.get_json()
+    assert r.status_code == 409 and d["exists"] and d["name"] == "lhb.csv" and "已导入过" in d["message"]
+    assert lhb_seat_store.summary()[0]["rows"] == 6
+
+    r = upload(SAMPLE, overwrite=True)
+    assert r.status_code == 200 and r.get_json()["overwritten"] is True
+    assert lhb_seat_store.summary()[0]["rows"] == 6          # 覆盖不会让行数翻倍
+
+
+def test_different_name_same_days_conflicts():
+    assert upload(SAMPLE, name="a.csv").status_code == 200
+    r = upload(SAMPLE, name="b.csv")
+    assert r.status_code == 409 and "已有" in r.get_json()["message"]
+
+
+def test_overwrite_clears_stale_seats_of_same_contract_day():
+    assert upload(SAMPLE).status_code == 200
+    # 新文件只含 MA004 在 20200318 的一个席位：覆盖后，MA004 该日的旧席位（广州 / 建信）被清掉，
+    # 同一天的 MA005 和 20200319 的数据不受影响
+    new = HEAD + "\n20200318,CZCE,MA.CZCE,MA004.CZCE,东方汇金期货,0,合约级,5,1,0,0,5\n"
+    assert upload(new, name="new.csv", overwrite=True).status_code == 200
+    rows = lhb_seat_store.query(product="MA")
+    assert {(r["trade_date"], r["contract"], r["seat"]) for r in rows} == {
+        ("2020-03-18", "MA2004", "东方汇金期货"),
+        ("2020-03-18", "MA2005", "东吴期货"),
+        ("2020-03-18", "MA2005", "一德期货"),
+        ("2020-03-19", "MA2005", "东海期货"),
+    }
+    assert len(rows) == 4
+    assert next(r for r in rows if r["contract"] == "MA2004")["long_position"] == 5
+
+
+def test_overwrite_does_not_wipe_other_contracts_of_same_day():
+    """回归：只含部分合约的文件覆盖导入，不能把同一天其它合约（可能来自别的文件）的数据一起删掉。"""
+    full = HEAD + "\n" + "\n".join([
+        "20200318,CZCE,MA.CZCE,MA004.CZCE,甲,0,合约级,1,0,0,0,1",
+        "20200318,CZCE,MA.CZCE,MA005.CZCE,乙,0,合约级,2,0,0,0,2",
+    ]) + "\n"
+    partial = HEAD + "\n20200318,CZCE,MA.CZCE,MA004.CZCE,丙,0,合约级,9,0,0,0,9\n"
+    assert upload(full, name="full_day.csv").status_code == 200
+    assert upload(partial, name="partial.csv", overwrite=True).status_code == 200
+    got = {(r["contract"], r["seat"]) for r in lhb_seat_store.query(product="MA")}
+    assert got == {("MA2004", "丙"), ("MA2005", "乙")}
+
+
+def test_new_contract_on_existing_day_is_not_a_conflict():
+    """同一天补导入另一个合约的数据不算冲突（不会无谓地弹覆盖确认）。"""
+    assert upload(HEAD + "\n20200318,CZCE,MA.CZCE,MA004.CZCE,甲,0,合约级,1,0,0,0,1\n", name="a.csv").status_code == 200
+    r = upload(HEAD + "\n20200318,CZCE,MA.CZCE,MA005.CZCE,乙,0,合约级,2,0,0,0,2\n", name="b.csv")
+    assert r.status_code == 200
+    assert {x["contract"] for x in lhb_seat_store.query(product="MA")} == {"MA2004", "MA2005"}
+
+
+@pytest.mark.parametrize("bad", ["inf", "-inf", "Infinity", "1e999"])
+def test_non_finite_numbers_rejected(bad):
+    """回归：float() 能解析 inf / 1e999，但它们不是合法持仓，必须整份拒绝。"""
+    r = upload(HEAD + f"\n20200318,CZCE,MA.CZCE,MA004.CZCE,甲,0,合约级,{bad},0,0,0,1\n")
+    assert r.status_code == 400 and "多头持仓" in r.get_json()["message"]
+    assert lhb_seat_store.summary() == []
+
+
+def test_disjoint_days_append():
+    assert upload(SAMPLE, name="a.csv").status_code == 200
+    more = HEAD + "\n20200401,CZCE,MA.CZCE,MA005.CZCE,一德期货,0,合约级,1,0,0,0,1\n"
+    assert upload(more, name="b.csv").status_code == 200
+    s = lhb_seat_store.summary()[0]
+    assert s["rows"] == 7 and s["days"] == 3 and s["end"] == "2020-04-01"
+
+
+def test_multi_product_summary():
+    other = HEAD + "\n20200318,SHFE,AG.SHFE,AG2006.SHFE,国泰君安,1,品种级,10,1,5,1,5\n"
+    assert upload(SAMPLE, name="a.csv").status_code == 200
+    assert upload(other, name="b.csv").status_code == 200
+    assert [p["product"] for p in lhb_seat_store.summary()] == ["AG", "MA"]
+    assert lhb_seat_store.query(product="AG")[0]["is_total"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 删除
+# ---------------------------------------------------------------------------
+def test_delete_product():
+    other = HEAD + "\n20200318,SHFE,AG.SHFE,AG2006.SHFE,国泰君安,0,合约级,10,1,5,1,5\n"
+    upload(SAMPLE, name="a.csv")
+    upload(other, name="b.csv")
+    r = client.delete("/api/lhb-seat/products", json={"product": "ma"})
+    assert r.status_code == 200 and r.get_json()["deleted"] == 6
+    assert [p["product"] for p in lhb_seat_store.summary()] == ["AG"]
+    # MA 删光后只涉及 MA 的 a.csv 记录被清掉（否则会提示已导入过却查不到数据），AG 的 b.csv 保留
+    assert [f["name"] for f in lhb_seat_store.files()] == ["b.csv"]
+
+    again = client.delete("/api/lhb-seat/products", json={"product": "MA"})
+    assert again.status_code == 404 and again.get_json()["fileMissing"] is True
+    assert client.delete("/api/lhb-seat/products", json={}).status_code == 400
+
+    assert upload(SAMPLE, name="a.csv").status_code == 200      # 回归：A 删了、B 还在时，A 的同名文件也能重新导入
+
+    client.delete("/api/lhb-seat/products", json={"product": "AG"})
+    client.delete("/api/lhb-seat/products", json={"product": "MA"})
+    assert lhb_seat_store.files() == []            # 全部删光后导入记录清空
+
+
+def test_delete_file_record_only():
+    upload(SAMPLE)
+    assert client.delete("/api/lhb-seat/files", json={"name": "lhb.csv"}).status_code == 200
+    assert lhb_seat_store.files() == [] and lhb_seat_store.summary()[0]["rows"] == 6    # 数据还在
+    assert client.delete("/api/lhb-seat/files", json={"name": "lhb.csv"}).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 与自动抓取的 futures_lhb 隔离
+# ---------------------------------------------------------------------------
+def test_isolated_from_futures_lhb():
+    lhb_store.save_day("ma2005", "2020-03-18", [{"member": "甲", "long_position": 1, "short_position": 0}])
+    upload(SAMPLE)
+    assert len(lhb_store.query("ma2005")) == 1
+    client.delete("/api/lhb-seat/products", json={"product": "MA"})
+    assert len(lhb_store.query("ma2005")) == 1
+    lhb_store.remove_symbol("ma2005")
+    upload(SAMPLE, name="again.csv")
+    assert lhb_seat_store.summary()[0]["rows"] == 6
+
+
+# ---------------------------------------------------------------------------
+# 备份：新库随整体导出 / 导入走
+# ---------------------------------------------------------------------------
+def test_backup_roundtrip(tmp_path):
+    from backend.services import backup_service as bs
+
+    assert "lhb_seat.db" in bs.BACKUP_DBS and "lhb_seat.db" in bs._PLAN
+    upload(SAMPLE)
+    pkg = str(tmp_path / "b.zip")
+    bs.export_backup(pkg, include_depth=False)
+    lhb_seat_store.remove_product("MA")
+    assert lhb_seat_store.summary() == []
+    bs.import_backup(pkg, mode=bs.MERGE)
+    assert lhb_seat_store.summary()[0]["rows"] == 6
+    assert lhb_seat_store.files()[0]["name"] == "lhb.csv"

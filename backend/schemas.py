@@ -459,6 +459,59 @@ class DepthFiles(ApiResult):
     files: list[ReviewFile]   # 行情库里的数据单元（name 为单元名）
 
 
+class LhbSeatProduct(_Model):
+    """龙虎榜台账里的一个品种（按品种 x 交易所汇总）。"""
+    product: str
+    exchange: str
+    contractCount: int
+    days: int
+    start: str
+    end: str
+    rows: int
+    seatCount: int
+
+
+class LhbSeatFile(_Model):
+    """龙虎榜导入记录：一份导入过的 CSV。"""
+    name: str
+    rows: int
+    days: int
+    start: Optional[str] = None
+    end: Optional[str] = None
+    products: list[str]
+    importedAt: int
+
+
+class LhbSeatSummary(ApiResult):
+    products: list[LhbSeatProduct]
+    files: list[LhbSeatFile]
+    totalRows: int
+    size: int           # 库文件占用（字节）
+
+
+class LhbSeatContract(_Model):
+    contract: str       # 品种级汇总行没有合约，为空串
+    days: int
+    start: str
+    end: str
+    rows: int
+
+
+class LhbSeatContracts(ApiResult):
+    product: str
+    contracts: list[LhbSeatContract]
+
+
+class LhbSeatImportResult(ApiResult):
+    name: str
+    overwritten: bool
+    rows: int
+    days: int
+    start: Optional[str] = None
+    end: Optional[str] = None
+    products: list[str]
+
+
 class CalendarTradingDays(ApiResult):
     start: str
     end: str
@@ -496,6 +549,9 @@ RESPONSES: dict[tuple[str, str], type[BaseModel]] = {
     ("POST", "/api/depth/open-contract"): DepthOpenResult,
     ("GET", "/api/depth/contracts"): DepthContracts,
     ("GET", "/api/depth/files"): DepthFiles,
+    ("POST", "/api/lhb-seat/upload"): LhbSeatImportResult,
+    ("GET", "/api/lhb-seat/summary"): LhbSeatSummary,
+    ("GET", "/api/lhb-seat/contracts"): LhbSeatContracts,
     ("GET", "/api/calendar/trading-days"): CalendarTradingDays,
     ("GET", "/api/sessions"): SessionResult,
     ("GET", "/api/sessions/all"): SessionsAll,

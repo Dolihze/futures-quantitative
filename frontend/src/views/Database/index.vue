@@ -21,6 +21,8 @@
                 :aria-selected="tab === 'trades'" @click="tab = 'trades'">交易记录</button>
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'market' }"
                 :aria-selected="tab === 'market'" @click="tab = 'market'">历史行情</button>
+        <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'lhb' }"
+                :aria-selected="tab === 'lhb'" @click="tab = 'lhb'">龙虎榜</button>
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'backup' }"
                 :aria-selected="tab === 'backup'" @click="tab = 'backup'">数据备份与迁移</button>
       </div>
@@ -434,6 +436,9 @@
       </div>
       </div>
 
+      <!-- ============ 龙虎榜：席位持仓排名 CSV 的导入与台账 ============ -->
+      <LhbPanel v-else-if="tab === 'lhb'" />
+
       <!-- ============ 数据备份与迁移：整体导出 / 导入 ============ -->
       <BackupPanel v-else-if="tab === 'backup'" @imported="onBackupImported" />
     </div>
@@ -452,10 +457,11 @@ import {
 import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 import { useDepthImportStore } from '@/stores/depthImport'
 import BackupPanel from './BackupPanel.vue'
+import LhbPanel from './LhbPanel.vue'
 
 const route = useRoute()
-// 当前 Tab：trades = 交易记录，market = 历史行情，backup = 数据备份与迁移（可用 ?tab=market / ?tab=backup 直达）
-const TABS = ['trades', 'market', 'backup']
+// 当前 Tab：trades = 交易记录，market = 历史行情，lhb = 龙虎榜，backup = 数据备份与迁移（可用 ?tab=market / ?tab=lhb / ?tab=backup 直达）
+const TABS = ['trades', 'market', 'lhb', 'backup']
 const queryTab = String(route.query.tab || '')     // ?tab= 可能是数组或空，统一成字符串再比较
 const tab = ref(TABS.includes(queryTab) ? queryTab : 'trades')
 const uploadRef = ref(null)

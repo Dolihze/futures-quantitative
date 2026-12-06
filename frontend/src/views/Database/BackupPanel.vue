@@ -99,7 +99,7 @@
 
         <div class="db-row db-row-item bk-row bk-static">
           <span class="c-check"><el-checkbox :model-value="true" disabled /></span>
-          <span class="c-symbol"><b>⚙ 设置与跟单数据</b><small>设置、跟单记录、跟单日志、最近使用</small></span>
+          <span class="c-symbol"><b>⚙ 设置与跟单数据</b><small>设置、跟单记录、跟单日志、最近使用、龙虎榜</small></span>
           <span class="c-num">{{ (estimate.databases || []).length }} 个库</span>
           <span class="c-num">{{ formatSize(smallDbSize) }}</span>
         </div>

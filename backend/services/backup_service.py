@@ -13,6 +13,7 @@
     recent.db          最近使用
     review_trades.db   复盘解析缓存（可由 review_files 重新解析，带上只是省去重新解析）
     futures_lhb.db     期货龙虎榜（可联网重新抓取，但历史区间抓取较慢，带上省去重抓）
+    lhb_seat.db        龙虎榜席位历史数据（用户手动导入的 CSV，原文件不保留，丢了只能重新导入）
 【不导出什么】
     credentials.db     密码用 Windows DPAPI 加密，只有「同一台电脑的同一个 Windows 用户」能解开，换机器无意义；
                        明文导出又不安全。所以不导出，到新电脑重新登录即可（界面会提示）。
@@ -38,8 +39,8 @@ import uuid
 import zipfile
 
 from backend.core import data_dirs, db
-from backend.core import (backup_record_store, copy_trading, lhb_store, log_store, recent_store, record_store,
-                          review_store, settings_store)
+from backend.core import (backup_record_store, copy_trading, lhb_seat_store, lhb_store, log_store, recent_store,
+                          record_store, review_store, settings_store)
 
 FORMAT_VERSION = 1
 APP_NAME = "futures-quantitative"
@@ -55,6 +56,7 @@ BACKUP_DBS = {
     "recent.db": (recent_store, "最近使用"),
     "review_trades.db": (review_store, "复盘解析缓存"),
     "futures_lhb.db": (lhb_store, "期货龙虎榜"),
+    "lhb_seat.db": (lhb_seat_store, "龙虎榜席位历史数据（手动导入的 CSV，无法重新获取）"),
 }
 # 明确不导出的数据库（写进 manifest，导入页据此提示）
 EXCLUDED_DBS = {
@@ -377,11 +379,31 @@ _PLAN = {
     "recent.db": [("recent_items", "keyed")],
     "review_trades.db": [("review_files", "keyed"), ("review_trades", "keyed")],
     "futures_lhb.db": [("futures_lhb", "keyed"), ("futures_lhb_days", "keyed")],
+    "lhb_seat.db": [("lhb_seat", "keyed"), ("lhb_seat_files", "keyed")],
     "copy_records.db": [("copy_records", "autoinc",
                          ("ts", "day", "broker", "username", "symbol", "src_action", "src_volume", "src_price",
                           "action", "volume", "price", "status", "message", "vt_orderids"))],
     "copy_logs.db": [("run_logs", "autoinc", ("ts", "level", "msg", "broker", "username"))],
 }
+
+
+def _upgrade_snapshot(fname, snap_path):
+    """旧版导出包里的库快照可能还是旧的存储口径：合并前把它规整成当前口径，否则旧写法会被原样写回本机库。
+
+    目前只有龙虎榜席位库有口径变化（v2：郑商所 3 位合约补成 4 位、汇总占位合约归一）。
+    快照是从导出包解压出来的临时文件，就地改它不影响任何用户数据。"""
+    if fname != "lhb_seat.db":
+        return
+    version = _schema_version(snap_path)
+    if version is None or version >= 2:
+        return
+    conn = sqlite3.connect(snap_path)
+    try:
+        with conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lhb_seat'").fetchone():
+                lhb_seat_store.normalize_legacy(conn)
+    finally:
+        conn.close()
 
 
 def _import_one_db(fname, snap_path, mode):
@@ -391,6 +413,7 @@ def _import_one_db(fname, snap_path, mode):
     store = BACKUP_DBS[fname][0]
     replace = mode == REPLACE
     counts = {}
+    _upgrade_snapshot(fname, snap_path)
     with _store_lock(store):
         conn = store._connect()
         conn.execute("ATTACH DATABASE ? AS imp", (snap_path,))

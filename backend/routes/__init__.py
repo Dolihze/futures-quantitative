@@ -11,10 +11,11 @@ from flask import Flask
 
 def register_blueprints(app: Flask) -> None:
     from backend.routes import (account_routes, backtest_routes, backup_routes, calendar_routes, depth_routes,
-                                monitor_routes, review_routes, sessions_routes, settings_routes, trading_routes)
+                                lhb_seat_routes, monitor_routes, review_routes, sessions_routes, settings_routes,
+                                trading_routes)
 
     for module in (account_routes, trading_routes, backtest_routes, review_routes, monitor_routes, depth_routes,
-                   calendar_routes, settings_routes, backup_routes, sessions_routes):
+                   lhb_seat_routes, calendar_routes, settings_routes, backup_routes, sessions_routes):
         app.register_blueprint(module.bp)
 
 

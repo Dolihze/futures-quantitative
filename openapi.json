@@ -347,6 +347,66 @@
         }
       }
     },
+    "/api/backup/import-records": {
+      "get": {
+        "operationId": "get_backup_backup_import_records",
+        "summary": "backup.backup_import_records",
+        "tags": [
+          "backup"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_backup_backup_delete_import_records",
+        "summary": "backup.backup_delete_import_records",
+        "tags": [
+          "backup"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/backup/inspect": {
       "post": {
         "operationId": "post_backup_backup_inspect",
@@ -1026,6 +1086,161 @@
         }
       }
     },
+    "/api/lhb-seat/contracts": {
+      "get": {
+        "operationId": "get_lhb_seat_lhb_seat_contracts",
+        "summary": "某品种名下的合约明细（展开品种行时调用）。参数：product（必填）、exchange（可选）。",
+        "tags": [
+          "lhb_seat"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LhbSeatContracts"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lhb-seat/files": {
+      "delete": {
+        "operationId": "delete_lhb_seat_lhb_seat_file_delete",
+        "summary": "删除一条导入记录（只删登记，不删数据）：之后同名文件可再次导入而不被提示已导入过。",
+        "tags": [
+          "lhb_seat"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lhb-seat/products": {
+      "delete": {
+        "operationId": "delete_lhb_seat_lhb_seat_product_delete",
+        "summary": "删除一个品种的全部龙虎榜数据。",
+        "tags": [
+          "lhb_seat"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lhb-seat/summary": {
+      "get": {
+        "operationId": "get_lhb_seat_lhb_seat_summary",
+        "summary": "台账：按品种汇总 + 导入过的文件 + 总行数 / 占用空间。",
+        "tags": [
+          "lhb_seat"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LhbSeatSummary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lhb-seat/upload": {
+      "post": {
+        "operationId": "post_lhb_seat_lhb_seat_upload",
+        "summary": "上传龙虎榜 CSV：整份校验通过才入库。",
+        "tags": [
+          "lhb_seat"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LhbSeatImportResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/login": {
       "post": {
         "operationId": "post_account_login",
@@ -1366,6 +1581,97 @@
         }
       }
     },
+    "/api/monitor/notify": {
+      "get": {
+        "operationId": "get_monitor_monitor_notify_get",
+        "summary": "异常提醒（短信 + 外部心跳）配置。AccessKey Secret 不回传，只返回 secret_set 表示是否已设置。",
+        "tags": [
+          "monitor"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_monitor_monitor_notify_save",
+        "summary": "保存提醒配置：{config: {...}, secret?: str}。secret 不传 = 不改；传空串 = 清除。",
+        "tags": [
+          "monitor"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/notify/test": {
+      "post": {
+        "operationId": "post_monitor_monitor_notify_test",
+        "summary": "发一条测试短信（同步，把云厂商返回的真实失败原因带回界面），并测一次心跳地址。",
+        "tags": [
+          "monitor"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/monitor/records": {
       "get": {
         "operationId": "get_monitor_monitor_records",
@@ -1463,6 +1769,37 @@
       "post": {
         "operationId": "post_monitor_monitor_resume",
         "summary": "人工解除断连造成的自动暂停",
+        "tags": [
+          "monitor"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/shutdown-notice": {
+      "post": {
+        "operationId": "post_monitor_monitor_shutdown_notice",
+        "summary": "桌面壳即将关闭后端前调用：跟单运行中就同步发一条「已退出」短信，发完才返回。",
         "tags": [
           "monitor"
         ],
@@ -4166,6 +4503,423 @@
           "volume"
         ],
         "title": "KlineBar",
+        "type": "object"
+      },
+      "LhbSeatContract": {
+        "properties": {
+          "contract": {
+            "title": "Contract",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contract",
+          "days",
+          "start",
+          "end",
+          "rows"
+        ],
+        "title": "LhbSeatContract",
+        "type": "object"
+      },
+      "LhbSeatContracts": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expired"
+          },
+          "exists": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exists"
+          },
+          "fileMissing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filemissing"
+          },
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "contracts": {
+            "items": {
+              "$ref": "#/components/schemas/LhbSeatContract"
+            },
+            "title": "Contracts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "success",
+          "product",
+          "contracts"
+        ],
+        "title": "LhbSeatContracts",
+        "type": "object"
+      },
+      "LhbSeatFile": {
+        "description": "龙虎榜导入记录：一份导入过的 CSV。",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "products": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Products",
+            "type": "array"
+          },
+          "importedAt": {
+            "title": "Importedat",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "rows",
+          "days",
+          "products",
+          "importedAt"
+        ],
+        "title": "LhbSeatFile",
+        "type": "object"
+      },
+      "LhbSeatImportResult": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expired"
+          },
+          "exists": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exists"
+          },
+          "fileMissing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filemissing"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "overwritten": {
+            "title": "Overwritten",
+            "type": "boolean"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "products": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Products",
+            "type": "array"
+          }
+        },
+        "required": [
+          "success",
+          "name",
+          "overwritten",
+          "rows",
+          "days",
+          "products"
+        ],
+        "title": "LhbSeatImportResult",
+        "type": "object"
+      },
+      "LhbSeatProduct": {
+        "description": "龙虎榜台账里的一个品种（按品种 x 交易所汇总）。",
+        "properties": {
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "exchange": {
+            "title": "Exchange",
+            "type": "string"
+          },
+          "contractCount": {
+            "title": "Contractcount",
+            "type": "integer"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "seatCount": {
+            "title": "Seatcount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "product",
+          "exchange",
+          "contractCount",
+          "days",
+          "start",
+          "end",
+          "rows",
+          "seatCount"
+        ],
+        "title": "LhbSeatProduct",
+        "type": "object"
+      },
+      "LhbSeatSummary": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expired"
+          },
+          "exists": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exists"
+          },
+          "fileMissing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filemissing"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/LhbSeatProduct"
+            },
+            "title": "Products",
+            "type": "array"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/LhbSeatFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "totalRows": {
+            "title": "Totalrows",
+            "type": "integer"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "products",
+          "files",
+          "totalRows",
+          "size"
+        ],
+        "title": "LhbSeatSummary",
         "type": "object"
       },
       "LoginResult": {

@@ -17,7 +17,7 @@ from backend.errors import ApiError  # noqa: E402
 from backend.core import app_log, copy_trading, data_dirs, notifier  # noqa: E402
 from backend.routes import init_runtime as routes_init_runtime  # noqa: E402
 from backend.routes import backup_routes, register_blueprints  # noqa: E402
-from backend.services import backup_service, depth_service  # noqa: E402
+from backend.services import backup_service, depth_service, lhb_seat_service  # noqa: E402
 
 MAX_CONTENT_LENGTH = 20 * 1024 * 1024  # 20MB（复盘 Excel）
 
@@ -34,6 +34,8 @@ class _DepthRequest(Request):
             return depth_service.DEPTH_MAX_ARCHIVE_UPLOAD
         if self.path == '/api/backup/inspect':      # 整体导出包（可能带行情）
             return backup_routes.MAX_BACKUP_UPLOAD
+        if self.path == '/api/lhb-seat/upload':     # 龙虎榜 CSV（多年全品种可能几十 MB）
+            return lhb_seat_service.MAX_UPLOAD
         return super().max_content_length
 
     @max_content_length.setter
@@ -57,6 +59,8 @@ def _register_error_handlers(app):
     def too_large(_e):
         if request.path == '/api/depth/upload-archive':
             return jsonify({"success": False, "message": "压缩包过大，请上传 10GB 以内的文件"}), 413
+        if request.path == '/api/lhb-seat/upload':
+            return jsonify({"success": False, "message": "文件过大，请上传 200MB 以内的 CSV"}), 413
         return jsonify({"success": False, "message": "文件过大，请上传 20MB 以内的文件"}), 413
 
     @app.errorhandler(404)

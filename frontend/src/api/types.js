@@ -50,6 +50,13 @@
 /** @typedef {Schemas['DepthContracts']} DepthContractsResult */
 /** @typedef {Schemas['DepthFiles']} DepthFiles */
 
+/** @typedef {Schemas['LhbSeatImportResult']} LhbSeatImportResult */
+/** @typedef {Schemas['LhbSeatSummary']} LhbSeatSummary */
+/** @typedef {Schemas['LhbSeatProduct']} LhbSeatProduct */
+/** @typedef {Schemas['LhbSeatFile']} LhbSeatFile */
+/** @typedef {Schemas['LhbSeatContracts']} LhbSeatContracts */
+/** @typedef {Schemas['LhbSeatContract']} LhbSeatContract */
+
 // ---------------------------------------------------------------------------
 // 响应（手写）：后端按 pandas / numpy 动态拼装、没有登记响应模型的结构，仅用于前端组件的 props 类型
 // ---------------------------------------------------------------------------
