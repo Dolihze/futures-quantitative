@@ -1,7 +1,7 @@
 """期货龙虎榜入库测试：python -m pytest tests/test_lhb.py -q
 
 覆盖：存储层（建表 / 净持仓口径 / 替换 / 台账 / 删除）、东财取数（合约代码方言 / 区间抓取 / 跳过已抓 / 失败降级）、
-以及导入流程接入（单文件上传、压缩包批量导入只抓本次实际入库的交易日、龙虎榜失败不影响行情导入、删合约清理龙虎榜）。
+以及导入流程（单文件上传 / 压缩包批量导入不再联网抓龙虎榜、删合约清理旧抓取库）。
 全部不联网：conftest 已把 lhb_service._query_range 屏蔽为空，这里按需换成假数据。
 """
 import io
@@ -277,67 +277,47 @@ def upload_archive(content, product, overwrite=False):
     raise AssertionError("批量导入任务超时")
 
 
-def test_single_upload_fetches_lhb_for_imported_day(depth_dir, monkeypatch):
-    calls = []
-    monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
+def _no_network(monkeypatch):
+    """导入行情不应再联网抓龙虎榜：任何对东财 / 交易所官网的请求都直接报错。"""
+    from backend.services import lhb_exchange
+
+    def boom(*a, **k):
+        raise AssertionError("导入行情时不应联网获取龙虎榜")
+    monkeypatch.setattr(lhb_service, "_query_range", boom)
+    monkeypatch.setattr(lhb_exchange, "_download", boom)
+    monkeypatch.setattr(lhb_service, "fetch_range", boom)
+
+
+def test_single_upload_does_not_fetch_lhb(depth_dir, monkeypatch):
+    _no_network(monkeypatch)
     r = upload(fu_csv("jm2701", "2026-11-02"), "fu.csv")
     assert r.status_code == 200
     j = r.get_json()
-    assert j["saved"] is True
-    assert j["lhb"]["status"] == "ok" and j["lhb"]["symbol"] == "jm2701" and j["lhb"]["withData"] == 1
-    assert calls == [("JM2701", "2026-11-02", "2026-11-02")]                 # 只抓这次导入的交易日
-    assert {x["member"] for x in lhb_store.query("jm2701")} == {"国泰君安", "中信期货"}
-
-
-def test_single_upload_survives_lhb_failure(depth_dir, monkeypatch):
-    import requests
-
-    def offline(code, start, end):
-        raise requests.ConnectionError("no network")
-    monkeypatch.setattr(lhb_service, "_query_range", offline)
-    r = upload(fu_csv("jm2701", "2026-11-02"), "fu.csv")
-    assert r.status_code == 200                                              # 行情导入照常成功
-    j = r.get_json()
-    assert j["saved"] is True and j["lhb"]["status"] == "error"
+    assert j["saved"] is True and "lhb" not in j
+    assert lhb_store.query("jm2701") == []
     assert [c["symbol"] for c in client.get("/api/depth/contracts").get_json()["contracts"]] == ["jm2701"]
 
 
-def test_archive_import_fetches_lhb_per_contract_with_its_days(depth_dir, monkeypatch):
-    calls = []
-    monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
+def test_archive_import_does_not_fetch_lhb(depth_dir, monkeypatch):
+    _no_network(monkeypatch)
     content = archive({
         "202611/20261102/jm2701.zip": inner_zip(fu_csv("jm2701", "2026-11-02"), "jm2701.csv"),
         "202611/20261103/jm2701.zip": inner_zip(fu_csv("jm2701", "2026-11-03"), "jm2701.csv"),
         "202611/20261102/jm2611.zip": inner_zip(fu_csv("jm2611", "2026-11-02"), "jm2611.csv"),
-        "202611/20261102/rb2610.zip": inner_zip(fu_csv("rb2610", "2026-11-02"), "rb2610.csv"),   # 其它品种：不抓
     })
     res = upload_archive(content, "jm")
-    assert res["imported"] == 3
-    by_symbol = {x["symbol"]: x for x in res["lhb"]}
-    assert set(by_symbol) == {"jm2611", "jm2701"} and by_symbol["jm2701"]["requested"] == 2
-    assert sorted(calls) == [("JM2611", "2026-11-02", "2026-11-02"), ("JM2701", "2026-11-02", "2026-11-03")]
-    assert len(lhb_store.query("jm2701")) == 3                               # 11-02 两个会员 + 11-03 一个
+    assert res["imported"] == 3 and "lhb" not in res
+    assert lhb_store.query("jm2701") == [] and lhb_store.query("jm2611") == []
 
 
-def test_archive_reimport_skips_already_imported_days(depth_dir, monkeypatch):
-    calls = []
-    monkeypatch.setattr(lhb_service, "_query_range", fake_em(calls, DAY_ROWS))
-    content = archive({"202611/20261102/jm2701.zip": inner_zip(fu_csv("jm2701", "2026-11-02"), "jm2701.csv")})
-    upload_archive(content, "jm")
-    calls.clear()
-    res = upload_archive(content, "jm")                                      # 再导一次：行情被跳过，龙虎榜也不抓
-    assert res["skipped"] == 1 and res["imported"] == 0
-    assert calls == [] and res["lhb"] == []
-
-
-def test_deleting_contract_removes_its_lhb(depth_dir, monkeypatch):
-    monkeypatch.setattr(lhb_service, "_query_range", fake_em(None, DAY_ROWS))
+def test_deleting_contract_removes_its_old_lhb(depth_dir, monkeypatch):
+    _no_network(monkeypatch)
     upload(fu_csv("jm2701", "2026-11-02"), "fu.csv")
+    lhb_store.save_day("jm2701", "2026-11-02", [{"member": "国泰君安", "long_position": 1}], "DCE")   # 旧版遗留数据
     assert lhb_store.query("jm2701")
     r = client.delete("/api/depth/contracts", json={"symbol": "jm2701"})
     assert r.status_code == 200
     assert lhb_store.query("jm2701") == [] and lhb_store.fetched_days("jm2701") == {}
-
 
 def test_lhb_db_is_in_backup_export():
     from backend.services import backup_service as bs

@@ -25,7 +25,7 @@ import zipfile
 
 from backend.core import depth_market
 from backend.services import depth_service as svc
-from backend.services import lhb_service, tick_store
+from backend.services import tick_store
 
 # 防 zip 炸弹：单个合约 CSV 解压后的上限；嵌套 zip（月/日这一层）本身解压后的上限
 MAX_CSV_BYTES = 500 * 1024 * 1024
@@ -214,7 +214,6 @@ def import_archive(archive_path, products, on_exists='skip', progress=None):
     counts = {'imported': 0, 'overwritten': 0, 'skipped': 0, 'failed': 0}
     contracts = set()
     seen_names = set()   # 本次导入中已处理的目标文件名：同一天出现重复成员时只取第一份
-    imported_days = {}   # 合约 -> 本次实际入库（新导入 / 覆盖）的交易日集合，导入结束后据此抓龙虎榜
     since_flush = 0
 
     def add(label, status, name='', message='', symbol=''):
@@ -300,7 +299,6 @@ def import_archive(archive_path, products, on_exists='skip', progress=None):
                     counts['imported'] += 1
                     add(label, 'imported', name, '', symbol)
                 contracts.add(symbol)
-                imported_days.setdefault(symbol, set()).update(meta['days'])
         except zipfile.BadZipFile as e:
             raise ArchiveError(f'压缩包已损坏：{e}')
         finally:
@@ -308,14 +306,8 @@ def import_archive(archive_path, products, on_exists='skip', progress=None):
 
     if progress:
         progress(matched, total, '')
-    # 行情全部入库后，按每个合约本次导入的交易日区间抓龙虎榜（附带动作：失败只带回说明，不影响导入结果）
-    lhb = []
-    for i, (sym, days) in enumerate(sorted(imported_days.items()), 1):
-        if progress:
-            progress(matched, total, f'获取龙虎榜 {sym}（{i}/{len(imported_days)}）')
-        lhb.append(lhb_service.fetch_range(sym, sorted(days)))
     return {'products': products, 'perProduct': per_product, 'matched': matched,
-            'contracts': sorted(contracts), 'items': items, 'lhb': lhb, **counts}
+            'contracts': sorted(contracts), 'items': items, **counts}
 
 
 # ---------------------------------------------------------------------------

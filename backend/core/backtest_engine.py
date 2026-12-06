@@ -926,19 +926,29 @@ def strategy_open_chase_long(bars: list[dict], ctx: StrategyContext, lots: int =
 # ---------------------------------------------------------------------------
 # 龙虎榜·东方财富：按昨天东方财富席位的净持仓变化，当天开盘反向（减仓做多 / 增仓做空）、收盘平仓
 # ---------------------------------------------------------------------------
-LHB_MEMBER = "东方财富"   # 龙虎榜席位（lhb_store.member 精确匹配；「东方财富（代客）」是另一个席位，不算）
+LHB_MEMBER = "东方财富"   # 龙虎榜席位（lhb_seat.seat 精确匹配；「东方财富（代客）」是另一个席位，不算）
 
 
 def _lhb_net_change_by_day(symbol: str) -> dict[str, float]:
     """该合约龙虎榜里 LHB_MEMBER 席位每个交易日的净持仓变化 -> {trade_date: net_change}。
 
-    只收「多单榜和空单榜都在榜」的日子：交易所只公布每侧前 20 名，席位不在某一侧榜单时那一侧的持仓和增减都没有公布
-    （库里是 NULL，不是 0），算出来的 net_change 只反映另一侧的变化，不是真正的净持仓变化，这样的日子不产生信号。
-    库不可用 / 没抓过 / 那天席位缺任何一侧，都不会有对应的键。"""
-    from backend.core import lhb_store   # 延迟导入：本模块其余部分不依赖它
-    return {r["trade_date"]: r["net_change"] for r in lhb_store.query(symbol, member=LHB_MEMBER)
-            if r.get("net_change") is not None
-            and r.get("long_position") is not None and r.get("short_position") is not None}
+    数据来自「数据库管理 → 龙虎榜」导入的席位数据（lhb_seat_store，不联网）：只取该合约本身的合约级行
+    （is_total = 0，合约代码与回测合约一致，如 FU2611；品种级汇总行不是这个合约的数据，不用）。
+    净持仓变化 = 多头变动 − 空头变动。
+
+    只收「多单榜和空单榜都在榜」的日子：交易所只公布每侧前 20 名，席位不在某一侧榜单时那一侧的持仓和变动都没有公布
+    （库里是 NULL，不是 0），算出来的变化只反映另一侧，不是真正的净持仓变化，这样的日子不产生信号。
+    库不可用 / 没导入过 / 那天席位缺任何一侧，都不会有对应的键。"""
+    from backend.core import lhb_seat_store   # 延迟导入：本模块其余部分不依赖它
+    contract = str(symbol or "").strip().split(".")[-1].upper()
+    if not contract:
+        return {}
+    out: dict[str, float] = {}
+    for r in lhb_seat_store.query(contract=contract, seat=LHB_MEMBER, is_total=False):
+        if any(r.get(k) is None for k in ("long_position", "long_change", "short_position", "short_change")):
+            continue
+        out[r["trade_date"]] = r["long_change"] - r["short_change"]
+    return out
 
 
 @register(
@@ -946,7 +956,8 @@ def _lhb_net_change_by_day(symbol: str) -> dict[str, float]:
     created="2026-12-03 09:40",
     name="龙虎榜·东方财富反向",
     description=(
-        "看该合约昨天龙虎榜里东方财富席位的净持仓量变化（净持仓 = 多头持仓 − 空头持仓）："
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        "看该合约昨天龙虎榜里东方财富席位的净持仓量变化（净持仓变化 = 多头变动 − 空头变动）："
         "昨天东方财富净持仓减少 → 今天日盘开盘做多；昨天净持仓增加 → 今天日盘开盘做空；"
         "每个交易日只做一次，收盘（日盘最后一根）全部平仓。"
         "交易所只公布多、空头各前 20 名：昨天东方财富只要有一侧（多单榜或空单榜）不在榜上，就算不出真实的净持仓变化，"
@@ -958,7 +969,8 @@ def _lhb_net_change_by_day(symbol: str) -> dict[str, float]:
     period="1",
     params={
         "席位": "东方财富（不含「东方财富（代客）」）",
-        "信号": "昨天（上一个有龙虎榜数据的交易日）净持仓变化 net_change = 多头变化 − 空头变化",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "信号": "昨天（上一个有龙虎榜数据的交易日）净持仓变化 net_change = 多头变动 − 空头变动",
         "做多": "昨天净持仓减少（net_change < 0）→ 今天日盘开盘价买入 1 手",
         "做空": "昨天净持仓增加（net_change > 0）→ 今天日盘开盘价卖出 1 手",
         "不交易": "昨天东方财富多单榜或空单榜任一侧不在前 20 名 / 净持仓变化为 0 / 昨天不是上一个交易日（缺数据）",

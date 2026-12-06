@@ -2,16 +2,30 @@
 
 规则：昨天（上一个交易日）东方财富净持仓减少 -> 今天日盘开盘做多；增加 -> 开盘做空；日盘收盘平仓。
 昨天东方财富多单榜或空单榜任一侧不在前 20 名（库里该侧是 NULL）-> 今天不开仓。
-龙虎榜数据通过 lhb_store.save_day 写进 conftest 隔离出来的临时库。
+龙虎榜数据来自「数据库管理 -> 龙虎榜」导入的席位库（lhb_seat_store，策略不联网），
+测试里通过 lhb_seat_store.import_rows 写进 conftest 隔离出来的临时库。
 """
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from backend.core import backtest_engine as be  # noqa: E402
-from backend.core import lhb_store  # noqa: E402
+from backend.core import lhb_seat_store  # noqa: E402
 
 SYMBOL = "FU2611"
+
+
+def seat_row(day, seat="东方财富", contract="FU2611", long_position=100, long_change=None,
+             short_position=100, short_change=None, is_total=0, granularity="合约级"):
+    return {"trade_date": day, "exchange": "SHFE", "product": "FU", "contract": contract, "seat": seat,
+            "is_total": is_total, "granularity": granularity,
+            "long_position": long_position, "long_change": long_change,
+            "short_position": short_position, "short_change": short_change,
+            "net_position": (long_position or 0) - (short_position or 0)}
+
+
+def save_rows(*rows):
+    lhb_seat_store.import_rows("test.csv", list(rows))
 
 
 def b(time, o, h, l, c, v=1):
@@ -27,9 +41,8 @@ def day_bars(day, open_price, close_price):
     ]
 
 
-def lhb(day, long_change=None, short_change=None, member="东方财富", symbol="fu2611"):
-    lhb_store.save_day(symbol, day, [{"member": member, "long_position": 100, "short_position": 100,
-                                      "long_change": long_change, "short_change": short_change}])
+def lhb(day, long_change=None, short_change=None, member="东方财富", contract="FU2611"):
+    save_rows(seat_row(day, seat=member, contract=contract, long_change=long_change, short_change=short_change))
 
 
 def run(bars, symbol=SYMBOL):
@@ -73,10 +86,12 @@ def test_zero_change_or_missing_data_or_other_member_no_trade():
     assert run(bars)["stats"]["tradeCount"] == 0
 
 
-def lhb_one_side(day, side, position=100, change=-50, symbol="fu2611"):
+def lhb_one_side(day, side, position=100, change=-50, contract="FU2611"):
     """东方财富只出现在某一侧榜单（另一侧持仓和增减都是 NULL，不是 0）。"""
-    row = {"member": "东方财富", f"{side}_position": position, f"{side}_change": change}
-    lhb_store.save_day(symbol, day, [row])
+    row = seat_row(day, contract=contract, long_position=None, long_change=None,
+                   short_position=None, short_change=None)
+    row[f"{side}_position"], row[f"{side}_change"] = position, change
+    save_rows(row)
 
 
 def test_missing_long_side_or_short_side_means_no_trade_next_day():
@@ -102,9 +117,29 @@ def test_only_days_with_both_sides_trade_in_a_mixed_series():
 
 def test_zero_position_on_a_side_still_counts_as_on_the_board():
     # 持仓为 0 的一侧是「在榜、持仓 0」（值是 0 而不是 NULL），和「不在榜」不同，不能被当成缺失
-    lhb_store.save_day("fu2611", "2026-10-19", [{"member": "东方财富", "long_position": 0, "long_change": -30,
-                                                "short_position": 100, "short_change": 20}])
+    save_rows(seat_row("2026-10-19", long_position=0, long_change=-30, short_position=100, short_change=20))
     bars = day_bars("2026-10-19", 1000, 1000) + day_bars("2026-10-20", 1010, 1030)
+    assert run(bars)["stats"]["tradeCount"] == 1
+
+
+def test_only_this_contracts_contract_level_rows_are_used():
+    # 品种级汇总行（is_total=1、合约为空）、别的合约的行都不能当作本合约的信号
+    bars = day_bars("2026-10-19", 1000, 1000) + day_bars("2026-10-20", 1010, 1030)
+    save_rows(seat_row("2026-10-19", contract="", long_change=-50, short_change=0, is_total=1, granularity="品种级"),
+              seat_row("2026-10-19", contract="FU2701", long_change=-50, short_change=0))
+    assert run(bars)["stats"]["tradeCount"] == 0
+    save_rows(seat_row("2026-10-19", contract="FU2611", long_change=-50, short_change=0))
+    assert run(bars)["stats"]["tradeCount"] == 1
+
+
+def test_does_not_touch_network_or_old_fetch_db(monkeypatch):
+    # 策略只读导入的席位库：即使旧的联网抓取库（futures_lhb.db）里有数据也不用
+    from backend.core import lhb_store
+    lhb_store.save_day("fu2611", "2026-10-19", [{"member": "东方财富", "long_position": 100, "short_position": 100,
+                                                "long_change": -50, "short_change": 0}])
+    bars = day_bars("2026-10-19", 1000, 1000) + day_bars("2026-10-20", 1010, 1030)
+    assert run(bars)["stats"]["tradeCount"] == 0
+    lhb("2026-10-19", long_change=-50, short_change=0)
     assert run(bars)["stats"]["tradeCount"] == 1
 
 
