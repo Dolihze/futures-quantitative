@@ -6,6 +6,37 @@
   background: var(--bg-page-alt);
 }
 
+/* 总览页：整页固定一屏高度，导航栏 / 工具条按内容高度，表格占满剩余高度（表格内部滚动） */
+.backtest-container.is-fill {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.backtest-container.is-fill .navbar {
+  flex-shrink: 0;
+}
+
+.backtest-container.is-fill .overview-page {
+  padding: 20px 28px;     /* 上下 20px、左右 28px（详情页仍用通用的 32px 48px） */
+  flex: 1;
+  min-height: 0;          /* 允许 flex 子项收缩，表格才能在内部滚动 */
+  display: flex;
+  flex-direction: column;
+}
+
+.backtest-container.is-fill .overview-toolbar,
+.backtest-container.is-fill .overview-alert {
+  flex-shrink: 0;
+}
+
+.backtest-container.is-fill .strategy-table {
+  flex: 1;
+  min-height: 0;
+}
+
 /* ==================== 导航栏 ==================== */
 .navbar {
   display: flex;
@@ -156,6 +187,14 @@
 
 .strategy-table :deep(.strategy-row) {
   cursor: pointer;
+}
+
+/* 表格下方的分页条：右对齐，固定高度不参与伸缩（表格占满其余高度） */
+.strategy-pager {
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  padding-top: 12px;
 }
 
 .strategy-name {

@@ -9,6 +9,7 @@
           </svg>
           返回首页
         </router-link>
+        <h1 class="nav-page-title">下单交易</h1>
       </div>
       <div class="nav-right">
         <UserMenu />

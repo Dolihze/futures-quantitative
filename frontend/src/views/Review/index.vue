@@ -9,6 +9,7 @@
           </svg>
           返回账户总览
         </router-link>
+        <h1 class="nav-page-title">交易复盘</h1>
         <div class="day-switch">
           <button type="button" class="day-btn" :disabled="!prevDay" @click="gotoDay(prevDay)">‹ 上一日</button>
           <span class="day-title">{{ day }}</span>

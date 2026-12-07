@@ -18,6 +18,23 @@ body {
   min-height: 100vh;
 }
 
+/* 分页组件：每页条数下拉放在最右侧，去掉 Element Plus 默认留给后面元素的右外边距，保证和页面右边缘对齐 */
+.el-pagination .el-pagination__sizes:last-child {
+  margin-right: 0;
+}
+
+/* 各模块页面的标题：放在顶部导航栏左侧（.nav-left 内、返回按钮之后） */
+.nav-page-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  color: var(--accent2);   /* 与各面板标题（如「监控账号」）同色 */
+}
+
 /* 全局右上角通知（utils/notify.js）：后端诊断信息可能很长，加宽并允许换行、可选中复制 */
 .el-notification.app-notification {
   width: 400px;

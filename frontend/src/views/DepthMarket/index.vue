@@ -9,6 +9,7 @@
           </svg>
           返回首页
         </router-link>
+        <h1 class="nav-page-title">深度行情</h1>
       </div>
       <div class="nav-right">
         <UserMenu />
@@ -88,7 +89,7 @@
           v-model:page-size="pageSize"
           :page-sizes="PAGE_SIZES"
           :total="filteredContracts.length"
-          layout="total, sizes, prev, pager, next, jumper"
+          layout="total, prev, pager, next, sizes"
           background
           size="small"
         />

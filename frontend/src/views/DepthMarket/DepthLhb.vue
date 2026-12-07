@@ -124,7 +124,7 @@
         v-model:page-size="pageSize"
         :page-sizes="PAGE_SIZES"
         :total="filteredRows.length"
-        layout="total, sizes, prev, pager, next, jumper"
+        layout="total, prev, pager, next, sizes"
         background
         size="small"
       />
@@ -142,7 +142,7 @@ import LhbColumnFilter from './LhbColumnFilter.vue'
 // 龙虎榜：展示某个交易日的席位持仓排名。数据来自「数据库管理 -> 龙虎榜」导入的 CSV（lhb_seat.db），
 // 这里只读。日期默认最新有数据的交易日，品种默认全部；切换后向后端重新取数，席位 / 合约搜索只在前端过滤当天结果。
 
-const PAGE_SIZES = [50, 100, 200]
+const PAGE_SIZES = [20, 50, 100]
 const NAMES = Object.fromEntries(FUTURES_PRODUCTS.map((p) => [p.value.toUpperCase(), p.label]))
 const productName = (code) => NAMES[code] || code
 
@@ -245,7 +245,7 @@ const filteredRows = computed(() => {
 })
 
 const page = ref(1)
-const pageSize = ref(50)
+const pageSize = ref(20)
 const pagedRows = computed(() => {
   const start = (page.value - 1) * pageSize.value
   return filteredRows.value.slice(start, start + pageSize.value)

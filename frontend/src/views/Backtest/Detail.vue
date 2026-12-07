@@ -9,6 +9,7 @@
           </svg>
           返回策略总览
         </router-link>
+        <h1 class="nav-page-title">{{ strategyInfo?.name || '策略回测' }}</h1>
       </div>
       <div class="nav-right">
         <UserMenu />
@@ -19,17 +20,39 @@
       <!-- 工具条 -->
       <div class="overview-toolbar">
         <div class="toolbar-title">
-          <h2>{{ strategyInfo?.name || '--' }}</h2>
           <span class="toolbar-sub">
             {{ result?.symbolName || params.symbol }} · {{ strategyInfo?.period || '-' }}分钟线 · {{ result?.stats.timeSpan || '--' }} ·
             {{ strategyInfo?.managed ? '首单及每次加仓各 1 手' : `每笔 ${params.lots} 手` }} · 不含手续费与滑点
           </span>
         </div>
         <div class="toolbar-controls">
+          <el-select
+            v-model="params.symbol"
+            class="toolbar-select"
+            filterable
+            placeholder="选择合约（来自数据库管理）"
+            :disabled="loading || !contracts.length"
+            @change="onSymbolChange"
+          >
+            <!-- 有最近记录：「最近使用」（最多 3 个，最新在上）+「全部合约」；没有记录时直接平铺，
+                 不能用空标题的分组（el-option-group 无论 label 是否为空都会渲染一行标题）。
+                 最近使用里的合约不在「全部合约」里重复出现：同一个 value 出现两次会让选中态 / 键盘导航错乱 -->
+            <template v-if="recentContracts.length">
+              <el-option-group label="最近使用">
+                <el-option v-for="c in recentContracts" :key="c.symbol" :label="c.label" :value="c.symbol" />
+              </el-option-group>
+              <el-option-group label="全部合约">
+                <el-option v-for="c in otherContracts" :key="c.symbol" :label="c.label" :value="c.symbol" />
+              </el-option-group>
+            </template>
+            <template v-else>
+              <el-option v-for="c in contracts" :key="c.symbol" :label="c.label" :value="c.symbol" />
+            </template>
+          </el-select>
           <el-radio-group v-model="params.days" :disabled="loading">
             <el-radio-button v-for="o in dayOptions" :key="o.value" :value="o.value">{{ o.label }}</el-radio-button>
           </el-radio-group>
-          <el-button type="primary" :loading="loading" @click="load">{{ result ? '重新回测' : '开始回测' }}</el-button>
+          <el-button type="primary" :loading="loading" :disabled="!params.symbol" @click="load">{{ result ? '重新回测' : '开始回测' }}</el-button>
         </div>
       </div>
 
@@ -49,7 +72,7 @@
         <p v-if="strategyInfo" class="detail-desc">{{ strategyInfo.description }}</p>
         <div class="detail-start">
           <div class="detail-start-text">
-            {{ params.symbol ? '尚未回测。选择时间范围后，点击「开始回测」生成报告。' : '未选择合约，请返回策略回测首页选择合约。' }}
+            {{ params.symbol ? '尚未回测。选择合约和时间范围后，点击「开始回测」生成报告。' : contractsLoaded && !contracts.length ? '本地历史行情库为空，请先到「数据库管理 → 历史行情」导入 tick 数据。' : '请先选择合约。' }}
           </div>
           <el-button type="primary" size="large" :disabled="!params.symbol" @click="load">开始回测</el-button>
         </div>
@@ -193,7 +216,7 @@ import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { notify } from '@/utils/notify'
 import * as echarts from 'echarts'
-import { runBacktest, getBacktestKline, getBacktestStrategies, getBacktestContracts } from '@/api'
+import { runBacktest, getBacktestKline, getBacktestStrategies, getBacktestContracts, recordBacktestSymbol } from '@/api'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
 import { fmtMoney, fmtRatio, pnlClass, sideText } from './format'
 import { buildDayOptions, clampDays } from './range'
@@ -218,14 +241,27 @@ const route = useRoute()
 const loading = ref(false)
 const result = ref(null)
 const strategyInfo = ref(null) // 策略元数据：进页面就有，不依赖回测结果
-// 回测对象是总览页选中的本地行情库合约（URL 的 symbol 参数）
+// 回测对象是「数据库管理」里已导入的具体合约（如 fu2611），在本页下拉框选择。
+// URL 的 symbol / days 可选（旧链接兼容），没有时用后端给的默认合约
 const params = reactive({
   symbol: String(route.query.symbol || ''),
   days: Number(route.query.days) || 30,
   lots: Number(route.query.lots) || 5
 })
-// 返回总览时带上合约和时间范围，保持用户刚才的选择
-const backTo = computed(() => ({ path: '/backtest', query: { symbol: params.symbol, days: params.days } }))
+const backTo = { path: '/backtest' }
+
+const contracts = ref([])
+const contractsLoaded = ref(false)
+// 最近手动选过的合约代码（最新在前，最多 3 个，入库保存）；下拉框顶部据此展示「最近使用」
+const recentSymbols = ref([])
+const recentContracts = computed(() =>
+  recentSymbols.value.map((s) => contracts.value.find((c) => c.symbol === s)).filter(Boolean)
+)
+// 「全部合约」分组：去掉已在「最近使用」里的，避免同一合约出现两次
+const otherContracts = computed(() => {
+  const recent = new Set(recentContracts.value.map((c) => c.symbol))
+  return contracts.value.filter((c) => !recent.has(c.symbol))
+})
 
 // 时间范围选项按该策略周期实际可得的数据天数收敛（0 = 还没请求过）
 const availableDays = ref(0)
@@ -621,28 +657,52 @@ async function loadStrategyInfo() {
   }
 }
 
-// 回测前也要让时间范围选项和选中值对得上：首页可能带过来「全部(100天)」之类的非固定档位 days，
-// 而回测前 availableDays 还是 0，选项只有 7/15/30/60/90，选中值不在其中就一个按钮都不会高亮。
-// 合约列表自带数据覆盖天数 dayCount（不用回测就能拿到），据此先把选项和选中值收敛好；
-// 回测后再按该策略周期实际可得的天数收敛一次（见 load）
-async function initDayRange() {
-  if (!params.symbol) {
-    params.days = clampDays(params.days, 0)
-    return
-  }
+// 合约列表自带数据覆盖天数 dayCount（不用回测就能拿到），据此把时间范围选项和选中值收敛好，
+// 否则单选按钮组里选中值不在选项中就一个都不会高亮；回测后再按该策略周期实际可得的天数收敛一次（见 load）
+function syncAvailableDays() {
+  availableDays.value = contracts.value.find((c) => c.symbol === params.symbol)?.dayCount || 0
+  params.days = clampDays(params.days, availableDays.value)
+}
+
+// 读取本地行情库里已导入的合约和「最近使用」。
+// 默认合约：URL 里带了且库里还有就用 URL 的；否则用后端给的 default = 最近使用的第一个（没有记录时是库里第一个）
+async function initContracts() {
   try {
     const res = await getBacktestContracts()
-    availableDays.value = res.success ? res.data.find((c) => c.symbol === params.symbol)?.dayCount || 0 : 0
+    if (res.success) {
+      contracts.value = res.data
+      recentSymbols.value = res.recent || []
+      if (!contracts.value.some((c) => c.symbol === params.symbol)) params.symbol = res.default || ''
+    }
   } catch (e) {
-    console.warn('获取合约数据天数失败', e)
+    console.warn('获取本地合约列表失败', e)
+  } finally {
+    contractsLoaded.value = true
   }
-  params.days = clampDays(params.days, availableDays.value)
+  syncAvailableDays()
+}
+
+// 用户在下拉框里手动换了合约：旧报告属于上一个合约，清掉让用户重新回测；并记入「最近使用」（放到最前面）。
+// 只有手动选择才记录——进页面自动载入的合约不记，否则每次进页面都会改变顺序。记录失败只打日志
+async function onSymbolChange(symbol) {
+  seq++ // 作废可能还在路上的请求
+  result.value = null
+  klineSeq++
+  klineLoading.value = false
+  klineNotice.value = ''
+  syncAvailableDays()
+  try {
+    const res = await recordBacktestSymbol(symbol)
+    if (res?.success) recentSymbols.value = res.recent || []
+  } catch (e) {
+    console.warn('记录最近使用的合约失败', e)
+  }
 }
 
 onMounted(() => {
   window.addEventListener('resize', handleResize)
   loadStrategyInfo()
-  initDayRange()
+  initContracts()
 })
 
 onUnmounted(() => {
