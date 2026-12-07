@@ -100,7 +100,7 @@
       <aside class="sidebar">
         <div class="control-panel">
           <div v-if="!filteredWatchContracts.length" class="contract-empty">
-            <template v-if="contractsLoading">加载中...</template>
+            <template v-if="contractsLoading || !contractsLoaded">加载中...</template>
             <template v-else-if="!contracts.length">
               还没有历史数据。
               <router-link to="/database" class="empty-link">去「数据库管理」导入 tick 数据 →</router-link>
@@ -243,14 +243,14 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { notify } from '@/utils/notify'
 import { SETTING_DEPTH_WATCHLIST } from '@/api/settings'
 import { createBackendSetting } from '@/utils/backendSetting'
 import { sessionSummary } from '@/utils/tradingSessions'
 import {
-  getDepthContracts, openDepthContract,
+  getDepthContracts, openDepthContract, warmupDepthContracts,
   getDepthKline, getDepthFootprint, getDepthTicks
 } from '@/api'
 import DepthKline from './DepthKline.vue'
@@ -276,7 +276,8 @@ const warnings = ref([])
 const fileInfo = ref(null)        // { depthId, filename, symbol, name, tickCount, levels, days, start, end }
 const period = ref(1)
 const day = ref('')
-const bars = ref([])
+// bars 动辄几千上万根（足迹图每根还带价位数组），只整体替换、从不改内部字段：shallowRef 避免 Vue 给每个元素套 Proxy
+const bars = shallowRef([])
 const sessions = ref(null)         // 当前合约品种的交易时段（后端随 K 线返回）
 const sessionText = computed(() => sessionSummary(sessions.value))
 const klineLoading = ref(false)
@@ -298,12 +299,12 @@ const bigOrder = ref(loadBigOrder())
 
 // 没有打开任何合约时图区的提示：加载中 / 没有数据（引导去数据库管理）/ 有数据但还没选
 const emptyTitle = computed(() => {
-  if (loading.value || contractsLoading.value) return '正在加载...'
+  if (loading.value || contractsLoading.value || !contractsLoaded.value) return '正在加载...'
   if (!contracts.value.length) return '还没有历史数据'
   return watchContracts.value.length ? '请选择合约' : '还没有自选合约'
 })
 const emptyDesc = computed(() => {
-  if (loading.value || contractsLoading.value) return ''
+  if (loading.value || contractsLoading.value || !contractsLoaded.value) return ''
   if (!contracts.value.length) return '请先到「数据库管理」导入历史 tick 数据，导入后可在「所有合约」里加入自选'
   return watchContracts.value.length ? '从左侧点击一个自选合约查看行情' : '请先到「所有合约」里选择合约加入自选'
 })
@@ -325,18 +326,46 @@ function errorText(error, fallback) {
 // 数据的导入和删除在「数据库管理」模块；这里只负责选合约、看图。
 // 一个合约可能对应多个文件（比如每个交易日一个），后端会按合约合并成一条时间线。
 const contracts = ref([])
+const contractsLoaded = ref(false)    // 后端完整合约列表是否已到达（之前自选列表只能显示本地摘要）
 const contractsLoading = ref(false)
 const currentSymbol = computed(() => fileInfo.value?.symbol || '')
 const LAST_SYMBOL_KEY = 'depth.lastSymbol'   // 记住上次看的合约，下次进来自动打开
+
+// 自选合约摘要的本地副本：列表项只用到这几个字段（不含每个文件 / 每个交易日的明细，体积很小）。
+// 进页面时先拿它渲染自选列表，不用等后端把 100 多个合约的完整台账（近 2MB）返回；真实数据到达后整体替换
+const WATCH_SUMMARY_KEY = 'depth.watchSummary'
+const SUMMARY_FIELDS = ['symbol', 'name', 'fileCount', 'dayCount', 'tickCount', 'start', 'end']
+function readWatchSummary() {
+  try {
+    const list = JSON.parse(localStorage.getItem(WATCH_SUMMARY_KEY) || '[]')
+    return Array.isArray(list)
+      ? list.filter((c) => c && typeof c.symbol === 'string' && typeof c.start === 'string' && typeof c.end === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+function saveWatchSummary() {
+  try {
+    const watched = new Set(watchlist.value)
+    const slim = contracts.value
+      .filter((c) => watched.has(c.symbol))
+      .map((c) => Object.fromEntries(SUMMARY_FIELDS.map((k) => [k, c[k]])))
+    localStorage.setItem(WATCH_SUMMARY_KEY, JSON.stringify(slim))
+  } catch { /* 存储不可用：只是少一次提前渲染 */ }
+}
 
 async function loadContracts() {
   contractsLoading.value = true
   try {
     const res = await getDepthContracts()
     contracts.value = res.contracts || []
+    contractsLoaded.value = true
+    saveWatchSummary()
     return contracts.value
   } catch (error) {
     contracts.value = []
+    contractsLoaded.value = true
     notify.error(errorText(error, '读取合约列表失败'))
     return []
   } finally {
@@ -425,8 +454,11 @@ watch(watchlist, () => watchSync.save(), { deep: true })
 
 const isWatched = (symbol) => watchlist.value.includes(symbol)
 // 只展示台账里仍存在的自选合约（合约被删除后自动不显示，但保留在列表里，重新导入后恢复），顺序按加入先后
+const cachedWatch = readWatchSummary()
 const watchContracts = computed(() => {
-  const map = new Map(contracts.value.map((c) => [c.symbol, c]))
+  // 完整列表还没到：用本地摘要先渲染（顺序按自选）；到了以后端为准（已删除的合约自动消失）
+  const source = contractsLoaded.value ? contracts.value : cachedWatch
+  const map = new Map(source.map((c) => [c.symbol, c]))
   return watchlist.value.map((s) => map.get(s)).filter(Boolean)
 })
 const watchCount = computed(() => watchContracts.value.length)
@@ -520,12 +552,25 @@ function openDefault() {
 
 // 进入页面：默认展示自选合约。从数据库管理点「查看」带 ?symbol= 过来时，该合约自动加入自选
 async function autoOpen() {
+  // 先预热：本地自选（后端没有较新的值时就是最终自选）立刻通知后端在后台解析，和下面两个请求并行，
+  // 等到真正打开默认合约时往往已经解析好、直接命中缓存。预热失败不影响任何功能
+  warmupWatch()
   // 先和后端对账再选默认合约：否则会按本地旧自选打开，随后后端自选到达又被覆盖，界面跳一下
   const [list] = await Promise.all([loadContracts(), watchSync.start()])
   if (!list.length) return
   const q = route.query.symbol
   if (q && list.some((c) => c.symbol === q)) addWatch(String(q))
+  warmupWatch()   // 后端自选可能和本地不同：对账后再补一次（已排队 / 已缓存的后端会自动跳过）
   await openDefault()
+}
+
+// 预热顺序：URL 指定的 > 上次看的 > 其余自选，让用户最可能点开的合约先解析
+function warmupWatch() {
+  const q = route.query.symbol
+  const order = [typeof q === 'string' ? q : '', localStorage.getItem(LAST_SYMBOL_KEY), ...watchlist.value]
+  // 上次看的合约只有仍在自选里才有意义；URL 指定的会被 autoOpen 自动加入自选，直接算
+  const symbols = [...new Set(order.filter((s, i) => s && (i === 0 || watchlist.value.includes(s))))]
+  if (symbols.length) warmupDepthContracts(symbols).catch(() => {})
 }
 
 // 从数据库管理跳回来时 query 可能变化（同一个组件实例复用），跟着切换

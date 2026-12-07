@@ -358,6 +358,48 @@ def test_merge_keeps_night_tail_after_midnight_split_across_files():
     assert 1 in hours                                    # 凌晨 01:xx 的 tick 还在
 
 
+def _merge_reference(parts):
+    """旧版 merge 的去重 / 交易日逻辑（逐 tick 拼字符串键 + Python 循环），只用来对照向量化版本的结果。"""
+    import numpy as np
+    import pandas as pd
+
+    def keys(td):
+        hours = pd.to_datetime(td.ts, unit='ms').hour
+        seg = np.where(hours >= 20, 'N', np.where(hours < 3, 'T', 'D'))
+        return np.char.add(np.char.add(td.day.astype(str), '|'), seg)
+
+    ks = [keys(p) for p in parts]
+    best = {}
+    for pi, k in enumerate(ks):
+        for key, n in zip(*np.unique(k, return_counts=True)):
+            if key not in best or n > best[key][1]:
+                best[key] = (pi, int(n))
+    keep = [np.array([best[key][0] == pi for key in k], dtype=bool) for pi, k in enumerate(ks)]
+    ts = np.concatenate([p.ts[m] for p, m in zip(parts, keep)])
+    order = np.argsort(ts, kind='stable')
+    days = np.concatenate([p.day[m] for p, m in zip(parts, keep)])[order]
+    return ts[order], days, sorted(set(days.tolist()))
+
+
+def test_merge_vectorized_matches_reference_on_complex_overlaps():
+    # 夜盘 / 凌晨尾段 / 日盘互相穿插，且有重复和乱序文件：向量化去重必须和旧实现逐笔一致
+    mk = lambda rows, name: dm.parse(csv_bytes(rows, HEADER_B), name)  # noqa: E731
+    parts = [
+        mk(_day_rows("au2611", "2026-9-21", 0, n=3) + _day_rows("au2611", "2026-9-21", 0, n=6, hour=21), "a.csv"),
+        mk(_day_rows("au2611", "2026-9-22", 0, n=2, hour=1) + _day_rows("au2611", "2026-9-22", 0, n=4), "b.csv"),
+        mk(_day_rows("au2611", "2026-9-22", 0, n=3), "dup_short.csv"),                 # 和 b 的日盘重复，更短
+        mk(_day_rows("au2611", "2026-9-22", 0, n=9), "dup_long.csv"),                  # 和 b 的日盘重复，更长，应胜出
+        mk(_day_rows("au2611", "2026-9-23", 0, n=5, hour=14), "c.csv"),
+    ]
+    for order in ([0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [2, 0, 4, 1, 3]):
+        ps = [parts[i] for i in order]
+        m = dm.merge(ps)
+        ref_ts, ref_day, ref_days = _merge_reference(ps)
+        assert list(m.ts) == list(ref_ts) and list(m.day) == list(ref_day)
+        assert m.days == ref_days
+        assert any("重复出现" in w for w in m.warnings)
+
+
 def test_merge_levels_and_bs_mismatch_degrade():
     with_bs = dm.parse(csv_bytes(_day_rows("fu2701", "2026-9-17", 0), HEADER_B), "a.csv")
     text = "time,last,volume,a1_p,a1_v,b1_p,b1_v\n2026-9-18 9:00,100,5,101,1,99,1\n2026-9-18 9:01,101,9,102,1,100,1\n"
@@ -1561,6 +1603,76 @@ def test_cache_many_contracts_no_410_for_the_one_on_screen():
     for did in ids:
         assert client.get(f"/api/depth/kline?depthId={did}&period=1").status_code == 200
     _clear_depth_files()
+
+
+def _wait_until(cond, timeout=10.0):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return cond()
+
+
+def test_warmup_loads_contracts_into_cache_in_background():
+    """预热：接口立即返回，后台把合约解析进缓存；随后真正打开合约不再读库（命中缓存）。"""
+    _clear_depth_files()
+    tick_cache.clear()
+    _seed_contract("fu2701")
+    _seed_contract("fu2702", days=("2026-9-17",))
+    tick_cache.clear()
+    r = client.post("/api/depth/warmup", json={"symbols": ["fu2701", "fu2702", "nope", "fu2701", 5, ""]})
+    assert r.status_code == 200 and r.get_json()["queued"] == ["fu2701", "fu2702", "nope"]   # 去重、丢掉非法项
+    assert _wait_until(lambda: set(tick_cache.stats()["contracts"]) == {"fu2701", "fu2702"})  # 不存在的合约被悄悄忽略
+    assert _wait_until(lambda: not depth_service._WARMUP["running"])
+    with _CountLoad() as c:
+        o = client.post("/api/depth/open-contract", json={"symbol": "fu2701"}).get_json()
+        assert o["success"] and c.n == 0, "预热过的合约打开时不应再读库"
+    _clear_depth_files()
+    tick_cache.clear()
+
+
+def test_warmup_validates_and_limits():
+    assert client.post("/api/depth/warmup", json={"symbols": "fu2701"}).status_code == 400
+    assert client.post("/api/depth/warmup", json={}).status_code == 400
+    # 空列表合法：什么也不做
+    assert client.post("/api/depth/warmup", json={"symbols": []}).get_json()["queued"] == []
+    # 一次最多排 WARMUP_MAX 个
+    many = [f"zz{i}" for i in range(depth_service.WARMUP_MAX + 5)]
+    q = client.post("/api/depth/warmup", json={"symbols": many}).get_json()["queued"]
+    assert q == many[:depth_service.WARMUP_MAX]
+    assert _wait_until(lambda: not depth_service._WARMUP["running"])
+
+
+def test_warmup_skipped_while_migrating_and_failure_is_harmless():
+    _clear_depth_files()
+    tick_cache.clear()
+    _seed_contract("fu2701", days=("2026-9-17",))
+    tick_cache.clear()
+    orig = depth_service.migration_status
+    depth_service.migration_status = lambda: {**orig(), "running": True}
+    try:
+        assert client.post("/api/depth/warmup", json={"symbols": ["fu2701"]}).get_json()["queued"] == []
+    finally:
+        depth_service.migration_status = orig
+    assert tick_cache.stats()["contracts"] == []
+
+    # 加载失败：只记日志，线程正常结束，之后仍可再次预热
+    orig_load = depth_service.load_contract
+
+    def boom(contract):
+        raise RuntimeError("坏了")
+    depth_service.load_contract = boom
+    try:
+        assert client.post("/api/depth/warmup", json={"symbols": ["fu2701"]}).status_code == 200
+        assert _wait_until(lambda: not depth_service._WARMUP["running"])
+    finally:
+        depth_service.load_contract = orig_load
+    assert client.post("/api/depth/warmup", json={"symbols": ["fu2701"]}).status_code == 200
+    assert _wait_until(lambda: tick_cache.stats()["contracts"] == ["fu2701"])
+    _clear_depth_files()
+    tick_cache.clear()
 
 
 def test_archive_zip_slip_ignored():

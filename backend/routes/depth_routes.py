@@ -196,6 +196,16 @@ def depth_open_contract():
     return jsonify(data)
 
 
+@bp.route('/api/depth/warmup', methods=['POST'])
+def depth_warmup():
+    """预热：body {symbols: [合约代码...]}，后台把这些合约提前解析进缓存，立即返回（不等解析完成）。
+    前端进入深度行情页时对自选合约调用，用户点开时直接命中缓存。预热只是加速，失败 / 被忽略都不影响功能。"""
+    symbols = (request.get_json(silent=True) or {}).get('symbols')
+    if not isinstance(symbols, list):
+        raise bad_request('参数错误：symbols 必须是合约代码列表')
+    return jsonify({"success": True, "queued": svc.warmup(symbols)})
+
+
 @bp.route('/api/depth/contracts', methods=['DELETE'])
 def depth_contract_delete():
     """删除一个合约：删掉它名下的全部文件。返回删除了哪些、哪些失败。"""

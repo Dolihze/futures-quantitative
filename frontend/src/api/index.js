@@ -458,6 +458,15 @@ export function openDepthContract(symbol) {
   return http({ url: '/api/depth/open-contract', method: 'post', data: { symbol }, timeout: 600000, silent: true })
 }
 
+// 预热：后台把这些合约提前解析进后端缓存（立即返回，不等解析完成）。只是加速，失败不影响任何功能
+/**
+ * @param {string[]} symbols
+ * @returns {Promise<ApiResult & { queued?: string[] }>}
+ */
+export function warmupDepthContracts(symbols) {
+  return http({ url: '/api/depth/warmup', method: 'post', data: { symbols }, silent: true })
+}
+
 // 删除一个合约（删掉它名下的全部文件）
 /**
  * @param {string} symbol

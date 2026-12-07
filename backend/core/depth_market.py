@@ -630,15 +630,25 @@ def summary(td: TickData) -> dict:
 # ---------------------------------------------------------------------------
 # 多文件合并：同一个合约的多个 CSV（比如每个交易日一个文件）合成一条时间线
 # ---------------------------------------------------------------------------
-def _session_keys(td: TickData) -> np.ndarray:
-    """每个 tick 的去重键「交易日|N / T / D」：
+def _session_groups(td: TickData):
+    """把每个 tick 归到去重键「交易日|N / T / D」：返回 (键名数组, 每个 tick 的键下标, 每个键的 tick 数)。
     N = 夜盘前半段（>= 20:00，到 24:00 前），T = 夜盘跨零点的凌晨尾段（< 03:00，黄金/白银到 02:30、有色到 01:00），D = 日盘。
     夜盘归下一交易日，同一交易日的夜盘前半段、凌晨尾段、日盘可能分别落在相邻的几个文件里
     （文件按自然日切分：前一天文件含 21:00~24:00，后一天文件含 00:00~02:30 + 日盘），
-    三段是互补而不是重复，必须分开去重；尾段若和前半段共用同一个键，tick 少的那一段会被整段丢掉。"""
-    hours = pd.to_datetime(td.ts, unit='ms').hour
-    seg = np.where(hours >= 20, 'N', np.where(hours < 3, 'T', 'D'))
-    return np.char.add(np.char.add(td.day.astype(str), '|'), seg)
+    三段是互补而不是重复，必须分开去重；尾段若和前半段共用同一个键，tick 少的那一段会被整段丢掉。
+
+    性能：不为每个 tick 拼字符串再整体排序去重。交易日用哈希编码（pd.factorize，O(n)），时段只有 3 种，
+    两者组合成小整数再 bincount，几百万 tick 只要几十毫秒。"""
+    hours = (td.ts // 3600000) % 24          # ts 是「北京时间当作 UTC」的毫秒数，取小时不涉及时区换算
+    seg = np.where(hours >= 20, 0, np.where(hours < 3, 1, 2))
+    day_idx, days = pd.factorize(td.day)
+    combo = day_idx.astype(np.int64) * 3 + seg
+    full = np.bincount(combo, minlength=len(days) * 3)
+    used = np.flatnonzero(full)
+    remap = np.zeros(len(full), dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    names = [f"{days[u // 3]}|{'NTD'[u % 3]}" for u in used.tolist()]
+    return np.array(names, dtype=object), remap[combo], full[used]
 
 
 def merge(parts: list) -> TickData:
@@ -661,23 +671,25 @@ def merge(parts: list) -> TickData:
         return parts[0]
 
     # 每个 (交易日, 时段) 只取一个来源：tick 最多的文件；并列取靠前的（调用方按文件名排序，结果稳定）
-    keys = [_session_keys(p) for p in parts]
+    groups = [_session_groups(p) for p in parts]    # [(键名数组, 每个 tick 的键下标, 每个键的 tick 数)]
     best = {}
-    for pi, k in enumerate(keys):
-        for key, n in zip(*np.unique(k, return_counts=True)):
+    for pi, (names, _inv, counts) in enumerate(groups):
+        for key, n in zip(names.tolist(), counts.tolist()):
             if key not in best or n > best[key][1]:
-                best[key] = (pi, int(n))
+                best[key] = (pi, n)
     warnings = []
     for p in parts:
         warnings.extend(p.warnings)
-    dup_days = sorted({key.split('|')[0] for pi, k in enumerate(keys) for key in set(k.tolist()) if best[key][0] != pi})
+    dup_days = sorted({key.split('|')[0] for pi, (names, _i, _c) in enumerate(groups)
+                       for key in names.tolist() if best[key][0] != pi})
     if dup_days:
         warnings.append(f'{len(dup_days)} 个交易日在多个文件里重复出现（{dup_days[0]}'
                         f'{"…" if len(dup_days) > 1 else ""}），同一交易日同一时段只保留 tick 最多的那个文件的数据')
 
-    keep = []   # 每个文件保留的 tick 掩码
-    for pi, k in enumerate(keys):
-        keep.append(np.array([best[key][0] == pi for key in k], dtype=bool))
+    keep = []   # 每个文件保留的 tick 掩码：键数很少，先算「这个键归不归本文件」，再按下标展开到每个 tick
+    for pi, (names, inv, _counts) in enumerate(groups):
+        mine = np.fromiter((best[key][0] == pi for key in names.tolist()), dtype=bool, count=len(names))
+        keep.append(mine[inv])
 
     levels = min(p.levels for p in parts)
     if len({p.levels for p in parts}) > 1:
@@ -712,7 +724,8 @@ def merge(parts: list) -> TickData:
         name=next((p.name for p in parts if p.name), ''),
         warnings=warnings,
     )
-    merged.days = sorted(set(merged.day.tolist()))
+    # 交易日：只可能出现在「保留下来的键」里，从键名取即可，不用把几百万个 tick 的 day 转成 list 再去重
+    merged.days = sorted({key.split('|')[0] for key, (_pi, _n) in best.items()})
     return merged
 
 

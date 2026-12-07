@@ -137,6 +137,65 @@ def load_contract(contract):
 
 
 # ---------------------------------------------------------------------------
+# 预热：页面打开时在后台把自选合约提前解析进 tick_cache，用户点开时直接命中缓存
+# ---------------------------------------------------------------------------
+WARMUP_MAX = 6          # 一次最多预热几个合约：每个约 35~50MB，超出内存预算会把刚预热的又淘汰掉
+_WARMUP = {"running": False, "queue": []}
+_WARMUP_LOCK = threading.Lock()
+
+
+def warmup(symbols):
+    """后台串行预热这些合约（按给定顺序，最多 WARMUP_MAX 个），立即返回实际排上队的合约代码列表。
+
+    - 串行而不是并行：解析是 CPU / 内存密集型，并行只会互相拖慢，还会抢占用户正在打开的那个合约；
+    - 已在缓存里（文件没变）的合约几乎零成本，跳过即可；
+    - 正在迁移遗留 CSV 时不预热（数据可能不完整，迁移本身也很吃资源）；
+    - 预热是尽力而为：任何失败只记日志，不影响页面，用户真正打开时会按原路径加载并给出错误说明。
+    """
+    wanted = []
+    for s in symbols or []:
+        if isinstance(s, str) and s and s not in wanted:
+            wanted.append(s)
+    wanted = wanted[:WARMUP_MAX]
+    if not wanted or migration_status()["running"]:
+        return []
+    with _WARMUP_LOCK:
+        # 排队里已有的不重复加；线程已在跑时新来的追加到队尾，由同一个线程处理
+        fresh = [s for s in wanted if s not in _WARMUP["queue"]]
+        _WARMUP["queue"].extend(fresh)
+        if _WARMUP["running"] or not _WARMUP["queue"]:
+            return wanted
+        _WARMUP["running"] = True
+    threading.Thread(target=_warmup_run, name='depth-warmup', daemon=True).start()
+    return wanted
+
+
+def _warmup_run():
+    try:
+        while True:
+            with _WARMUP_LOCK:
+                batch, _WARMUP["queue"] = list(_WARMUP["queue"]), []
+                if not batch:
+                    _WARMUP["running"] = False
+                    return
+            try:
+                by_symbol = {c["symbol"]: c for c in scan(migrate='none')[0]}   # 一次台账汇总，整批共用
+            except Exception as e:  # noqa: BLE001
+                print(f"[Depth] 预热读取合约列表失败（不影响使用）：{e}")
+                continue
+            for symbol in batch:
+                try:
+                    if symbol in by_symbol:
+                        load_contract(by_symbol[symbol])
+                except Exception as e:  # noqa: BLE001
+                    print(f"[Depth] 预热合约 {symbol} 失败（不影响使用）：{e}")
+    except BaseException:
+        with _WARMUP_LOCK:
+            _WARMUP["running"] = False
+        raise
+
+
+# ---------------------------------------------------------------------------
 # 遗留 CSV 迁移
 # ---------------------------------------------------------------------------
 def legacy_csv_names():
