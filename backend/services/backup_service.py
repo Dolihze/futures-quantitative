@@ -441,6 +441,10 @@ def _import_one_db(fname, snap_path, mode):
                 conn.isolation_level = old
         finally:
             conn.execute("DETACH DATABASE imp")
+            # 绕过了 store 的写入接口直接改表：store 若带内存缓存（如龙虎榜筛选项），必须在这里让它作废
+            invalidate = getattr(store, "invalidate_cache", None)
+            if invalidate:
+                invalidate()
     return counts
 
 # ---------------------------------------------------------------------------

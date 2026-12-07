@@ -324,6 +324,105 @@ def test_ranking_unlisted_side_is_null():
     assert raw["清仓"]["long_change"] == -30
 
 
+class _CountingConn:
+    """包一层真实连接，统计 execute 次数（sqlite3.Connection 的属性是只读的，不能直接 monkeypatch execute）。"""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.calls = 0
+
+    def execute(self, *a, **kw):
+        self.calls += 1
+        return self._conn.execute(*a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def _count_queries(monkeypatch):
+    """让 lhb_seat_store 的连接统计 SQL 次数，返回计数器（.calls）。先触发一次建连，再包装。"""
+    real = lhb_seat_store._connect()
+    counter = _CountingConn(real)
+    monkeypatch.setattr(lhb_seat_store, "_connect", lambda: counter)
+    return counter
+
+
+def test_ranking_options_cached_until_data_changes(monkeypatch):
+    """筛选项（交易日 / 品种）全表扫描很贵，缓存到数据变化为止：命中缓存不再查库；导入 / 删除 / 备份导入后失效。"""
+    upload(SAMPLE, name="a.csv")
+    counter = _count_queries(monkeypatch)
+
+    first = lhb_seat_store.ranking_options()
+    assert first["dates"] == ["2020-03-19", "2020-03-18"]
+    assert counter.calls == 2                       # 日期 + 品种两条 SQL
+
+    for _ in range(3):                              # 命中缓存：一条 SQL 都不再执行
+        assert lhb_seat_store.ranking_options() == first
+    assert counter.calls == 2
+
+    # 接口层也走缓存：只多执行取当天明细的那一条
+    before = counter.calls
+    assert client.get("/api/lhb-seat/ranking").status_code == 200
+    assert counter.calls == before + 1
+
+    # 返回值是拷贝，调用方改了不污染缓存
+    first["dates"].append("1999-01-01")
+    first["products"][0]["product"] = "ZZ"
+    again = lhb_seat_store.ranking_options()
+    assert again["dates"] == ["2020-03-19", "2020-03-18"] and again["products"][0]["product"] == "MA"
+
+
+def test_ranking_options_invalidated_by_import_and_delete():
+    upload(SAMPLE, name="a.csv")
+    assert lhb_seat_store.ranking_options()["dates"] == ["2020-03-19", "2020-03-18"]       # 填充缓存
+
+    other = HEAD + "\n20200401,SHFE,AG.SHFE,AG2006.SHFE,国泰君安,0,合约级,10,1,5,1,5\n"
+    assert upload(other, name="b.csv").status_code == 200                                 # 导入 -> 失效
+    d = client.get("/api/lhb-seat/ranking").get_json()
+    assert d["dates"] == ["2020-04-01", "2020-03-19", "2020-03-18"]
+    assert [p["product"] for p in d["products"]] == ["AG", "MA"]
+    assert d["date"] == "2020-04-01"
+
+    assert client.delete("/api/lhb-seat/products", json={"product": "AG"}).status_code == 200   # 删除 -> 失效
+    d = client.get("/api/lhb-seat/ranking").get_json()
+    assert d["dates"] == ["2020-03-19", "2020-03-18"] and [p["product"] for p in d["products"]] == ["MA"]
+
+    # 覆盖导入走同一入口：把 MA 在 03-19 的数据换成 03-20 的，日期要跟着变
+    moved = HEAD + "\n20200320,CZCE,MA.CZCE,MA005.CZCE,东海期货,0,合约级,1,0,1,0,0\n"
+    assert upload(moved, name="c.csv").status_code == 200
+    assert client.get("/api/lhb-seat/ranking").get_json()["dates"][0] == "2020-03-20"
+
+
+def test_ranking_options_invalidated_by_backup_import(tmp_path):
+    """备份导入绕过 store 直接写表，也必须让缓存失效，否则导入后页面看不到新日期。"""
+    import sqlite3
+    from backend.services import backup_service as bs
+
+    upload(SAMPLE, name="a.csv")
+    assert lhb_seat_store.ranking_options()["dates"] == ["2020-03-19", "2020-03-18"]       # 填充缓存
+
+    snap = str(tmp_path / "snap.db")
+    c = sqlite3.connect(snap)
+    lhb_seat_store._v1(c)
+    c.execute("PRAGMA user_version = 1")
+    c.execute("INSERT INTO lhb_seat VALUES ('2020-05-06','SHFE','AG','AG2612','丙',0,'合约级',1,0,0,0,1)")
+    c.commit()
+    c.close()
+    bs._import_one_db("lhb_seat.db", snap, bs.MERGE)
+
+    opts = lhb_seat_store.ranking_options()
+    assert opts["dates"][0] == "2020-05-06"
+    assert {p["product"] for p in opts["products"]} == {"MA", "AG"}
+
+
+def test_ranking_options_cache_follows_db_path(tmp_path, monkeypatch):
+    """库路径变了（测试里改 LOCALAPPDATA）：旧库的缓存不能串到新库。"""
+    upload(SAMPLE, name="a.csv")
+    assert lhb_seat_store.ranking_options()["dates"]
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "other"))
+    assert lhb_seat_store.ranking_options() == {"dates": [], "products": []}
+
+
 def test_ranking_empty_db():
     d = client.get("/api/lhb-seat/ranking").get_json()
     assert d == {"success": True, "date": "", "product": "", "rows": [], "dates": [], "products": []}

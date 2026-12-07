@@ -29,6 +29,11 @@ _lock = threading.RLock()
 _conn = None
 _conn_path = None
 
+# 龙虎榜页面的筛选项（有哪些交易日 / 品种）缓存：计算它要全表扫描（82 万行约 340ms），而它只在导入 / 删除数据时才变。
+# 键是库文件路径（路径变了，如测试改了 LOCALAPPDATA，旧缓存自然作废）。凡是改动 lhb_seat 行的地方都必须在提交后
+# 调 invalidate_cache()：本模块的 import_rows / remove_product，以及绕过本模块直接写库的备份导入（backup_service）。
+_options_cache = None       # (db_path, {"dates": [...], "products": [...]}) | None
+
 COLUMNS = ("trade_date", "exchange", "product", "contract", "seat", "is_total", "granularity",
            "long_position", "long_change", "short_position", "short_change", "net_position")
 
@@ -177,6 +182,8 @@ def import_rows(file_name, rows, replace=False):
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 入库失败 {file_name}: {e}")
         raise SeatStoreError(f"写入龙虎榜库失败：{e}")
+    finally:
+        invalidate_cache()      # 成功固然要清；失败（回滚）时清一下也无害，只是多算一次
     return {"rows": len(out), "days": len(days), "start": days[0] if days else None,
             "end": days[-1] if days else None, "products": products}
 
@@ -312,23 +319,41 @@ def query(product=None, contract=None, start=None, end=None, seat=None, is_total
         return []
 
 
+def invalidate_cache():
+    """丢弃筛选项缓存。改动了 lhb_seat 的行（导入 / 删除 / 备份导入）之后调用，下次读取时重新计算。"""
+    global _options_cache
+    with _lock:
+        _options_cache = None
+
+
 def ranking_options():
     """龙虎榜页面的筛选项：{dates: [有数据的交易日，新到旧], products: [{product, exchange, start, end}]}。
 
-    products 按品种排序；库不可用返回空。"""
+    products 按品种排序；库不可用返回空（不缓存，恢复后下次能读到）。
+    结果带缓存（见 _options_cache），返回的是深拷贝：调用方随便改不会污染缓存。"""
+    global _options_cache
     try:
         with _lock:
             conn = _connect()
+            path = _conn_path
+            if _options_cache is not None and _options_cache[0] == path:
+                return _copy_options(_options_cache[1])
             dates = [r[0] for r in conn.execute(
                 "SELECT DISTINCT trade_date FROM lhb_seat ORDER BY trade_date DESC").fetchall()]
             prods = conn.execute(
                 "SELECT product, exchange, MIN(trade_date), MAX(trade_date) FROM lhb_seat"
                 " GROUP BY product, exchange ORDER BY product, exchange").fetchall()
+            result = {"dates": dates,
+                      "products": [{"product": r[0], "exchange": r[1], "start": r[2], "end": r[3]} for r in prods]}
+            _options_cache = (path, result)
+            return _copy_options(result)
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 读取龙虎榜筛选项失败: {e}")
         return {"dates": [], "products": []}
-    return {"dates": dates,
-            "products": [{"product": r[0], "exchange": r[1], "start": r[2], "end": r[3]} for r in prods]}
+
+
+def _copy_options(opts):
+    return {"dates": list(opts["dates"]), "products": [dict(p) for p in opts["products"]]}
 
 
 def ranking(trade_date, product=None):
@@ -387,6 +412,8 @@ def remove_product(product, exchange=None):
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 删除失败 {product}: {e}")
         raise SeatStoreError(f"删除失败：{e}")
+    finally:
+        invalidate_cache()
 
 
 def remove_file(file_name):
