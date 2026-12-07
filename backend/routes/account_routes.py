@@ -68,6 +68,9 @@ def login():
         return jsonify({"success": False, "message": result.get("message", "登录失败")})
 
     print(f"[Account] 登录成功 broker={broker} user={username}")
+    warning = result.get("warning", "")
+    if warning:
+        print(f"[Account] 登录成功但终端信息采集不完整 broker={broker} user={username}")
     session['logged_in'] = True
     session['username'] = username
     session['broker'] = broker
@@ -80,8 +83,11 @@ def login():
     else:
         credential_store.remove(broker, username)
 
-    return jsonify({"success": True, "message": "登录成功", "data": result.get("data"),
-                    "password_saved": password_saved})
+    resp = {"success": True, "message": result.get("message", "登录成功"), "data": result.get("data"),
+            "password_saved": password_saved}
+    if warning:
+        resp["warning"] = warning
+    return jsonify(resp)
 
 
 @bp.route('/api/credentials', methods=['GET'])

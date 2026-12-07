@@ -363,6 +363,8 @@ const handleLogin = async () => {
         })
         
         notify.success('登录成功')
+        // 终端信息采集环境缺失（如 wmic 未安装）：登录不受影响，但穿透式监管上报不完整
+        if (result.warning) notify.warning(result.warning)
         router.push('/')
       } else {
         showError(result.message || '账号或密码错误')

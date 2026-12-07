@@ -797,6 +797,7 @@ const handleMonitorLogin = async () => {
     const res = await monitorLogin({ ...form, remember: rememberAccount.value })
     if (res.success) {
       notify.success('被监控账号登录成功')
+      if (res.warning) notify.warning(res.warning)
       if (rememberAccount.value && !res.password_saved) {
         notify.warning('已记住账号，但当前系统不支持安全保存密码，下次需重新输入密码')
       }

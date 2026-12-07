@@ -177,6 +177,7 @@ class _Session:
         self.reverse_lock = threading.Lock()   # 事件线程与 HTTP 线程都会改任务状态
         self.closed = False             # 已开始关闭：之后不能再调用任何会进入 C++ 接口的方法（订阅 / 查询）
         self.connected_at = 0.0         # 登录成功的时间戳（监控页的「连接时长」）
+        self.collect_warning = ""       # 终端信息采集环境警告（wmic 缺失等），空串表示正常
 
     def on_log(self, event):
         msg = str(getattr(event.data, "msg", "") or "")
@@ -515,6 +516,74 @@ def _fail(message):
     return {"success": False, "message": message}
 
 
+# 穿透式监管：CTP 交易 API（thosttraderapi_se.dll）在登录时通过这三条 wmic 命令自动采集
+# CPU / 主板 BIOS / 硬盘序列号并上报。命令执行不了不会让登录失败，但上报的终端信息是缺项的，
+# 期货公司的评测系统会因此查不到该 AppID 的采集记录。
+_COLLECT_COMMANDS = (
+    ("CPU 序列号", ["wmic", "CPU", "get", "ProcessorID"], "ProcessorID"),
+    ("主板 BIOS 序列号", ["wmic", "bios", "get", "serialnumber"], "SerialNumber"),
+    ("硬盘序列号", ["wmic", "diskdrive", "get", "serialnumber"], "SerialNumber"),
+)
+_COLLECT_FIX_HINT = (
+    "Windows 11 24H2 起 WMIC 不再默认安装，请用管理员 PowerShell 执行 "
+    "DISM /Online /Add-Capability /CapabilityName:WMIC~~~~ 安装后重新登录"
+)
+
+
+def _run_collect_command(cmd, header, timeout=10):
+    """执行一条采集命令，返回 (是否采集到值, 说明)。命令存在、退出码为 0 且表头之外有非空内容才算采集到。"""
+    import subprocess
+
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x08000000    # CREATE_NO_WINDOW：打包后不闪黑框
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout, **kwargs)
+    except FileNotFoundError:
+        return False, "找不到 wmic 命令"
+    except subprocess.TimeoutExpired:
+        return False, f"执行超时（{timeout}秒）"
+    except Exception as e:  # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
+
+    out = (proc.stdout or b"").decode("utf-8", errors="ignore") or ""
+    if "\x00" in out:   # wmic 偶尔输出 UTF-16
+        out = (proc.stdout or b"").decode("utf-16", errors="ignore")
+    values = [ln.strip() for ln in out.splitlines() if ln.strip() and ln.strip().lower() != header.lower()]
+    if proc.returncode != 0:
+        return False, f"命令执行失败（退出码 {proc.returncode}）"
+    if not values:
+        return False, "命令执行成功但没有返回值（虚拟机 / 云主机常见）"
+    return True, "正常"
+
+
+def check_collect_env():
+    """检测穿透式监管信息采集依赖的系统命令。返回缺失项说明列表，全部正常返回 []。非 Windows 不检测。"""
+    if os.name != "nt":
+        return []
+    problems = []
+    for label, cmd, header in _COLLECT_COMMANDS:
+        ok, detail = _run_collect_command(cmd, header)
+        if not ok:
+            problems.append(f"{label}（{' '.join(cmd)}）：{detail}")
+    return problems
+
+
+def _collect_warning():
+    """采集环境检测 + 写日志。返回给用户看的警告文字，环境正常返回 ""。检测本身出错也不影响登录。"""
+    try:
+        problems = check_collect_env()
+    except Exception as e:  # noqa: BLE001
+        _safe_print(f"[CTP] 终端信息采集环境检测出错，已跳过：{type(e).__name__}: {e}")
+        return ""
+    if not problems:
+        return ""
+    warning = ("本机无法采集终端信息，穿透式监管上报不完整（期货公司评测系统将查不到本终端的采集记录）："
+               + "；".join(problems) + "。" + _COLLECT_FIX_HINT)
+    _safe_print(f"[CTP] 警告 {warning}")
+    return warning
+
+
 # 常见 CTP 错误码 -> 用户可读说明（未收录的保留原始信息）
 _ERROR_HINTS = {
     "3": "账号或密码错误",
@@ -615,8 +684,12 @@ def _connect(broker, username, password, on_trade=None):
             else "CTP 接口组件加载失败"
         return None, f"{kind}：{type(e).__name__}: {e}"
 
+    # 登录前检测终端信息采集环境：缺失只警告，不拦截登录
+    collect_warning = _collect_warning()
+
     engine = MainEngine()
     session = _Session(broker, username, engine)
+    session.collect_warning = collect_warning
     engine.event_engine.register(EVENT_LOG, session.on_log)
     # 反手任务靠委托状态推送推进：平仓全部成交 -> 开仓；被撤 / 被拒 -> 取消
     from vnpy.trader.event import EVENT_ORDER, EVENT_TRADE
@@ -688,7 +761,11 @@ def login(broker, username, password):
     while time.time() < deadline and not engine.get_all_accounts():
         time.sleep(0.3)
 
-    return {"success": True, "message": "登录成功", "data": snapshot()}
+    res = {"success": True, "message": "登录成功", "data": snapshot()}
+    if session.collect_warning:
+        res["message"] = "登录成功，但" + session.collect_warning
+        res["warning"] = session.collect_warning
+    return res
 
 
 # ----------------------------------------------------------------------------
@@ -724,7 +801,11 @@ def monitor_login(broker, username, password, on_trade):
     deadline = time.time() + FIRST_ACCOUNT_WAIT
     while time.time() < deadline and not engine.get_all_accounts():
         time.sleep(0.3)
-    return {"success": True, "message": "监控账号登录成功", "data": monitor_snapshot()}
+    res = {"success": True, "message": "监控账号登录成功", "data": monitor_snapshot()}
+    if session.collect_warning:
+        res["message"] = "监控账号登录成功，但" + session.collect_warning
+        res["warning"] = session.collect_warning
+    return res
 
 
 def monitor_logout():
