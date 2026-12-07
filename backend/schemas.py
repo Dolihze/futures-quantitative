@@ -198,6 +198,10 @@ class StrategyInfo(_Model):
     created: str = ""
 
 
+class BacktestStrategies(ApiResult):
+    data: list[StrategyInfo]
+
+
 class BacktestRun(ApiResult):
     strategy: StrategyInfo
     symbol: str
@@ -567,6 +571,7 @@ RESPONSES: dict[tuple[str, str], type[BaseModel]] = {
     ("GET", "/api/backtest/contracts"): BacktestContracts,
     ("POST", "/api/backtest/recent-symbol"): BacktestRecentSymbol,
     ("GET", "/api/backtest/kline"): BacktestKline,
+    ("GET", "/api/backtest/strategies"): BacktestStrategies,
     ("GET", "/api/backtest/overview"): BacktestOverview,
     ("GET", "/api/backtest/run"): BacktestRun,
     ("POST", "/api/review/upload"): ReviewOpenResult,

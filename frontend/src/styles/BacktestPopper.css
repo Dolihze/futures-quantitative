@@ -1,0 +1,8 @@
+/* 策略回测首页：策略说明列的溢出提示气泡（el-table-column 的 tooltip-options.popper-class）。
+ * 气泡挂在 body 下，样式不能 scoped。
+ * 说明文字很长，默认不限宽会横跨整页、盖住下面的表格行：限制最大宽度，文字自动换行。 */
+.strategy-desc-popper.el-popper {
+  max-width: 420px;
+  line-height: 1.7;
+  word-break: break-all;
+}

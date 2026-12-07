@@ -26,6 +26,8 @@
 /** @typedef {Schemas['BacktestKline']} BacktestKline */
 /** @typedef {Schemas['KlineBar']} BacktestKlineBar */
 /** @typedef {Schemas['BacktestCoverage']} BacktestCoverage */
+/** @typedef {Schemas['StrategyInfo']} BacktestStrategyInfo */
+/** @typedef {Schemas['BacktestStrategies']} BacktestStrategies */
 /** @typedef {Schemas['BacktestOverviewItem']} BacktestOverviewItem */
 /** @typedef {Schemas['BacktestOverview']} BacktestOverview */
 /** @typedef {Schemas['BacktestRun']} BacktestRun */

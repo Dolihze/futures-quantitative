@@ -19,7 +19,8 @@
  *    两者由 main.js 引入。
  *
  * 文件对应关系：
- * - Home.css / Login.css / LoginPopper.css / Trading.css / Backtest.css
+ * - Home.css / Login.css / LoginPopper.css / Trading.css
+ * - Backtest.css / BacktestPopper.css（策略回测页及其策略说明的溢出提示气泡）
  * - Review.css / ReviewKline.css（复盘页及其子组件）
  * - Monitor.css / MonitorPopper.css（量化监控页及其期货公司下拉面板）
  * - Database.css / DatabasePopper.css（数据库管理页及其批量导入的品种多选下拉面板）

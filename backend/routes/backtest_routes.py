@@ -87,7 +87,7 @@ def get_kline_data():
 
 @bp.route('/api/backtest/strategies')
 def backtest_strategies():
-    """已注册的量化策略列表（不含回测结果）"""
+    """已注册的量化策略列表（不含回测结果）。策略总览表格和详情页的策略信息都用它，不触发回测。"""
     return jsonify({'success': True, 'data': backtest_engine.list_strategies()})
 
 

@@ -195,7 +195,7 @@
     "/api/backtest/strategies": {
       "get": {
         "operationId": "get_backtest_backtest_strategies",
-        "summary": "已注册的量化策略列表（不含回测结果）",
+        "summary": "已注册的量化策略列表（不含回测结果）。策略总览表格和详情页的策略信息都用它，不触发回测。",
         "tags": [
           "backtest"
         ],
@@ -205,7 +205,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResult"
+                  "$ref": "#/components/schemas/BacktestStrategies"
                 }
               }
             }
@@ -1069,6 +1069,37 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DepthArchiveStart"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/depth/warmup": {
+      "post": {
+        "operationId": "post_depth_depth_warmup",
+        "summary": "预热：body {symbols: [合约代码...]}，后台把这些合约提前解析进缓存，立即返回（不等解析完成）。",
+        "tags": [
+          "depth"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
                 }
               }
             }
@@ -3401,6 +3432,75 @@
           "coverage"
         ],
         "title": "BacktestRun",
+        "type": "object"
+      },
+      "BacktestStrategies": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expired"
+          },
+          "exists": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exists"
+          },
+          "fileMissing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filemissing"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/StrategyInfo"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "success",
+          "data"
+        ],
+        "title": "BacktestStrategies",
         "type": "object"
       },
       "BrokerGroup": {

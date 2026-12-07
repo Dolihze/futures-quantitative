@@ -19,17 +19,17 @@
       <!-- 工具条 -->
       <div class="overview-toolbar">
         <div class="toolbar-title">
-          <h2>{{ result?.strategy.name || '--' }}</h2>
+          <h2>{{ strategyInfo?.name || '--' }}</h2>
           <span class="toolbar-sub">
-            {{ result?.symbolName || params.symbol }} · {{ result?.strategy.period || '-' }}分钟线 · {{ result?.stats.timeSpan || '--' }} ·
-            {{ result?.strategy.managed ? '首单及每次加仓各 1 手' : `每笔 ${params.lots} 手` }} · 不含手续费与滑点
+            {{ result?.symbolName || params.symbol }} · {{ strategyInfo?.period || '-' }}分钟线 · {{ result?.stats.timeSpan || '--' }} ·
+            {{ strategyInfo?.managed ? '首单及每次加仓各 1 手' : `每笔 ${params.lots} 手` }} · 不含手续费与滑点
           </span>
         </div>
         <div class="toolbar-controls">
-          <el-radio-group v-model="params.days" :disabled="loading" @change="load">
+          <el-radio-group v-model="params.days" :disabled="loading">
             <el-radio-button v-for="o in dayOptions" :key="o.value" :value="o.value">{{ o.label }}</el-radio-button>
           </el-radio-group>
-          <el-button :loading="loading" @click="load">刷新</el-button>
+          <el-button type="primary" :loading="loading" @click="load">{{ result ? '重新回测' : '开始回测' }}</el-button>
         </div>
       </div>
 
@@ -43,6 +43,17 @@
         show-icon
         @close="noticeClosed = true"
       />
+
+      <!-- 还没回测：只展示策略信息，点「开始回测」才生成报告 -->
+      <div v-if="!result && !loading" class="detail-body">
+        <p v-if="strategyInfo" class="detail-desc">{{ strategyInfo.description }}</p>
+        <div class="detail-start">
+          <div class="detail-start-text">
+            {{ params.symbol ? '尚未回测。选择时间范围后，点击「开始回测」生成报告。' : '未选择合约，请返回策略回测首页选择合约。' }}
+          </div>
+          <el-button type="primary" size="large" :disabled="!params.symbol" @click="load">开始回测</el-button>
+        </div>
+      </div>
 
       <div v-if="result" class="detail-body">
         <p class="detail-desc">{{ result.strategy.description }}</p>
@@ -182,7 +193,7 @@ import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { notify } from '@/utils/notify'
 import * as echarts from 'echarts'
-import { runBacktest, getBacktestKline } from '@/api'
+import { runBacktest, getBacktestKline, getBacktestStrategies, getBacktestContracts } from '@/api'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
 import { fmtMoney, fmtRatio, pnlClass, sideText } from './format'
 import { buildDayOptions, clampDays } from './range'
@@ -206,6 +217,7 @@ const DOWN = '#16a34a'
 const route = useRoute()
 const loading = ref(false)
 const result = ref(null)
+const strategyInfo = ref(null) // 策略元数据：进页面就有，不依赖回测结果
 // 回测对象是总览页选中的本地行情库合约（URL 的 symbol 参数）
 const params = reactive({
   symbol: String(route.query.symbol || ''),
@@ -596,9 +608,41 @@ function observeCharts() {
   if (equityRef.value) resizeObserver.observe(equityRef.value)
 }
 
+// 进页面只取策略元数据（名称 / 周期 / 说明），不回测；回测由用户点「开始回测」触发
+async function loadStrategyInfo() {
+  try {
+    const res = await getBacktestStrategies()
+    if (res.success) {
+      strategyInfo.value = res.data.find((s) => s.id === String(route.params.strategyId)) || null
+      if (!strategyInfo.value) notify.error(`未知策略：${route.params.strategyId}`)
+    }
+  } catch (e) {
+    notify.error(e?.response?.data?.message || e?.message || '加载策略信息失败')
+  }
+}
+
+// 回测前也要让时间范围选项和选中值对得上：首页可能带过来「全部(100天)」之类的非固定档位 days，
+// 而回测前 availableDays 还是 0，选项只有 7/15/30/60/90，选中值不在其中就一个按钮都不会高亮。
+// 合约列表自带数据覆盖天数 dayCount（不用回测就能拿到），据此先把选项和选中值收敛好；
+// 回测后再按该策略周期实际可得的天数收敛一次（见 load）
+async function initDayRange() {
+  if (!params.symbol) {
+    params.days = clampDays(params.days, 0)
+    return
+  }
+  try {
+    const res = await getBacktestContracts()
+    availableDays.value = res.success ? res.data.find((c) => c.symbol === params.symbol)?.dayCount || 0 : 0
+  } catch (e) {
+    console.warn('获取合约数据天数失败', e)
+  }
+  params.days = clampDays(params.days, availableDays.value)
+}
+
 onMounted(() => {
   window.addEventListener('resize', handleResize)
-  load()
+  loadStrategyInfo()
+  initDayRange()
 })
 
 onUnmounted(() => {

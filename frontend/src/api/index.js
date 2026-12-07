@@ -114,8 +114,18 @@ export function recordBacktestSymbol(symbol) {
   })
 }
 
-// 量化回测首页：所选合约（本地行情库）上，所有策略在最近 days 天内的胜率、盈亏比、总盈亏、缩略净值曲线。
-// 后端要对每个策略取 K 线并回测，首次可能较慢，放宽超时；失败由页面自己展示，不弹全局提示。
+// 量化回测首页：已注册策略列表（只读元数据，不回测，秒开）。回测只在详情页点「开始回测」时才跑。
+/** @returns {Promise<import('./types').BacktestStrategies>} */
+export function getBacktestStrategies() {
+  return http({
+    url: '/api/backtest/strategies',
+    method: 'get',
+    silent: true
+  })
+}
+
+// 所选合约（本地行情库）上，所有策略在最近 days 天内的胜率、盈亏比、总盈亏、缩略净值曲线。
+// 首页已不再调用（会逐个策略回测，很慢），接口保留备用。
 /**
  * @param {import('./types').BacktestParams} params
  * @returns {Promise<import('./types').BacktestOverview>}

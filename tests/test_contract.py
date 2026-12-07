@@ -106,6 +106,8 @@ def test_backtest_contracts(monkeypatch):
     cs = _validate(schemas.BacktestContracts, client.get("/api/backtest/contracts").get_json())
     assert cs.recent == ["fu2611"] and cs.default == "fu2611"
     _validate(schemas.BacktestKline, client.get("/api/backtest/kline?symbol=fu2611&period=5&days=30").get_json())
+    st = _validate(schemas.BacktestStrategies, client.get("/api/backtest/strategies").get_json())
+    assert st.data and all(s.id and s.period for s in st.data)
     ov = _validate(schemas.BacktestOverview, client.get("/api/backtest/overview?symbol=fu2611&days=30").get_json())
     assert ov.data, "至少应有一个策略"
     _validate(schemas.BacktestRun, client.get("/api/backtest/run?strategy=reversal&symbol=fu2611&days=30").get_json())
