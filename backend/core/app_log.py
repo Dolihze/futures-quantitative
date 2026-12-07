@@ -11,7 +11,11 @@
 * 账号密码不会被打印（CTP 登录只打印账号、前置地址），这里再做一层兜底：把常见的
   password / 密码 键值对里的值替换成 ***
 * 写文件失败（磁盘满、被占用）只静默忽略，日志绝不能影响业务
-* export_zip() 把日志目录打成 zip，供界面「导出日志」使用
+* export_zip() 把日志目录打成 zip，供界面「导出日志」使用。导出内容按时间【倒序】：最新的日期文件在前，
+  文件内最新的记录在最上面（方便直接看最近发生了什么）。
+  磁盘上仍是追加写（顺序写入是 O(1)；要让新日志落在文件开头，每写一行都得重写整个文件，
+  日志高频刷屏时代价大且写到一半崩溃会损坏文件），所以倒序只发生在读取 / 导出时。
+* clear_all() 清空全部日志（含崩溃日志），供「重新开始记录」使用
 """
 import io
 import os
@@ -162,16 +166,78 @@ def list_files():
     return files
 
 
+_STAMP_RE = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] ")
+
+
+def reverse_chronological(text):
+    """把日志文本改成【最新在最前】。
+
+    一条记录 = 带时间戳的行 + 紧随其后没有时间戳的续行（理论上 Tee 每行都带时间戳，
+    但历史文件、手工编辑过的文件可能有续行）。按“记录”为单位倒序，记录内部保持原顺序，
+    避免把一段多行内容读反。文件开头没有时间戳的行归到第一条记录之前（保持在最末尾）。"""
+    lines = text.splitlines()
+    if not lines:
+        return ""
+    blocks, cur = [], []
+    for ln in lines:
+        if _STAMP_RE.match(ln) and cur:
+            blocks.append(cur)
+            cur = []
+        cur.append(ln)
+    if cur:
+        blocks.append(cur)
+    blocks.reverse()
+    return "\n".join(ln for blk in blocks for ln in blk) + "\n"
+
+
+def _read_text(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
 def export_zip():
-    """把全部日志打成 zip，返回 bytes；没有任何日志文件返回 None。"""
+    """把全部日志打成 zip，返回 bytes；没有任何日志文件返回 None。
+
+    倒序：日期最新的文件排在 zip 最前面；每个日志文件里最新的记录在最上面。
+    崩溃日志（faulthandler 的原生堆栈，多行成段、没有逐行时间戳）原样放入，不倒序，免得把堆栈读反。"""
     files = list_files()
     if not files:
         return None
+    crash_name = CRASH_LOG_NAME
+    logs = sorted((p for p in files if os.path.basename(p) != crash_name), key=os.path.basename, reverse=True)
+    crash = [p for p in files if os.path.basename(p) == crash_name]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in files:
+        for path in logs:
+            try:
+                zf.writestr(os.path.basename(path), reverse_chronological(_read_text(path)).encode("utf-8"))
+            except OSError:
+                continue
+        for path in crash:
             try:
                 zf.write(path, arcname=os.path.basename(path))
             except OSError:
                 continue
     return buf.getvalue()
+
+
+def clear_all():
+    """清空全部应用日志（app_*.log）和崩溃日志，返回 (删除的文件数, 失败的文件名列表)。
+
+    运行中的后端每次 print 都会以追加方式重新打开当天的文件，所以这里对当天文件做“截断为空”而不是删除，
+    避免被占用时删不掉；其余文件直接删除。"""
+    removed, failed = 0, []
+    today = os.path.basename(_today_file())
+    for path in list_files():
+        name = os.path.basename(path)
+        try:
+            if name == today or name == CRASH_LOG_NAME:
+                # 当天日志 / 崩溃日志可能正被进程持有：截断而不是删除
+                with open(path, "w", encoding="utf-8"):
+                    pass
+            else:
+                os.remove(path)
+            removed += 1
+        except OSError:
+            failed.append(name)
+    return removed, failed

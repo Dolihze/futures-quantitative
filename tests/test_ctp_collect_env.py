@@ -32,6 +32,8 @@ GOOD = {
 @pytest.fixture(autouse=True)
 def _as_windows(monkeypatch):
     monkeypatch.setattr(cs.os, "name", "nt")
+    # 默认按“加载的是系统安装的旧版 vnpy_ctp（采集库依赖 wmic）”测试；vendor 版的用例单独设置
+    monkeypatch.setattr(cs, "_ctp_source", "site-packages")
 
 
 def test_all_commands_ok(monkeypatch):
@@ -48,6 +50,16 @@ def test_wmic_missing_reports_all_three(monkeypatch):
     assert all("找不到 wmic 命令" in p for p in problems)
     warning = cs._collect_warning()
     assert "穿透式监管" in warning and "DISM" in warning and "WMIC~~~~" in warning
+
+
+def test_vendor_build_skips_wmic_check(monkeypatch):
+    """vendor 版（6.7.13 P1，COM 方式采集）不依赖 wmic：即使 wmic 缺失也不应警告，也不应去执行 wmic。"""
+    monkeypatch.setattr(cs, "_ctp_source", "vendor")
+
+    def boom(*a, **k):
+        raise AssertionError("vendor 版不应再检测 wmic")
+    monkeypatch.setattr(subprocess, "run", boom)
+    assert cs._collect_warning() == ""
 
 
 def test_empty_value_counts_as_missing(monkeypatch):

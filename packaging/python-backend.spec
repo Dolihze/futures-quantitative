@@ -8,10 +8,24 @@
 # 输出：src-tauri/backend-dist/python-backend[.exe] 及其 _internal/，由 tauri.conf.json 的 resources 打进安装包。
 from pathlib import Path
 
+import sys
+
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 # SPECPATH 是本 spec 所在目录（packaging/），项目根在上一级
 ROOT = Path(SPECPATH).resolve().parent
+
+# vendor 版 vnpy_ctp（CTP API 6.7.13 P1，穿透式采集库不再依赖 wmic）：backend/vendor/vnpy_ctp/
+# 放到 sys.path 最前，collect_all('vnpy_ctp') 和后面的 Analysis 都会优先收集这一份，而不是 pip 装的 6.7.11.x。
+# 目录里没有对应的 pyd / dll 时不启用，打包回退为系统安装版，不会因为缺文件让整个打包失败。
+VENDOR = ROOT / 'backend' / 'vendor'
+_pyd = f'vnctptd.cp{sys.version_info.major}{sys.version_info.minor}-win_amd64.pyd'
+USE_VENDOR_CTP = (VENDOR / 'vnpy_ctp' / 'api' / _pyd).exists() and (VENDOR / 'vnpy_ctp' / 'api' / 'thosttraderapi_se.dll').exists()
+if USE_VENDOR_CTP:
+    sys.path.insert(0, str(VENDOR))
+    print(f'[spec] 使用 vendor 版 vnpy_ctp：{VENDOR / "vnpy_ctp"}')
+else:
+    print('[spec] 未找到 vendor 版 vnpy_ctp，使用系统安装版')
 
 datas = [(str(ROOT / 'data'), 'data')]
 binaries = []
@@ -32,7 +46,7 @@ for _pkg in ('akshare', 'py_mini_racer'):
 
 a = Analysis(
     [str(ROOT / 'backend' / 'app.py')],
-    pathex=[str(ROOT)],
+    pathex=([str(VENDOR)] if USE_VENDOR_CTP else []) + [str(ROOT)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

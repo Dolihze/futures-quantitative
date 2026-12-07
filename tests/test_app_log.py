@@ -107,6 +107,104 @@ def test_export_zip_returns_none_without_files(logdir):
     assert app_log.export_zip() is None
 
 
+# ---------- 倒序：最新的在最上面 ----------
+
+def test_reverse_chronological_newest_first():
+    text = ("[2026-12-07 10:00:00.001] 第一条\n"
+            "[2026-12-07 10:00:00.002] 第二条\n"
+            "[2026-12-07 10:00:00.003] 第三条\n")
+    assert app_log.reverse_chronological(text).splitlines() == [
+        "[2026-12-07 10:00:00.003] 第三条",
+        "[2026-12-07 10:00:00.002] 第二条",
+        "[2026-12-07 10:00:00.001] 第一条",
+    ]
+
+
+def test_reverse_keeps_multiline_record_in_original_order():
+    """没有时间戳的续行属于上一条记录，倒序时整条一起移动，内部顺序不变（否则堆栈会被读反）。"""
+    text = ("[2026-12-07 10:00:00.001] ERR Traceback (most recent call last):\n"
+            '  File "a.py", line 1, in <module>\n'
+            "ZeroDivisionError: division by zero\n"
+            "[2026-12-07 10:00:00.002] 后一条\n")
+    assert app_log.reverse_chronological(text).splitlines() == [
+        "[2026-12-07 10:00:00.002] 后一条",
+        "[2026-12-07 10:00:00.001] ERR Traceback (most recent call last):",
+        '  File "a.py", line 1, in <module>',
+        "ZeroDivisionError: division by zero",
+    ]
+
+
+def test_reverse_handles_empty_and_single():
+    assert app_log.reverse_chronological("") == ""
+    assert app_log.reverse_chronological("[2026-12-07 10:00:00.001] only\n") == "[2026-12-07 10:00:00.001] only\n"
+
+
+def test_export_zip_is_newest_first_across_and_within_files(logdir):
+    sys.stdout = io.StringIO()
+    app_log.install()
+    (logdir / "app_20261201.log").write_text("[2026-12-01 09:00:00.000] 旧文件-早\n[2026-12-01 09:00:01.000] 旧文件-晚\n", encoding="utf-8")
+    (logdir / "app_20261203.log").write_text("[2026-12-03 09:00:00.000] 新文件-早\n[2026-12-03 09:00:01.000] 新文件-晚\n", encoding="utf-8")
+    (logdir.parent / app_log.CRASH_LOG_NAME).write_text("Fatal Python error\n  line A\n  line B\n", encoding="utf-8")
+    zf = zipfile.ZipFile(io.BytesIO(app_log.export_zip()))
+    names = zf.namelist()
+    # 文件顺序：日期新的在前，崩溃日志放最后
+    assert names.index("app_20261203.log") < names.index("app_20261201.log") < names.index(app_log.CRASH_LOG_NAME)
+    # 文件内：新的在上
+    new_lines = zf.read("app_20261203.log").decode("utf-8").splitlines()
+    assert new_lines == ["[2026-12-03 09:00:01.000] 新文件-晚", "[2026-12-03 09:00:00.000] 新文件-早"]
+    # 崩溃日志原样，不倒序
+    assert zf.read(app_log.CRASH_LOG_NAME).decode("utf-8").splitlines() == ["Fatal Python error", "  line A", "  line B"]
+
+
+def test_disk_file_stays_append_order(logdir):
+    """磁盘上仍是追加写（时间正序）：倒序只发生在导出，写入路径不受影响。"""
+    sys.stdout = io.StringIO()
+    app_log.install()
+    print("先")
+    print("后")
+    lines = [ln for ln in _read_all(logdir).splitlines() if "先" in ln or "后" in ln]
+    assert "先" in lines[0] and "后" in lines[1]
+
+
+# ---------- 清空 ----------
+
+def test_clear_all_removes_old_and_truncates_today_and_crash(logdir):
+    sys.stdout = io.StringIO()
+    app_log.install()
+    print("today line")
+    old = logdir / "app_20200101.log"
+    old.write_text("old", encoding="utf-8")
+    crash = logdir.parent / app_log.CRASH_LOG_NAME
+    crash.write_text("crash!", encoding="utf-8")
+    other = logdir / "notes.txt"
+    other.write_text("keep me", encoding="utf-8")
+
+    removed, failed = app_log.clear_all()
+    assert failed == []
+    assert removed == 3                                   # 旧文件 + 当天文件 + 崩溃日志
+    assert not old.exists()
+    today = logdir / os.path.basename(app_log._today_file())
+    assert today.exists() and today.read_text(encoding="utf-8") == ""    # 当天文件被截断而不是删除
+    assert crash.exists() and crash.read_text(encoding="utf-8") == ""
+    assert other.read_text(encoding="utf-8") == "keep me"                # 只动日志文件
+
+
+def test_logging_continues_after_clear(logdir):
+    """清空后继续写：新日志从头开始记录，且仍带时间戳。"""
+    sys.stdout = io.StringIO()
+    app_log.install()
+    print("before clear")
+    app_log.clear_all()
+    print("after clear")
+    text = _read_all(logdir)
+    assert "before clear" not in text and "after clear" in text
+    assert text.splitlines()[0].startswith("[20")
+
+
+def test_clear_all_with_nothing_to_clear(logdir):
+    assert app_log.clear_all() == (0, [])
+
+
 def test_export_route(logdir):
     from backend.app import app
     client = app.test_client()

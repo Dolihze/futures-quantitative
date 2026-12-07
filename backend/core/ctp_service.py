@@ -206,6 +206,59 @@ class _Session:
 
 _FuturesOnlyGateway = None
 
+# vendor 版 vnpy_ctp（CTP API 6.7.13 P1）所在目录：backend/vendor/vnpy_ctp/
+# 为什么要自带：pip 上的 vnpy_ctp 6.7.11.x 内置的穿透式采集库只会调 wmic 命令取 CPU / BIOS / 硬盘序列号，
+# Windows 11 24H2 起 wmic 被移除，这三项采集为空，期货公司评测系统看不到完整的终端信息。
+# 6.7.13 P1 的采集库改用 COM(WMI) 方式，不再依赖 wmic。vnpy 官方暂无对应版本，所以用新 API 头文件重新编译了绑定。
+_VENDOR_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "vendor")
+_ctp_source = ""      # 实际加载的 vnpy_ctp 来源："vendor" / "site-packages"
+_ctp_api_version = ""  # 实际加载的交易 API 版本串，如 "v6.7.13_P1_20261103 15:28:05.13731"
+
+# 采集库不再依赖 wmic 的最低 API 版本：6.7.13 P1（官方更新说明：Windows 版采集库改用 COM+WMI 方式采集）
+_COLLECT_NO_WMIC_FROM = (6, 7, 13)
+
+
+def _prefer_vendor_ctp():
+    """导入 vnpy_ctp 前，让 backend/vendor 里的 6.7.13 版排在 sys.path 最前；找不到或不可用时保持系统安装版。
+
+    必须在 vnpy_ctp 第一次被导入之前调用——pyd 一旦加载进进程，就换不掉了。
+    返回加载来源，写进日志，登录失败时方便区分是哪一版。
+    打包后（PyInstaller）vendor 由 spec 收集进 _internal/vnpy_ctp，直接导入即可，不需要改 sys.path；
+    此时来源标记不在这里判断，由 _detect_ctp_build() 按实际加载的模块位置和 API 版本确定。"""
+    import sys
+    global _ctp_source
+    if "vnpy_ctp" in sys.modules:
+        return _ctp_source or "已加载"
+    pkg = os.path.join(_VENDOR_DIR, "vnpy_ctp")
+    has_vendor = all(os.path.exists(os.path.join(pkg, "api", f)) for f in (
+        "vnctptd.cp%d%d-win_amd64.pyd" % sys.version_info[:2], "thosttraderapi_se.dll"))
+    if has_vendor and not getattr(sys, "frozen", False):
+        sys.path.insert(0, _VENDOR_DIR)
+        _ctp_source = "vendor"
+    else:
+        _ctp_source = "site-packages"
+    return _ctp_source
+
+
+def _parse_api_version(text):
+    """'v6.7.13_P1_20261103 15:28:05.13731' -> (6, 7, 13)；无法解析返回 None。"""
+    import re
+    m = re.match(r"\s*v?(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def _detect_ctp_build(api_version, module_dir):
+    """按【实际加载的模块】确定来源，不依赖是开发还是打包运行。
+
+    判定：模块目录在 backend/vendor 下，或 API 版本不低于 6.7.13（打包后 vendor 版被收进 _internal/vnpy_ctp，
+    目录不在 vendor 下，只能靠版本号认）。返回 "vendor" / "site-packages"。"""
+    global _ctp_source, _ctp_api_version
+    _ctp_api_version = api_version or ""
+    in_vendor = os.path.normcase(os.path.abspath(module_dir)).startswith(os.path.normcase(os.path.abspath(_VENDOR_DIR)))
+    ver = _parse_api_version(api_version)
+    _ctp_source = "vendor" if (in_vendor or (ver is not None and ver >= _COLLECT_NO_WMIC_FROM)) else "site-packages"
+    return _ctp_source
+
 
 def _build_gateway_class():
     """构造「只加载期货合约」的 CTP 网关类（延迟到 vnpy 导入之后）。
@@ -229,8 +282,16 @@ def _build_gateway_class():
     if _FuturesOnlyGateway:
         return _FuturesOnlyGateway
 
+    _prefer_vendor_ctp()
     from vnpy_ctp import CtpGateway
     from vnpy_ctp.gateway import ctp_gateway as g
+    try:
+        from vnpy_ctp.api import TdApi
+        ver = TdApi().getApiVersion()
+        src = _detect_ctp_build(ver, os.path.dirname(os.path.dirname(g.__file__)))
+        _safe_print(f"[CTP] 使用 vnpy_ctp 来源={src} 交易API={ver} 位置={os.path.dirname(g.__file__)}")
+    except Exception as e:  # noqa: BLE001   版本读取失败不影响登录；来源保持 _prefer_vendor_ctp 的判断
+        _safe_print(f"[CTP] 读取 API 版本失败：{type(e).__name__}: {e}")
 
     class _FuturesOnlyTdApi(g.CtpTdApi):
         def __init__(self, gateway):
@@ -516,9 +577,10 @@ def _fail(message):
     return {"success": False, "message": message}
 
 
-# 穿透式监管：CTP 交易 API（thosttraderapi_se.dll）在登录时通过这三条 wmic 命令自动采集
-# CPU / 主板 BIOS / 硬盘序列号并上报。命令执行不了不会让登录失败，但上报的终端信息是缺项的，
-# 期货公司的评测系统会因此查不到该 AppID 的采集记录。
+# 穿透式监管：CTP 交易 API 的旧版采集库（sfit_*_1.0_20220124_1468，随 vnpy_ctp 6.7.11.x 内置）在登录时
+# 通过这三条 wmic 命令自动采集 CPU / 主板 BIOS / 硬盘序列号并上报。命令执行不了不会让登录失败，
+# 但上报的终端信息会缺这三项。
+# 6.7.13 P1 起的采集库改用 COM(WMI) 方式，不再依赖 wmic，所以只有加载旧版（非 vendor）时才需要这个检测。
 _COLLECT_COMMANDS = (
     ("CPU 序列号", ["wmic", "CPU", "get", "ProcessorID"], "ProcessorID"),
     ("主板 BIOS 序列号", ["wmic", "bios", "get", "serialnumber"], "SerialNumber"),
@@ -570,7 +632,12 @@ def check_collect_env():
 
 
 def _collect_warning():
-    """采集环境检测 + 写日志。返回给用户看的警告文字，环境正常返回 ""。检测本身出错也不影响登录。"""
+    """采集环境检测 + 写日志。返回给用户看的警告文字，环境正常返回 ""。检测本身出错也不影响登录。
+
+    加载的是 vendor 版（6.7.13 P1，COM 方式采集）时不依赖 wmic，直接跳过检测。"""
+    if _ctp_source == "vendor":
+        _safe_print("[CTP] 终端信息采集：使用 6.7.13 P1 采集库（COM/WMI 方式，不依赖 wmic），跳过 wmic 检测")
+        return ""
     try:
         problems = check_collect_env()
     except Exception as e:  # noqa: BLE001
@@ -578,7 +645,7 @@ def _collect_warning():
         return ""
     if not problems:
         return ""
-    warning = ("本机无法采集终端信息，穿透式监管上报不完整（期货公司评测系统将查不到本终端的采集记录）："
+    warning = ("本机无法采集到完整的终端信息，穿透式监管上报可能不完整："
                + "；".join(problems) + "。" + _COLLECT_FIX_HINT)
     _safe_print(f"[CTP] 警告 {warning}")
     return warning
