@@ -53,7 +53,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onActivated, onUnmounted, nextTick } from 'vue'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
 import { axisLabels as sessionAxisLabels, sessionBreaks } from '@/utils/tradingSessions'
 
@@ -595,6 +595,9 @@ onMounted(() => {
   })
   resizeObserver.observe(wrapRef.value)
 })
+
+// 页面被 KeepAlive 缓存后重新显示：画布尺寸可能在隐藏期间变过（隐藏时 ResizeObserver 收到的是 0 尺寸，resize() 会直接忽略），补一次
+onActivated(() => nextTick(() => { resize(); schedule() }))
 
 onUnmounted(() => {
   resizeObserver?.disconnect()

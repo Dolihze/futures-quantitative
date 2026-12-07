@@ -33,7 +33,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onActivated, onUnmounted, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
 import { axisLabels as sessionAxisLabels, sessionMarkLines } from '@/utils/tradingSessions'
@@ -221,6 +221,9 @@ onMounted(() => {
   resizeObserver = new ResizeObserver(() => chart?.resize())
   resizeObserver.observe(chartRef.value)
 })
+
+// 页面被 KeepAlive 缓存后重新显示：容器尺寸可能在隐藏期间变过（窗口缩放），补一次 resize
+onActivated(() => nextTick(() => chart?.resize()))
 
 onUnmounted(() => {
   resizeObserver?.disconnect()

@@ -94,6 +94,14 @@ export function createBackendSetting({ key, readLocal, writeLocal, apply, snapsh
       timer = setTimeout(push, SAVE_DEBOUNCE_MS)
     },
 
+    /** 页面被 KeepAlive 缓存（离开但不销毁）：还没发出的修改立刻发出，但保持可用，重新进入后继续同步。 */
+    flush() {
+      if (timer) {
+        clearTimeout(timer)
+        push()
+      }
+    },
+
     /** 页面卸载：还没发出的修改立刻发出，避免快速切页导致丢失。 */
     dispose() {
       disposed = true

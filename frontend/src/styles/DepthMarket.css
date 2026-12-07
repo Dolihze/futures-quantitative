@@ -299,6 +299,14 @@
   color: var(--amber);
 }
 
+/* 切换合约加载中：整个图表区不允许任何鼠标操作，并略微变淡提示 */
+.chart-container.locked {
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+
 /* 右侧图表区 */
 .chart-container {
   flex: 1;

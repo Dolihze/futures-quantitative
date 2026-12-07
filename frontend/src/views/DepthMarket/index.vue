@@ -137,7 +137,8 @@
       </aside>
 
       <!-- 右侧：工具栏 + K 线 + 盘口 -->
-      <div class="chart-container">
+      <!-- 切换合约加载中（loading）整个图表区锁定：工具栏、图表、回放条、盘口都不可操作，避免对着旧数据操作或和新合约的请求互相覆盖 -->
+      <div class="chart-container" :class="{ locked: loading }" :aria-busy="loading">
         <div v-if="fileInfo" class="chart-header">
           <div class="toolbar">
             <div class="info-item">
@@ -243,7 +244,7 @@
 </template>
 
 <script setup>
-import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { notify } from '@/utils/notify'
 import { SETTING_DEPTH_WATCHLIST } from '@/api/settings'
@@ -257,6 +258,9 @@ import DepthKline from './DepthKline.vue'
 import DepthFootprint from './DepthFootprint.vue'
 import DepthBook from './DepthBook.vue'
 import DepthLhb from './DepthLhb.vue'
+
+// App.vue 的 <KeepAlive include> 按这个名字匹配：退出页面时整页（图表实例、K 线、视图缩放、盘口缓存）保留在内存里，重进几乎瞬开
+defineOptions({ name: 'DepthMarket' })
 
 const PERIOD_OPTIONS = [
   { value: 1, label: '1分' }, { value: 5, label: '5分' }, { value: 15, label: '15分' },
@@ -402,6 +406,7 @@ async function openContract(symbol) {
   if (loading.value || (symbol === currentSymbol.value && fileInfo.value)) return
   const seq = ++openSeq
   warnings.value = []
+  stopPlay()   // 加载新合约期间图表区被锁定：正在回放的先停掉，别继续拿旧合约的 depthId 发请求
   loading.value = true
   try {
     const res = await openDepthContract(symbol)
@@ -589,6 +594,52 @@ const rangeText = (c) => {
 }
 
 onMounted(autoOpen)
+
+// ---------- KeepAlive：离开 / 重新进入 ----------
+// 页面被缓存后，退出不会卸载、重进不会再走 onMounted。首次进入时 onActivated 紧跟 onMounted 触发，用标志位跳过。
+let firstActivation = true
+// 离开时：停掉回放和各类定时器（缓存中的页面不该在后台继续请求），把没发出的自选修改立刻发出。状态本身全部保留
+onDeactivated(() => {
+  stopPlay()
+  clearTimeout(hoverTimer)
+  clearTimeout(bigTimer)
+  watchSync.flush()
+})
+// 重新进入：整页还在内存里，直接显示；只做「静默」的数据新鲜度检查，不阻塞、不闪烁
+onActivated(() => {
+  if (firstActivation) {
+    firstActivation = false
+    return
+  }
+  refreshOnReenter()
+})
+
+// 数据库管理页可能导入 / 删除了合约：静默拉一次最新台账（不显示加载态、不清空图区）。
+// 当前合约被删除时才收尾；其余情况图表和选中状态原样保留。后端缓存被淘汰的情况由 loadKline 的 expired 重开路径兜底
+async function refreshOnReenter() {
+  warmupWatch()   // 后端缓存可能被回测 / 复盘挤掉：重进时顺手后台预热，下一次点开仍然很快
+  try {
+    const res = await getDepthContracts()
+    contracts.value = res.contracts || []
+    contractsLoaded.value = true
+    saveWatchSummary()
+  } catch {
+    return   // 取不到就沿用旧列表，不打扰用户
+  }
+  const sym = currentSymbol.value
+  if (sym && !contracts.value.some((c) => c.symbol === sym)) {
+    // 当前合约已被删除：清空图区并切到下一个自选合约（和 removeWatch 的收尾一致）
+    fileInfo.value = null
+    bars.value = []
+    resetCursor()
+    openDefault()
+  } else if (!fileInfo.value && scope.value === 'watch') {
+    openDefault()
+  }
+  // 从数据库管理点「查看」带 ?symbol= 回来：和上次 query 相同时 watch 不会触发，这里补一次（enterWatch 对已打开的合约是空操作）
+  const q = route.query.symbol
+  if (q && contracts.value.some((c) => c.symbol === q) && q !== currentSymbol.value) enterWatch(String(q))
+}
 
 // ---------- K 线 / 足迹图 ----------
 // 足迹图接口一次返回 K 线 + 价位成交量 + 大单，切到足迹图时 bars 就是它的结果（字段是 K 线的超集）。
