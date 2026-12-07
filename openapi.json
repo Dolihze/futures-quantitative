@@ -4990,7 +4990,7 @@
         "type": "object"
       },
       "LhbSeatRankingRow": {
-        "description": "龙虎榜一行：品种 x 合约 x 席位（持仓类字段为空 = 交易所未披露）。",
+        "description": "龙虎榜一行：品种 x 合约 x 席位。\n\n某一侧持仓为 0 视为未上榜（不在这一侧的前 20 名，交易所没披露）：该侧的持仓和变动都为 null；\nnet_change 在任一侧未上榜时为 null。",
         "properties": {
           "trade_date": {
             "title": "Trade Date",
@@ -5068,7 +5068,7 @@
             "default": null,
             "title": "Short Change"
           },
-          "net_position": {
+          "net_change": {
             "anyOf": [
               {
                 "type": "number"
@@ -5078,7 +5078,7 @@
               }
             ],
             "default": null,
-            "title": "Net Position"
+            "title": "Net Change"
           }
         },
         "required": [

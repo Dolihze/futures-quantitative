@@ -287,6 +287,43 @@ def test_ranking_by_date_and_product():
     assert client.get("/api/lhb-seat/ranking?date=1999-01-01").get_json()["rows"] == []
 
 
+def test_ranking_unlisted_side_is_null():
+    """某一侧持仓为 0 视为未上榜：该侧持仓和变动一起为 null；持仓不为 0 则都照常。不再返回净持仓，净持仓变动任一侧为 null 即为 null。"""
+    text = "\n".join([
+        HEAD,
+        "20200318,SHFE,AG.SHFE,AG2006.SHFE,双侧,0,合约级,100,10,60,-5,40",       # 两侧都上榜
+        "20200318,SHFE,AG.SHFE,AG2006.SHFE,只多,0,合约级,200,-20,0,0,200",       # 空头未上榜
+        "20200318,SHFE,AG.SHFE,AG2006.SHFE,只空,0,合约级,0,0,80,7,-80",          # 多头未上榜
+        "20200318,SHFE,AG.SHFE,AG2006.SHFE,清仓,0,合约级,0,-30,50,0,-50",        # 多头持仓 0 但变动非 0：同样按持仓 0 处理
+    ]) + "\n"
+    assert upload(text).status_code == 200
+    rows = {r["seat"]: r for r in client.get("/api/lhb-seat/ranking?product=AG").get_json()["rows"]}
+    assert all("net_position" not in r for r in rows.values())
+
+    both = rows["双侧"]
+    assert (both["long_position"], both["long_change"], both["short_position"], both["short_change"]) == (100, 10, 60, -5)
+    assert both["net_change"] == 15
+
+    only_long = rows["只多"]
+    assert only_long["long_position"] == 200 and only_long["long_change"] == -20
+    assert only_long["short_position"] is None and only_long["short_change"] is None
+    assert only_long["net_change"] is None
+
+    only_short = rows["只空"]
+    assert only_short["long_position"] is None and only_short["long_change"] is None
+    assert only_short["short_position"] == 80 and only_short["short_change"] == 7
+    assert only_short["net_change"] is None
+
+    cleared = rows["清仓"]
+    assert cleared["long_position"] is None and cleared["long_change"] is None     # 持仓为 0：变动也不展示
+    assert cleared["short_position"] == 50 and cleared["net_change"] is None
+
+    # 库里的原始数据不改（口径只在展示层）
+    raw = {r["seat"]: r for r in lhb_seat_store.query(product="AG")}
+    assert raw["只多"]["short_position"] == 0 and raw["只多"]["net_position"] == 200
+    assert raw["清仓"]["long_change"] == -30
+
+
 def test_ranking_empty_db():
     d = client.get("/api/lhb-seat/ranking").get_json()
     assert d == {"success": True, "date": "", "product": "", "rows": [], "dates": [], "products": []}

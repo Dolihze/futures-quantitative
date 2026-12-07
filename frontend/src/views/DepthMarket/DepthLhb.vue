@@ -82,8 +82,8 @@
       <el-table-column label="空头变动" width="110" align="right">
         <template #default="{ row }"><span :class="signClass(row.short_change)">{{ num(row.short_change, true) }}</span></template>
       </el-table-column>
-      <el-table-column label="净持仓" width="110" align="right">
-        <template #default="{ row }"><span :class="signClass(row.net_position)">{{ num(row.net_position, true) }}</span></template>
+      <el-table-column label="净持仓变动" width="120" align="right">
+        <template #default="{ row }"><span :class="signClass(row.net_change)">{{ num(row.net_change, true) }}</span></template>
       </el-table-column>
     </el-table>
 
@@ -165,7 +165,7 @@ const emptyText = computed(() => {
 const signClass = (v) => (v > 0 ? 'lhb-up' : v < 0 ? 'lhb-down' : '')
 const rowClass = ({ row }) => (row.is_total ? 'lhb-total-row' : '')
 function num(v, signed = false) {
-  if (v === null || v === undefined) return '—'   // 空 = 未披露，和 0 区分
+  if (v === null || v === undefined) return '--'   // null = 未上榜（该侧不在前 20 名），和 0 区分
   const s = Number(v).toLocaleString()
   return signed && v > 0 ? `+${s}` : s
 }

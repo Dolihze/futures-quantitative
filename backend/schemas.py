@@ -503,7 +503,10 @@ class LhbSeatContracts(ApiResult):
 
 
 class LhbSeatRankingRow(_Model):
-    """龙虎榜一行：品种 x 合约 x 席位（持仓类字段为空 = 交易所未披露）。"""
+    """龙虎榜一行：品种 x 合约 x 席位。
+
+    某一侧持仓为 0 视为未上榜（不在这一侧的前 20 名，交易所没披露）：该侧的持仓和变动都为 null；
+    net_change 在任一侧未上榜时为 null。"""
     trade_date: str
     exchange: str
     product: str
@@ -515,7 +518,7 @@ class LhbSeatRankingRow(_Model):
     long_change: Optional[float] = None
     short_position: Optional[float] = None
     short_change: Optional[float] = None
-    net_position: Optional[float] = None
+    net_change: Optional[float] = None      # 多头变动 - 空头变动
 
 
 class LhbSeatRankingProduct(_Model):
