@@ -42,7 +42,7 @@
         <el-table-column label="序号" width="64">
           <template #default="{ $index }">{{ (page - 1) * pageSize + $index + 1 }}</template>
         </el-table-column>
-        <el-table-column prop="name" label="策略名称" min-width="180">
+        <el-table-column prop="name" label="策略名称" min-width="140">
           <template #default="{ row }">
             <span class="strategy-name">{{ row.name }}</span>
           </template>
@@ -57,11 +57,11 @@
         <el-table-column
           prop="description"
           label="策略说明"
-          min-width="360"
+          min-width="220"
           :show-overflow-tooltip="{ popperClass: 'strategy-desc-popper', placement: 'top' }"
         />
         <el-table-column prop="created" label="创建时间" width="150" />
-        <el-table-column label="操作" width="110" align="center" fixed="right">
+        <el-table-column label="操作" width="110" align="center">
           <template #default="{ row }">
             <el-button type="primary" link @click.stop="openDetail(row)">去回测 ›</el-button>
           </template>

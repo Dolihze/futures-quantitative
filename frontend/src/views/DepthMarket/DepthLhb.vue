@@ -54,7 +54,6 @@
       v-loading="loading"
       class="lhb-table"
       height="100%"
-      stripe
       :row-class-name="rowClass"
       :empty-text="emptyText"
       @filter-change="onFilterChange"
@@ -73,7 +72,7 @@
       <el-table-column
         column-key="contract"
         label="合约"
-        min-width="120"
+        min-width="100"
         :filters="contractFilters"
         filter-placement="bottom-start"
         filter-class-name="lhb-col-filter"
@@ -84,7 +83,7 @@
         </template>
       </el-table-column>
       <!-- 席位：自定义筛选弹层（搜索框 + 最近使用），Element 自带的列筛选没有这两样 -->
-      <el-table-column prop="seat" label="席位" min-width="170" show-overflow-tooltip>
+      <el-table-column prop="seat" label="席位" min-width="150" show-overflow-tooltip>
         <template #header>
           席位
           <LhbColumnFilter
@@ -358,9 +357,38 @@ load(true)
   font-size: 12px;
 }
 
+/* 表格底色样式与「数据库管理 → 交易记录」一致：--bg-chart 卡片底、无斑马纹、透明表头、仅行底部分隔线 */
 .lhb-table {
   flex: 1;
   min-height: 0;
+  padding: 8px 18px 4px;
+  box-sizing: border-box;
+  background: var(--bg-chart);
+  border: 1px solid var(--border-panel);
+  border-radius: 10px;
+  overflow: hidden;
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-expanded-cell-bg-color: transparent;
+  --el-table-header-bg-color: transparent;
+  --el-table-row-hover-bg-color: rgba(var(--primary-rgb), 0.07);
+  --el-table-border-color: var(--border-panel);
+  --el-table-text-color: var(--text-body);
+  --el-table-header-text-color: var(--text-muted);
+}
+
+.lhb-table :deep(th.el-table__cell),
+.lhb-table :deep(tr),
+.lhb-table :deep(.el-table__fixed-right-patch) {
+  background: transparent;
+}
+
+.lhb-table :deep(.el-table__inner-wrapper::before) {
+  display: none;
+}
+
+.lhb-table :deep(.el-scrollbar__bar.is-horizontal) {
+  display: none;
 }
 
 .lhb-pager {

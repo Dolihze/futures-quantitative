@@ -50,26 +50,25 @@
         v-loading="contractsLoading"
         class="all-table"
         height="100%"
-        stripe
         row-key="symbol"
         empty-text="还没有历史数据，请先到「数据库管理」导入 tick 数据"
         @sort-change="onSortChange"
       >
-        <el-table-column prop="symbol" label="合约" min-width="120" sortable="custom">
+        <el-table-column prop="symbol" label="合约" min-width="100" sortable="custom">
           <template #default="{ row }">
             <span class="contract-symbol">{{ row.symbol }}</span>
             <el-tag v-if="isWatched(row.symbol)" size="small" type="warning" class="watch-tag">自选</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip />
-        <el-table-column label="数据范围" min-width="180">
+        <el-table-column prop="name" label="名称" min-width="100" show-overflow-tooltip />
+        <el-table-column label="数据范围" min-width="150">
           <template #default="{ row }">{{ rangeText(row) }}</template>
         </el-table-column>
         <el-table-column prop="dayCount" label="交易日" width="90" align="right" sortable="custom" />
         <el-table-column prop="tickCount" label="Tick 数" width="110" align="right" sortable="custom">
           <template #default="{ row }">{{ compactNum(row.tickCount) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="200" align="center" fixed="right">
+        <el-table-column label="操作" width="200" align="center">
           <template #default="{ row }">
             <el-button size="small" type="primary" link @click="enterWatch(row.symbol)">进入自选</el-button>
             <el-button
