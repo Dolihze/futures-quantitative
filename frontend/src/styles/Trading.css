@@ -615,6 +615,11 @@
   margin-bottom: 0;
 }
 
+/* 第二行（当前委托 | 成交明细）每页 6 行：面板 = 2 + 8 + 表头 32.5 + 6 行 + 分页条 48。
+     当前委托：6 行 × 35 = 210 → 300.5px（最大）；成交明细：6 行 × 34 = 204 → 294.5px
+   取 302px，多留 1.5px 余量。改每页条数 / 行内边距后需要重新量。 */
+.trade-row.trade-row-6 { --trade-panel-height: 302px; }
+
 .trade-col { min-width: 0; }
 
 /* 右列：标题固定在上，委托面板填满剩余高度。
@@ -626,9 +631,9 @@
 }
 
 .orders-col .orders-panel {
-  flex: 1 1 0;
+  flex: none;
+  height: var(--trade-panel-height);   /* 固定高度（和同一行的成交明细一致），不再跟随左侧下单面板 */
   min-height: 0;
-  contain: size;
   overflow: hidden;       /* 滚动交给内部的 .paged-body，面板自己不滚，分页条才能固定在底部 */
 }
 

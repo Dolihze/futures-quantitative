@@ -324,6 +324,14 @@ async function loadOverview() {
     const params = rangeParams()
     const res = await getReviewOverview({ fee: 1, ...params })
     if (seq !== loadSeq) return
+    // 默认「近N」但还不知道数据的最后一个交易日：这次拿到的是全部数据，
+    // 只用来取 allStart/allEnd，不渲染（避免先闪一下「全部」），用 allEnd 算出范围后立刻再请求一次
+    if (!allEnd.value && res.allEnd && rangeKey.value !== 'all' && rangeKey.value !== 'custom') {
+      allStart.value = res.allStart || ''
+      allEnd.value = res.allEnd || ''
+      calDays.value = res.days || []
+      return loadOverview()    // 递归调用会使本次 seq 失效，loading 由最后一次请求负责关闭
+    }
     // 日历永远显示全部：筛选了范围时另取一份不带范围的数据；没筛选时直接复用
     if (Object.keys(params).length) {
       const full = await getReviewOverview({ fee: 1 })
@@ -337,11 +345,8 @@ async function loadOverview() {
     hasFee.value = !!res.hasFee
     warnings.value = res.warnings || []
     skipped.value = res.skipped || []
-    const firstLoad = !allEnd.value
     allStart.value = res.allStart || ''
     allEnd.value = res.allEnd || ''
-    // 默认「近N」但还不知道数据的最后一个交易日：这次拿到的是全部数据，用 allEnd 算出范围后再请求一次
-    if (firstLoad && allEnd.value && Object.keys(rangeParams()).length) return loadOverview()
     syncCalendarKeys()
     await nextTick()
     renderAll()

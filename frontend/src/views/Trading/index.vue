@@ -38,7 +38,7 @@
         </div>
       </div>
 
-      <!-- 下单交易（左）与当前委托（右）并排，各占一半宽度 -->
+      <!-- 下单交易（左）与当前持仓（右）并排，各占一半宽度，持仓每页 5 条 -->
       <div class="trade-row">
         <div class="trade-col">
           <!-- 下单交易模块标题 -->
@@ -215,70 +215,6 @@
           </div>
         </div>
 
-        <div class="trade-col orders-col">
-          <!-- 委托列表：高度跟随左侧下单面板，内容多时在面板内部滚动 -->
-          <div class="section-header orders-header">
-            <h2 class="section-title">当前委托</h2>
-          </div>
-          <div class="orders-panel paged-panel">
-            <!-- 表格区：占满面板剩余高度，分页条固定在面板底部（右下角），不随表格滚动 -->
-            <div class="paged-body">
-              <table class="orders-table">
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>合约</th>
-                    <th>方向</th>
-                    <th>开平</th>
-                    <th class="num">委托价</th>
-                    <th class="num">已成 / 委托</th>
-                    <th>状态</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-if="!orders.length">
-                    <td colspan="8" class="orders-empty">暂无委托</td>
-                  </tr>
-                  <tr v-for="o in pagedOrders" :key="o.vt_orderid">
-                    <td>{{ o.time }}</td>
-                    <td>{{ o.symbol }}</td>
-                    <td :class="o.direction === '多' ? 'up-text' : 'down-text'">{{ o.direction }}</td>
-                    <td>{{ o.offset }}</td>
-                    <td class="num">{{ fmtPrice(o.price) }}</td>
-                    <td class="num">{{ o.traded }} / {{ o.volume }}</td>
-                    <td><span class="order-status" :class="orderStatusClass(o)">{{ o.status }}</span></td>
-                    <td>
-                      <a v-if="o.active" class="cancel-link" @click="cancelOne(o)">撤单</a>
-                      <span v-else class="muted">—</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <!-- 分页条始终占位（没有委托时也在，只是禁用），位置不跳动 -->
-            <div class="paged-footer">
-              <!-- 总数文案用默认插槽自己渲染成“共 N 条”（数字两侧各一个空格）：
-                   Element Plus 自带的 total 在没配语言包时是英文 “Total N”，而引入整套中文语言包会带来别的组件文案变化 -->
-              <el-pagination
-                v-model:current-page="orderPage"
-                :page-size="PAGE_SIZE"
-                :total="orders.length"
-                layout="slot, prev, pager, next"
-                size="small"
-                background
-                :pager-count="5"
-              >
-                <span class="pager-total">共 {{ orders.length }} 条</span>
-              </el-pagination>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 当前持仓（左）与成交明细（右）并排，各占一半宽度，各自每页 5 条 -->
-      <div class="trade-row">
         <div class="trade-col paged-col positions-col">
           <div class="section-header orders-header">
             <h2 class="section-title">当前持仓</h2>
@@ -334,6 +270,70 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- 当前委托（左）与成交明细（右）并排，各占一半宽度，各自每页 6 条 -->
+      <div class="trade-row trade-row-6">
+        <div class="trade-col orders-col">
+          <!-- 委托列表：固定高度（--trade-panel-height），内容多时在面板内部分页 / 滚动 -->
+          <div class="section-header orders-header">
+            <h2 class="section-title">当前委托</h2>
+          </div>
+          <div class="orders-panel paged-panel">
+            <!-- 表格区：占满面板剩余高度，分页条固定在面板底部（右下角），不随表格滚动 -->
+            <div class="paged-body">
+              <table class="orders-table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>合约</th>
+                    <th>方向</th>
+                    <th>开平</th>
+                    <th class="num">委托价</th>
+                    <th class="num">已成 / 委托</th>
+                    <th>状态</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-if="!orders.length">
+                    <td colspan="8" class="orders-empty">暂无委托</td>
+                  </tr>
+                  <tr v-for="o in pagedOrders" :key="o.vt_orderid">
+                    <td>{{ o.time }}</td>
+                    <td>{{ o.symbol }}</td>
+                    <td :class="o.direction === '多' ? 'up-text' : 'down-text'">{{ o.direction }}</td>
+                    <td>{{ o.offset }}</td>
+                    <td class="num">{{ fmtPrice(o.price) }}</td>
+                    <td class="num">{{ o.traded }} / {{ o.volume }}</td>
+                    <td><span class="order-status" :class="orderStatusClass(o)">{{ o.status }}</span></td>
+                    <td>
+                      <a v-if="o.active" class="cancel-link" @click="cancelOne(o)">撤单</a>
+                      <span v-else class="muted">—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 分页条始终占位（没有委托时也在，只是禁用），位置不跳动 -->
+            <div class="paged-footer">
+              <!-- 总数文案用默认插槽自己渲染成“共 N 条”（数字两侧各一个空格）：
+                   Element Plus 自带的 total 在没配语言包时是英文 “Total N”，而引入整套中文语言包会带来别的组件文案变化 -->
+              <el-pagination
+                v-model:current-page="orderPage"
+                :page-size="PAGE_SIZE_6"
+                :total="orders.length"
+                layout="slot, prev, pager, next"
+                size="small"
+                background
+                :pager-count="5"
+              >
+                <span class="pager-total">共 {{ orders.length }} 条</span>
+              </el-pagination>
+            </div>
+          </div>
+        </div>
 
         <div class="trade-col paged-col">
           <div class="section-header orders-header">
@@ -377,7 +377,7 @@
             <div class="paged-footer">
               <el-pagination
                 v-model:current-page="tradePage"
-                :page-size="PAGE_SIZE"
+                :page-size="PAGE_SIZE_6"
                 :total="trades.length"
                 layout="slot, prev, pager, next"
                 size="small"
@@ -1120,14 +1120,16 @@ const submitOrder = async (action) => {
 }
 
 // 前端分页（后端每 3 秒返回全量，一天的委托 / 持仓 / 成交量级不大，不需要改接口）。
-// 每页 5 条：面板高度由 Trading.css 的 --trade-panel-height 统一决定，刚好放得下表头 + 5 行 + 分页条。
-// 当前委托、当前持仓、成交明细三个列表共用这一套逻辑，保证行为一致。
+// 每页条数：当前持仓 5 条（和下单面板同一行，高度 --trade-panel-height），
+// 当前委托、成交明细 6 条（同一行，高度 --trade-panel-height-6，见 Trading.css）。
+// 三个列表共用这一套逻辑，保证行为一致。
 const PAGE_SIZE = 5
+const PAGE_SIZE_6 = 6
 
-const usePaged = (list) => {
+const usePaged = (list, pageSize = PAGE_SIZE) => {
   const page = ref(1)
-  const pageCount = computed(() => Math.max(1, Math.ceil(list.value.length / PAGE_SIZE)))
-  const paged = computed(() => list.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
+  const pageCount = computed(() => Math.max(1, Math.ceil(list.value.length / pageSize)))
+  const paged = computed(() => list.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 
   // 每 3 秒轮询刷新会整体替换列表：停留在第几页就保持第几页，不要被强制跳回第一页；
   // 只有当前页超出了范围（比如列表缩短 / 被清空 / 断开重连）才退回到最后一页。
@@ -1140,7 +1142,7 @@ const usePaged = (list) => {
 // 委托列表
 const orders = ref([])
 let ordersTimer = null
-const { page: orderPage, paged: pagedOrders } = usePaged(orders)
+const { page: orderPage, paged: pagedOrders } = usePaged(orders, PAGE_SIZE_6)
 
 const refreshOrders = async () => {
   try {
@@ -1187,7 +1189,7 @@ const cancelOne = async (o) => {
 const positions = ref([])
 const trades = ref([])
 const { page: positionPage, paged: pagedPositions } = usePaged(positions)
-const { page: tradePage, paged: pagedTrades } = usePaged(trades)
+const { page: tradePage, paged: pagedTrades } = usePaged(trades, PAGE_SIZE_6)
 
 const refreshPositions = async () => {
   try {
