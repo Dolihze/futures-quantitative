@@ -1,5 +1,5 @@
 <template>
-  <div class="backtest-container">
+  <div class="backtest-container" :class="{ 'is-fill': !result && !loading }">
     <!-- 顶部导航栏 -->
     <nav class="navbar">
       <div class="nav-left">
@@ -563,6 +563,13 @@ function renderEquity() {
       backgroundColor: c.bg,
       tooltip: {
         trigger: 'axis',
+        // 十字虚线：竖线对准当前这笔交易，横线跟着鼠标的纵向位置走；两条轴上的标签分别显示交易序号 / 金额
+        axisPointer: {
+          type: 'cross',
+          lineStyle: { color: c.crossColor, type: 'dashed', width: 1 },
+          crossStyle: { color: c.crossColor, type: 'dashed', width: 1 },
+          label: { backgroundColor: c.crossLabelBg, color: c.axisPointerLabelText }
+        },
         backgroundColor: c.tooltipBg,
         borderColor: c.accent,
         textStyle: { color: c.tooltipText },

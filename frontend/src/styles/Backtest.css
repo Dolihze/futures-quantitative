@@ -37,6 +37,34 @@
   min-height: 0;
 }
 
+/* 详情页「尚未回测」：同样一屏高度，提示色块（.detail-start）占满工具条下方的剩余高度，内容居中 */
+.backtest-container.is-fill .detail-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.backtest-container.is-fill .detail-page .overview-toolbar,
+.backtest-container.is-fill .detail-page .overview-alert,
+.backtest-container.is-fill .detail-page .detail-desc {
+  flex-shrink: 0;
+}
+
+.backtest-container.is-fill .detail-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.backtest-container.is-fill .detail-start {
+  flex: 1;
+  min-height: 0;
+  justify-content: center;
+  padding: 0;
+}
+
 /* ==================== 导航栏 ==================== */
 .navbar {
   display: flex;

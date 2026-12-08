@@ -334,7 +334,6 @@ const contracts = ref([])
 const contractsLoaded = ref(false)    // 后端完整合约列表是否已到达（之前自选列表只能显示本地摘要）
 const contractsLoading = ref(false)
 const currentSymbol = computed(() => fileInfo.value?.symbol || '')
-const LAST_SYMBOL_KEY = 'depth.lastSymbol'   // 记住上次看的合约，下次进来自动打开
 
 // 自选合约摘要的本地副本：列表项只用到这几个字段（不含每个文件 / 每个交易日的明细，体积很小）。
 // 进页面时先拿它渲染自选列表，不用等后端把 100 多个合约的完整台账（近 2MB）返回；真实数据到达后整体替换
@@ -413,7 +412,6 @@ async function openContract(symbol) {
     const res = await openDepthContract(symbol)
     if (seq !== openSeq) return
     await applyResult(res)
-    localStorage.setItem(LAST_SYMBOL_KEY, symbol)
   } catch (error) {
     if (seq !== openSeq) return
     notify.error(errorText(error, '打开合约失败'))
@@ -547,13 +545,13 @@ watch(scope, (v) => {
   else if (!fileInfo.value) openDefault()
 })
 
-// 默认打开：URL 的 ?symbol= > 上次看的合约 > 第一个自选合约；只在自选合约范围内选，没有自选则留空图区
+// 默认打开：URL 的 ?symbol= > 列表第一个自选合约；只在自选合约范围内选，没有自选则留空图区
 function openDefault() {
   const list = watchContracts.value
   if (!list.length) return
-  const want = [route.query.symbol, localStorage.getItem(LAST_SYMBOL_KEY)]
-    .find((sym) => sym && list.some((c) => c.symbol === sym))
-  return openContract(want || list[0].symbol)
+  const q = route.query.symbol
+  const want = q && list.some((c) => c.symbol === q) ? q : list[0].symbol
+  return openContract(want)
 }
 
 // 进入页面：默认展示自选合约。从数据库管理点「查看」带 ?symbol= 过来时，该合约自动加入自选
@@ -570,12 +568,12 @@ async function autoOpen() {
   await openDefault()
 }
 
-// 预热顺序：URL 指定的 > 上次看的 > 其余自选，让用户最可能点开的合约先解析
+// 预热顺序：URL 指定的 > 自选列表顺序（第一个就是默认打开的），让用户最可能点开的合约先解析
 function warmupWatch() {
   const q = route.query.symbol
-  const order = [typeof q === 'string' ? q : '', localStorage.getItem(LAST_SYMBOL_KEY), ...watchlist.value]
-  // 上次看的合约只有仍在自选里才有意义；URL 指定的会被 autoOpen 自动加入自选，直接算
-  const symbols = [...new Set(order.filter((s, i) => s && (i === 0 || watchlist.value.includes(s))))]
+  const order = [typeof q === 'string' ? q : '', ...watchlist.value]
+  // URL 指定的会被 autoOpen 自动加入自选，直接算
+  const symbols = [...new Set(order.filter(Boolean))]
   if (symbols.length) warmupDepthContracts(symbols).catch(() => {})
 }
 
