@@ -1148,37 +1148,6 @@
         }
       }
     },
-    "/api/lhb-seat/files": {
-      "delete": {
-        "operationId": "delete_lhb_seat_lhb_seat_file_delete",
-        "summary": "删除一条导入记录（只删登记，不删数据）：之后同名文件可再次导入而不被提示已导入过。",
-        "tags": [
-          "lhb_seat"
-        ],
-        "responses": {
-          "200": {
-            "description": "成功",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResult"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "失败：success=false + message（HTTP 4xx/5xx）",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResult"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/lhb-seat/products": {
       "delete": {
         "operationId": "delete_lhb_seat_lhb_seat_product_delete",
@@ -1244,7 +1213,7 @@
     "/api/lhb-seat/summary": {
       "get": {
         "operationId": "get_lhb_seat_lhb_seat_summary",
-        "summary": "台账：按品种汇总 + 导入过的文件 + 总行数 / 占用空间。",
+        "summary": "台账：按品种汇总 + 总行数 / 占用空间。",
         "tags": [
           "lhb_seat"
         ],
@@ -2806,6 +2775,10 @@
             "title": "Daycount",
             "type": "integer"
           },
+          "spanDays": {
+            "title": "Spandays",
+            "type": "integer"
+          },
           "start": {
             "title": "Start",
             "type": "string"
@@ -2824,6 +2797,7 @@
           "name",
           "label",
           "dayCount",
+          "spanDays",
           "start",
           "end",
           "tickCount"
@@ -4743,67 +4717,6 @@
         "title": "LhbSeatContracts",
         "type": "object"
       },
-      "LhbSeatFile": {
-        "description": "龙虎榜导入记录：一份导入过的 CSV。",
-        "properties": {
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "rows": {
-            "title": "Rows",
-            "type": "integer"
-          },
-          "days": {
-            "title": "Days",
-            "type": "integer"
-          },
-          "start": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Start"
-          },
-          "end": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "End"
-          },
-          "products": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Products",
-            "type": "array"
-          },
-          "importedAt": {
-            "title": "Importedat",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "name",
-          "rows",
-          "days",
-          "products",
-          "importedAt"
-        ],
-        "title": "LhbSeatFile",
-        "type": "object"
-      },
       "LhbSeatImportResult": {
         "properties": {
           "success": {
@@ -5254,13 +5167,6 @@
             "title": "Products",
             "type": "array"
           },
-          "files": {
-            "items": {
-              "$ref": "#/components/schemas/LhbSeatFile"
-            },
-            "title": "Files",
-            "type": "array"
-          },
           "totalRows": {
             "title": "Totalrows",
             "type": "integer"
@@ -5273,7 +5179,6 @@
         "required": [
           "success",
           "products",
-          "files",
           "totalRows",
           "size"
         ],

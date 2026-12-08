@@ -263,7 +263,22 @@ def test_kline_store_cache_invalidates_when_files_change(tmp_path, monkeypatch):
     bars = ks.fetch_bars("fu2611", "1")
     assert [b["time"][:10] for b in bars] == ["2026-10-20"] * 2 + ["2026-10-21"] * 2
     c = ks.list_contracts()
-    assert len(c) == 1 and c[0]["symbol"] == "fu2611" and c[0]["dayCount"] == 2
+    assert len(c) == 1 and c[0]["symbol"] == "fu2611" and c[0]["dayCount"] == 2 and c[0]["spanDays"] == 2
+
+
+def test_contract_span_days_matches_backtest_available_days(tmp_path, monkeypatch):
+    """回归：回测页「全部(N天)」用合约列表的 spanDays，回测后用 coverage.availableDays，两者必须同一口径（自然日），
+    否则进页面显示「全部(100天)」，回测后变「全部(151天)」、选中项还跳档。
+    10-16（周五）和 10-20（周一）：交易日 2 个，自然日跨度 5 天。"""
+    from backend import app as backend
+    ks = _with_depth_dir(tmp_path, monkeypatch, {
+        "fu2611_20261016.csv": _tick_csv("fu2611", [("20261016", [("090010", 100, 10), ("090120", 101, 20)])]),
+        "fu2611_20261020.csv": _tick_csv("fu2611", [("20261020", [("090010", 105, 10), ("090120", 106, 20)])]),
+    })
+    c = ks.list_contracts()[0]
+    assert c["dayCount"] == 2 and c["spanDays"] == 5
+    r = backend.app.test_client().get("/api/backtest/run?strategy=reversal&symbol=fu2611&days=30").get_json()
+    assert r["coverage"]["availableDays"] == c["spanDays"]
 
 
 def test_backtest_api_uses_local_library_contracts(tmp_path, monkeypatch):
@@ -491,8 +506,8 @@ def test_anti_grid_parameters_are_ticks_not_percent():
 
 def test_strategies_sorted_by_created_newest_first():
     ids = [s["id"] for s in be.list_strategies()]
-    assert ids[:6] == ["lhb_eastmoney", "open_chase_long", "judged_grid_mr", "judged_grid", "anti_grid_short",
-                       "anti_martingale"]   # 最新的在最前
+    assert ids[:7] == ["lhb_short_retail", "lhb_eastmoney", "open_chase_long", "judged_grid_mr", "judged_grid",
+                       "anti_grid_short", "anti_martingale"]   # 最新的在最前
     assert "trend_swing" not in ids and "trend_swing" not in be.STRATEGIES  # 三波段趋势跟随已移除
     assert ids[-1] == "reversal"                                           # 反转信号(11-13) 现在是最旧的
     created = [s["created"] for s in be.list_strategies()]

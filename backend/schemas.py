@@ -72,7 +72,8 @@ class BacktestContract(_Model):
     symbol: str
     name: str
     label: str
-    dayCount: int
+    dayCount: int                # 已导入的交易日数
+    spanDays: int                # 这些交易日覆盖的自然日数（回测「全部」档位的天数，与 coverage.availableDays 同口径）
     start: str
     end: str
     tickCount: int

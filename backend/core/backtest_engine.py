@@ -929,8 +929,8 @@ def strategy_open_chase_long(bars: list[dict], ctx: StrategyContext, lots: int =
 LHB_MEMBER = "东方财富"   # 龙虎榜席位（lhb_seat.seat 精确匹配；「东方财富（代客）」是另一个席位，不算）
 
 
-def _lhb_net_change_by_day(symbol: str) -> dict[str, float]:
-    """该合约龙虎榜里 LHB_MEMBER 席位每个交易日的净持仓变化 -> {trade_date: net_change}。
+def _lhb_net_change_by_day(symbol: str, member: str = LHB_MEMBER) -> dict[str, float]:
+    """该合约龙虎榜里 member（默认 LHB_MEMBER）席位每个交易日的净持仓变化 -> {trade_date: net_change}。
 
     数据来自「数据库管理 → 龙虎榜」导入的席位数据（lhb_seat_store，不联网）：只取该合约本身的合约级行
     （is_total = 0，合约代码与回测合约一致，如 FU2611；品种级汇总行不是这个合约的数据，不用）。
@@ -944,7 +944,9 @@ def _lhb_net_change_by_day(symbol: str) -> dict[str, float]:
     if not contract:
         return {}
     out: dict[str, float] = {}
-    for r in lhb_seat_store.query(contract=contract, seat=LHB_MEMBER, is_total=False):
+    # 行情库和龙虎榜库的合约代码写法一致（郑商所都是 4 位，如 MA2701；行情库导入时规范化，见 depth_market.czce_full_symbol），
+    # 所以直接按合约代码等值查
+    for r in lhb_seat_store.query(contract=contract, seat=member, is_total=False):
         if any(r.get(k) is None for k in ("long_position", "long_change", "short_position", "short_change")):
             continue
         out[r["trade_date"]] = r["long_change"] - r["short_change"]
@@ -1028,6 +1030,120 @@ def strategy_lhb_eastmoney(bars: list[dict], ctx: StrategyContext, lots: int = 1
             "exitIndex": last_i, "exitPrice": _snap(exit_, tick), "lots": 1,
             "reason": "收盘平仓" if _hhmm(bars[last_i]["time"]) == day_to else "强制平仓",
             "signal": f"龙虎榜·东方财富{prev_day[5:]}净持仓{chg:+g}（{word}）",
+        })
+    return fills
+
+
+# ---------------------------------------------------------------------------
+# 龙虎榜·做空散户：平安期货 / 徽商期货 / 东方财富期货三家席位净持仓变化打分，按总分次日开盘做多/做空、收盘平仓
+# ---------------------------------------------------------------------------
+# 每家一个组：组内是龙虎榜里这家公司可能出现的席位写法（交易所写法不统一，如「东方财富」「东方财富期货」），精确匹配；
+# 「东方财富（代客）」等带后缀的是另一个席位，不在其中
+LHB_RETAIL_SEATS: dict[str, tuple[str, ...]] = {
+    "平安期货": ("平安期货",),
+    "徽商期货": ("徽商期货",),
+    "东方财富期货": ("东方财富期货", "东方财富"),
+}
+
+
+def _lhb_retail_score_by_day(symbol: str) -> dict[str, tuple[int, dict[str, int]]]:
+    """该合约每个交易日三家散户席位的得分 -> {trade_date: (总分, {席位: 单家得分})}。
+
+    单家得分：净持仓变化（多头变动 − 空头变动）> 0 记 +1，< 0 记 −1，= 0 记 0；
+    那天该席位没有同时上多头榜和空头榜（任一侧持仓 / 变动为 NULL，或根本没上榜）记 0。
+    三家全部没有数据的日子不出现在结果里。"""
+    per_seat: dict[str, dict[str, float]] = {}
+    for name, aliases in LHB_RETAIL_SEATS.items():
+        merged: dict[str, float] = {}
+        for alias in aliases:
+            for day, chg in _lhb_net_change_by_day(symbol, alias).items():
+                merged.setdefault(day, chg)
+        per_seat[name] = merged
+    days = sorted({d for m in per_seat.values() for d in m})
+    out: dict[str, tuple[int, dict[str, int]]] = {}
+    for day in days:
+        parts: dict[str, int] = {}
+        for name, m in per_seat.items():
+            chg = m.get(day)
+            parts[name] = 0 if not chg else (1 if chg > 0 else -1)
+        out[day] = (sum(parts.values()), parts)
+    return out
+
+
+@register(
+    id="lhb_short_retail",
+    created="2026-12-09 10:00",
+    name="龙虎榜·做空散户",
+    description=(
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        "把平安期货、徽商期货、东方财富期货视为散户的代表，看这三家昨天龙虎榜里的净持仓变化（净持仓变化 = 多头变动 − 空头变动）："
+        "每家净持仓变化为正记 +1 分，为负记 −1 分；某家那天没有同时上多头榜和空头榜（或变化为 0）记 0 分。"
+        "三家得分相加得到总分：总分 > 0（如 3 分）→ 今天日盘开盘做多，总分 < 0 → 开盘做空，总分 = 0 → 不操作；"
+        "每个交易日只做一次，收盘（日盘最后一根）全部平仓。"
+        "龙虎榜在收盘后才公布，所以只做日盘，不做夜盘（夜盘开盘时当天的榜单还没出来，那样做会用到未来数据），"
+        "夜盘收盘时点（23:00 / 01:00 / 02:30）与本策略无关；"
+        "昨天不是行情里的上一个交易日（龙虎榜缺一天）则不交易。"
+    ),
+    category="龙虎榜",
+    period="1",
+    params={
+        "席位": "平安期货、徽商期货、东方财富期货（龙虎榜里「东方财富期货」或「东方财富」写法均认；不含「东方财富（代客）」）",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "打分": "每家昨天净持仓变化 = 多头变动 − 空头变动：> 0 记 +1，< 0 记 −1，= 0 记 0；总分 = 三家之和（−3 ~ +3）",
+        "上榜规则": "某家那天没有同时上多头榜和空头榜 → 该家当天记 0 分",
+        "做多": "总分 > 0 → 今天日盘开盘价买入 1 手",
+        "做空": "总分 < 0 → 今天日盘开盘价卖出 1 手",
+        "不交易": "总分 = 0 / 昨天无龙虎榜数据 / 昨天不是上一个交易日（缺数据）",
+        "开仓价": "今天日盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
+        "平仓价": "今天日盘最后一根 1 分钟线收盘价（多数品种 15:00，国债 15:15）",
+        "止盈止损": "无",
+        "手数": "固定 1 手（不使用页面的「每笔手数」）",
+    },
+    managed=True,
+)
+def strategy_lhb_short_retail(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """龙虎榜·做空散户：按「昨天」三家散户席位的总分定方向，今天日盘开盘进、收盘出。lots 参数不参与。
+
+    「昨天」必须就是行情里的上一个交易日（见 strategy_lhb_eastmoney）；只用日盘 K 线。
+    """
+    day_rounds = [r for r in _Rounds(ctx.symbol).plan if not r["night"]]
+    if not day_rounds:
+        return []
+    day_from, day_to = day_rounds[0]["first"], day_rounds[-1]["close"]
+    scores = _lhb_retail_score_by_day(ctx.symbol)
+    if not scores:
+        return []
+    tick = ctx.tick_size
+
+    days: dict[str, list[int]] = {}
+    for k, b in enumerate(bars):
+        hhmm = _hhmm(b["time"])
+        if not b.get("volume") or not (day_from <= hhmm <= day_to):
+            continue
+        days.setdefault(_trading_day_of_bar(b["time"]), []).append(k)
+    order = sorted(days)
+
+    fills: list[dict] = []
+    for pos, day in enumerate(order):
+        if pos == 0:
+            continue
+        prev_day = order[pos - 1]
+        got = scores.get(prev_day)
+        if not got or got[0] == 0:
+            continue
+        total, parts = got
+        idx = days[day]
+        first_i, last_i = idx[0], idx[-1]
+        entry, exit_ = bars[first_i]["open"], bars[last_i]["close"]
+        if not entry or entry <= 0 or not exit_ or exit_ <= 0:
+            continue
+        detail = "、".join(f"{n[:2]}{v:+d}" for n, v in parts.items())
+        fills.append({
+            "side": "long" if total > 0 else "short",
+            "entryIndex": first_i, "entryPrice": _snap(entry, tick),
+            "exitIndex": last_i, "exitPrice": _snap(exit_, tick), "lots": 1,
+            "reason": "收盘平仓" if _hhmm(bars[last_i]["time"]) == day_to else "强制平仓",
+            "signal": f"龙虎榜·做空散户{prev_day[5:]}总分{total:+d}（{detail}）→{'做多' if total > 0 else '做空'}",
         })
     return fills
 

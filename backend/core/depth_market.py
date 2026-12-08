@@ -21,6 +21,37 @@ class DepthParseError(Exception):
     """CSV 格式不对 / 缺必要列：message 直接展示给用户。"""
 
 
+def czce_full_symbol(symbol: str, day: str, exchange: str = None) -> str:
+    """郑商所 3 位年月合约补成 4 位，保持原有大小写：MA701 + 2026-11-04 -> MA2701；ma701 -> ma2701。
+
+    郑商所合约代码是「年份个位 + 月份」，个位年份每十年循环一次，必须结合交易日才能还原：
+    取「交割月不早于交易日所在月」的最近一个十年（合约到期后不会再有行情）。例：
+        MA004 @ 2020-03-18 -> MA2004        MA707 @ 2026-11-04 -> MA2707
+        MA001 @ 2020-12-31 -> MA3001（2020-01 已到期，只能是下一个十年）
+    和龙虎榜入库（lhb_seat_service._full_contract）是同一条规则，两边合约代码因此一致。
+
+    只处理郑商所：exchange 不传时按品种从交易时段表里查（不在表里 / 不是郑商所一律原样返回）。
+    已经是 4 位 / 月份不在 1~12（脏数据）/ day 不是 YYYY-MM-DD 都原样返回，不猜。
+    """
+    m = re.fullmatch(r'([A-Za-z]+)(\d)(\d{2})', str(symbol or '').strip())
+    if not m or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(day or '')):
+        return symbol
+    product, digit, month = m.group(1), int(m.group(2)), int(m.group(3))
+    if not 1 <= month <= 12:
+        return symbol
+    if exchange is None:
+        from backend.core import trading_sessions   # 延迟导入：本模块其余部分不依赖交易时段表
+        t = trading_sessions.get_template(product)
+        exchange = t['exchange'] if t['known'] else ''
+    if exchange != 'CZCE':
+        return symbol
+    year, cur_month = int(day[:4]), int(day[5:7])
+    full_year = year - year % 10 + digit
+    if (full_year, month) < (year, cur_month):
+        full_year += 10
+    return f'{product}{full_year % 100:02d}{month:02d}'
+
+
 # K 线周期（分钟）。1440 = 日线（按交易日聚合）
 PERIODS = (1, 5, 15, 30, 60, 1440)
 MAX_LEVELS = 5
@@ -332,6 +363,7 @@ def parse(content: bytes, filename: str = '') -> TickData:
     name = str(df[c_name].iloc[0]).strip() if c_name else ''
     if not symbol:
         symbol = re.sub(r'\.[^.]+$', '', filename or '') or '未知合约'
+    symbol = czce_full_symbol(symbol, min(days.tolist()) if len(days) else '')   # 郑商所 MA701 -> MA2701（和龙虎榜库一致）
     if len(set(df[c_sym].astype(str))) > 1 if c_sym else False:
         warnings.append('文件里有多个合约的 tick，K 线会混在一起；建议每个文件只放一个合约')
 
@@ -771,6 +803,8 @@ def peek_meta(content: bytes, filename: str = '') -> dict:
     symbol = str(df[c_sym].iloc[0]).strip() if c_sym else ''
     if not symbol:
         symbol = re.sub(r'\.[^.]+$', '', filename or '') or '未知合约'
+    all_days = sorted(set(days.tolist()))
+    symbol = czce_full_symbol(symbol, all_days[0])   # 郑商所 MA701 -> MA2701（和龙虎榜库一致）
     return {
         'symbol': symbol,
         'name': str(df[c_name].iloc[0]).strip() if c_name else '',

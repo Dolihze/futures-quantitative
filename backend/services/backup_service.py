@@ -496,8 +496,13 @@ def _import_files(zf, prefix, target_dir, mode, progress, stats, label):
 
 def _refresh_runtime_state():
     """导入完成后让运行中的程序读到新数据：丢弃进程内缓存、让引擎重新载入配置 / 记录 / 日志。"""
-    from backend.services import kline_store, review_service, tick_store
+    from backend.services import kline_store, review_service, symbol_migration, tick_store
     tick_store.reset_state()                       # 行情台账：下次访问时与目录对账、自动补全新增的 npz
+    try:
+        # 旧备份里的郑商所行情还是 3 位合约（MA701），导入后统一成 4 位，和龙虎榜库一致
+        symbol_migration.run(data_dirs.depth_dir())
+    except Exception as e:  # noqa: BLE001 规范化失败不能让整个导入报错
+        print(f"[Backup] 合约代码规范化失败：{e}")
     try:
         kline_store.clear_cache()
     except Exception:  # noqa: BLE001

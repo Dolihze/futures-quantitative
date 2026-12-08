@@ -38,12 +38,28 @@ def _find_contract(symbol):
     return None
 
 
+def _calendar_span(days):
+    """已导入交易日（'YYYY-MM-DD' 列表）覆盖的自然日数 = 首尾日期之差 + 1。
+
+    和回测的 data_coverage.availableDays 同一口径（span_days）：回测的「最近 N 天」是自然日，
+    不是交易日。回测页的「全部」档位要用它而不是交易日数 dayCount，否则选「全部(100天)」
+    实际只覆盖最近 100 个自然日，漏掉前面约三分之一的数据。"""
+    if not days:
+        return 0
+    first = datetime.strptime(min(days), '%Y-%m-%d')
+    last = datetime.strptime(max(days), '%Y-%m-%d')
+    return (last - first).days + 1
+
+
 def list_contracts():
-    """库里已导入的合约（回测页下拉用）：[{symbol, name, days, dayCount, start, end, tickCount}]。"""
+    """库里已导入的合约（回测页下拉用）：[{symbol, name, dayCount, spanDays, start, end, tickCount}]。
+
+    dayCount = 已导入的交易日数（展示用）；spanDays = 这些交易日覆盖的自然日数（回测时间范围用，见 _calendar_span）。"""
     contracts, _ = depth_service.scan(migrate='none')
     out = [{
         'symbol': c['symbol'], 'name': c['name'],
-        'dayCount': c['dayCount'], 'start': c['start'], 'end': c['end'],
+        'dayCount': c['dayCount'], 'spanDays': _calendar_span(c['days']),
+        'start': c['start'], 'end': c['end'],
         'tickCount': c['tickCount'],
     } for c in contracts]
     out.sort(key=lambda x: x['symbol'].lower())

@@ -664,10 +664,12 @@ async function loadStrategyInfo() {
   }
 }
 
-// 合约列表自带数据覆盖天数 dayCount（不用回测就能拿到），据此把时间范围选项和选中值收敛好，
-// 否则单选按钮组里选中值不在选项中就一个都不会高亮；回测后再按该策略周期实际可得的天数收敛一次（见 load）
+// 合约列表自带数据覆盖的自然日数 spanDays（不用回测就能拿到），据此把时间范围选项和选中值收敛好，
+// 否则单选按钮组里选中值不在选项中就一个都不会高亮；回测后再按该策略周期实际可得的天数收敛一次（见 load）。
+// 必须用自然日数 spanDays，不能用交易日数 dayCount：回测的「最近 N 天」是自然日，和回测返回的
+// coverage.availableDays 同一口径，两处不一致会出现「全部(100天)」回测后又变成「全部(151天)」、选中项跳档
 function syncAvailableDays() {
-  availableDays.value = contracts.value.find((c) => c.symbol === params.symbol)?.dayCount || 0
+  availableDays.value = contracts.value.find((c) => c.symbol === params.symbol)?.spanDays || 0
   params.days = clampDays(params.days, availableDays.value)
 }
 

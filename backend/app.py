@@ -219,6 +219,18 @@ def _install_exit_hooks():
             pass
 
 
+def _normalize_symbols():
+    """启动时把行情库里的旧合约代码规范化。只放在真正入口（测试不会动真实数据）；失败只打印，不影响启动。"""
+    try:
+        from backend.services import symbol_migration
+        res = symbol_migration.run(data_dirs.depth_dir())
+        if res["renamed"] or res["conflicts"] or res["failed"]:
+            print(f"[Backend] 合约代码规范化：改名 {res['renamed']} 个行情文件，"
+                  f"冲突 {len(res['conflicts'])}，失败 {len(res['failed'])}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[Backend] 合约代码规范化失败（不影响使用）：{e}")
+
+
 def main():
     _protect_stdio()           # 必须在第一次 print 之前（init_runtime 里就会打印）
     app_log.install()          # 之后的所有 print / 异常堆栈同步写入日志文件（界面「导出日志」用）
@@ -229,6 +241,7 @@ def main():
     # 必须同步完成并早于 init_runtime 和 Flask 接请求：搬完之前不能有任何代码读写这些目录
     data_dirs.migrate_all()
     backup_service.cleanup_stale_temp()    # 清理上次运行遗留的导出 / 上传临时文件
+    _normalize_symbols()                   # 行情库里郑商所 3 位合约（MA701）统一成 4 位（MA2701），幂等
     init_runtime()
     _install_exit_hooks()
     print("[Backend] Flask 后端启动中...")
