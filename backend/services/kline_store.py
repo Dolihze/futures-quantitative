@@ -38,27 +38,35 @@ def _find_contract(symbol):
     return None
 
 
-def _calendar_span(days):
-    """已导入交易日（'YYYY-MM-DD' 列表）覆盖的自然日数 = 首尾日期之差 + 1。
+def _bar_end_date(tick_label):
+    """tick 时间 'YYYY-MM-DD HH:MM:SS(.fff)' -> 它所在 1 分钟 K 线的结束时间所属的日期。
 
-    和回测的 data_coverage.availableDays 同一口径（span_days）：回测的「最近 N 天」是自然日，
-    不是交易日。回测页的「全部」档位要用它而不是交易日数 dayCount，否则选「全部(100天)」
-    实际只覆盖最近 100 个自然日，漏掉前面约三分之一的数据。"""
-    if not days:
+    和 _bars_of 一致：K 线 time = 开始分钟 + 1 分钟（23:59:30 的 tick 落在 23:59 这根，结束时间是次日 00:00）。"""
+    t = datetime.strptime(tick_label[:16], '%Y-%m-%d %H:%M') + timedelta(minutes=1)
+    return t.date()
+
+
+def _calendar_span(start, end):
+    """库里某合约 tick 的起止时间覆盖的自然日数 = 首尾 K 线结束日期之差 + 1。
+
+    必须和回测的 data_coverage.availableDays（backtest_engine.span_days，按 K 线 time 的首尾日期算）同一口径：
+    - 回测的「最近 N 天」是自然日，不是交易日；
+    - 也不能用交易日列表的首尾日期：夜盘属于下一个交易日（10-29 夜盘算 10-30），而 K 线 time 是真实时间，
+      两者首尾可能差一天，会出现进页面「全部(152天)」、回测后变「全部(151天)」。
+    1 分钟线覆盖范围最大，所有周期的首尾日期都落在它的范围内；任何周期的 K 线首尾日期与此一致。"""
+    if not start or not end:
         return 0
-    first = datetime.strptime(min(days), '%Y-%m-%d')
-    last = datetime.strptime(max(days), '%Y-%m-%d')
-    return (last - first).days + 1
+    return (_bar_end_date(end) - _bar_end_date(start)).days + 1
 
 
 def list_contracts():
     """库里已导入的合约（回测页下拉用）：[{symbol, name, dayCount, spanDays, start, end, tickCount}]。
 
-    dayCount = 已导入的交易日数（展示用）；spanDays = 这些交易日覆盖的自然日数（回测时间范围用，见 _calendar_span）。"""
+    dayCount = 已导入的交易日数（展示用）；spanDays = 1 分钟 K 线覆盖的自然日数（回测时间范围用，见 _calendar_span）。"""
     contracts, _ = depth_service.scan(migrate='none')
     out = [{
         'symbol': c['symbol'], 'name': c['name'],
-        'dayCount': c['dayCount'], 'spanDays': _calendar_span(c['days']),
+        'dayCount': c['dayCount'], 'spanDays': _calendar_span(c['start'], c['end']),
         'start': c['start'], 'end': c['end'],
         'tickCount': c['tickCount'],
     } for c in contracts]

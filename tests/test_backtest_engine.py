@@ -281,6 +281,21 @@ def test_contract_span_days_matches_backtest_available_days(tmp_path, monkeypatc
     assert r["coverage"]["availableDays"] == c["spanDays"]
 
 
+def test_contract_span_days_night_session_matches_backtest(tmp_path, monkeypatch):
+    """回归：夜盘属于下一个交易日（10-20 周二 21:00 的夜盘算 10-21），但 K 线 time 是真实时间。
+    若 spanDays 按交易日首尾算，会比回测的 availableDays 多 1 天（进页面「全部(152天)」，回测后变「全部(151天)」）。"""
+    from backend import app as backend
+    ks = _with_depth_dir(tmp_path, monkeypatch, {
+        "fu2611_20261019_20261021.csv": _tick_csv("fu2611", [
+            ("20261019", [("090010", 100, 10), ("090120", 101, 20)]),
+            ("20261021", [("205910", 105, 10), ("210120", 106, 20)]),
+        ]),
+    })
+    c = ks.list_contracts()[0]
+    r = backend.app.test_client().get("/api/backtest/run?strategy=reversal&symbol=fu2611&days=30").get_json()
+    assert r["coverage"]["availableDays"] == c["spanDays"]
+
+
 def test_backtest_api_uses_local_library_contracts(tmp_path, monkeypatch):
     """回测接口按 symbol 取本地库 K 线：symbol 必填；未导入的合约 404 并提示导入；每个合约用自己品种的乘数结算。"""
     from backend import app as backend
