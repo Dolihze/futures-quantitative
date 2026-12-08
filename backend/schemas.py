@@ -475,20 +475,8 @@ class LhbSeatProduct(_Model):
     seatCount: int
 
 
-class LhbSeatFile(_Model):
-    """龙虎榜导入记录：一份导入过的 CSV。"""
-    name: str
-    rows: int
-    days: int
-    start: Optional[str] = None
-    end: Optional[str] = None
-    products: list[str]
-    importedAt: int
-
-
 class LhbSeatSummary(ApiResult):
     products: list[LhbSeatProduct]
-    files: list[LhbSeatFile]
     totalRows: int
     size: int           # 库文件占用（字节）
 

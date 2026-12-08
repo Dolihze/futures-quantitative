@@ -1,4 +1,5 @@
-"""龙虎榜（席位持仓排名）：导入历史 CSV、按品种查看台账、删除。数据存在 lhb_seat.db（见 core/lhb_seat_store.py）。"""
+"""龙虎榜（席位持仓排名）：导入历史 CSV、按品种查看台账、删除。数据存在 lhb_seat.db（见 core/lhb_seat_store.py）。
+不记「导入过哪些文件」：是否重复导入只看库里「品种 x 合约 x 交易日」有没有数据。"""
 from flask import Blueprint, jsonify, request
 
 from backend.core import lhb_seat_store as store
@@ -12,7 +13,7 @@ bp = Blueprint('lhb_seat', __name__)
 def lhb_seat_upload():
     """上传龙虎榜 CSV：整份校验通过才入库。
 
-    同名文件已导入过、或这份文件里的「品种 x 合约 x 交易日」库里已有数据时，未带 overwrite=1 返回 409 + exists:true，
+    这份文件里的「品种 x 合约 x 交易日」库里已有数据时，未带 overwrite=1 返回 409 + exists:true，
     由前端确认后带 overwrite=1 重传（覆盖：只替换这份文件里出现的合约 x 交易日的旧数据，同一天其它合约的数据不动）。
     """
     f = request.files.get('file')
@@ -29,15 +30,11 @@ def lhb_seat_upload():
 
     overwrite = request.form.get('overwrite') == '1'
     if not overwrite:
-        prev = store.file_imported(name)
         hit = svc.overlap(rows)
-        if prev or hit:
-            if prev:
-                why = f"「{name}」已导入过（{prev['rows']:,} 行，{prev['start']} ~ {prev['end']}）"
-            else:
-                n = sum(hit.values())
-                why = (f"库里已有这份文件里 {n} 组「合约 x 交易日」的数据（{'、'.join(sorted(hit))}），"
-                       f"覆盖会替换这些数据（同一天其它合约的数据不受影响）")
+        if hit:
+            n = sum(hit.values())
+            why = (f"库里已有「{name}」里 {n} 组「合约 x 交易日」的数据（{'、'.join(sorted(hit))}），"
+                   f"覆盖会替换这些数据（同一天其它合约的数据不受影响）")
             raise ApiError(f"{why}，是否覆盖？", 409, exists=True, name=name)
 
     try:
@@ -49,12 +46,11 @@ def lhb_seat_upload():
 
 @bp.route('/api/lhb-seat/summary')
 def lhb_seat_summary():
-    """台账：按品种汇总 + 导入过的文件 + 总行数 / 占用空间。"""
+    """台账：按品种汇总 + 总行数 / 占用空间。"""
     products = store.summary()
     return jsonify({
         "success": True,
         "products": products,
-        "files": store.files(),
         "totalRows": sum(p["rows"] for p in products),
         "size": store.db_size(),
     })
@@ -104,18 +100,3 @@ def lhb_seat_product_delete():
     if n == 0:
         raise not_found(f"品种「{product}」没有龙虎榜数据，可能已被删除", fileMissing=True)
     return jsonify({"success": True, "product": product, "deleted": n})
-
-
-@bp.route('/api/lhb-seat/files', methods=['DELETE'])
-def lhb_seat_file_delete():
-    """删除一条导入记录（只删登记，不删数据）：之后同名文件可再次导入而不被提示已导入过。"""
-    name = svc.clean_name((request.get_json(silent=True) or {}).get('name', ''))
-    if not name:
-        raise bad_request("名称不合法")
-    try:
-        ok = store.remove_file(name)
-    except store.SeatStoreError as e:
-        raise bad_request(str(e))
-    if not ok:
-        raise not_found(f"导入记录「{name}」不存在，可能已被删除", fileMissing=True)
-    return jsonify({"success": True, "name": name})

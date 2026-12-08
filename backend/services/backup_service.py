@@ -379,7 +379,7 @@ _PLAN = {
     "recent.db": [("recent_items", "keyed")],
     "review_trades.db": [("review_files", "keyed"), ("review_trades", "keyed")],
     "futures_lhb.db": [("futures_lhb", "keyed"), ("futures_lhb_days", "keyed")],
-    "lhb_seat.db": [("lhb_seat", "keyed"), ("lhb_seat_files", "keyed")],
+    "lhb_seat.db": [("lhb_seat", "keyed")],
     "copy_records.db": [("copy_records", "autoinc",
                          ("ts", "day", "broker", "username", "symbol", "src_action", "src_volume", "src_price",
                           "action", "volume", "price", "status", "message", "vt_orderids"))],

@@ -55,7 +55,6 @@
 /** @typedef {Schemas['LhbSeatImportResult']} LhbSeatImportResult */
 /** @typedef {Schemas['LhbSeatSummary']} LhbSeatSummary */
 /** @typedef {Schemas['LhbSeatProduct']} LhbSeatProduct */
-/** @typedef {Schemas['LhbSeatFile']} LhbSeatFile */
 /** @typedef {Schemas['LhbSeatContracts']} LhbSeatContracts */
 /** @typedef {Schemas['LhbSeatContract']} LhbSeatContract */
 /** @typedef {Schemas['LhbSeatRanking']} LhbSeatRanking */

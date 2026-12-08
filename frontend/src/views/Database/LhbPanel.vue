@@ -51,10 +51,10 @@
       </template>
     </el-dialog>
 
-    <!-- 品种台账 -->
+    <!-- 品种台账（不记导入过哪些文件：重复导入由后端按「品种 x 合约 x 交易日」是否已有数据判断） -->
     <div class="db-panel">
       <div class="db-panel-head">
-        <span>已导入的品种（{{ products.length }}）· 导入文件（{{ files.length }}）</span>
+        <span>已导入的品种（{{ products.length }}）</span>
         <span v-if="products.length" class="db-total">
           共 {{ totalRows.toLocaleString() }} 行席位数据 · 占用 {{ formatSize(size) }}
         </span>
@@ -62,7 +62,7 @@
       </div>
       <div v-if="products.length" class="db-ledger-tip">
         这里是龙虎榜库的台账：导入的 CSV 解析后存进数据库，原始 CSV 不再保留。展开品种可以看到每个合约的数据范围；
-        同名文件、或「品种 x 交易日」已有数据时，重复导入会提示是否覆盖。
+        「品种 x 合约 x 交易日」已有数据时，重复导入会提示是否覆盖。
         这份数据是手动导入的、无法重新获取，建议定期在「数据备份与迁移」里导出备份。
       </div>
 
@@ -117,20 +117,6 @@
       </div>
     </div>
 
-    <!-- 导入记录 -->
-    <div v-if="files.length" class="db-panel lhb-files-panel">
-      <div class="db-panel-head"><span>导入记录（{{ files.length }}）</span></div>
-      <div class="db-files flat lhb-files">
-        <div v-for="f in files" :key="f.name" class="db-file lhb-file">
-          <span class="f-name" :title="f.name">📄 {{ f.name }}</span>
-          <span class="f-days">{{ f.start }} ~ {{ f.end }}（{{ f.days }} 天）</span>
-          <span class="f-num">{{ f.rows.toLocaleString() }} 行</span>
-          <span class="f-src" :title="f.products.join('、')">{{ f.products.join('、') }}</span>
-          <span class="f-time">{{ formatTime(f.importedAt) }}</span>
-          <a class="op-link danger" title="只删除这条记录，不删除数据" @click.stop="removeFile(f.name)">删除记录</a>
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -139,7 +125,7 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { notify } from '@/utils/notify'
 import {
-  uploadLhbSeatFile, getLhbSeatSummary, getLhbSeatContracts, deleteLhbSeatProduct, deleteLhbSeatFile
+  uploadLhbSeatFile, getLhbSeatSummary, getLhbSeatContracts, deleteLhbSeatProduct
 } from '@/api/lhb'
 import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 
@@ -149,7 +135,6 @@ const PRODUCT_NAMES = Object.fromEntries(FUTURES_PRODUCTS.map((p) => [p.value, p
 
 const loading = ref(false)
 const products = ref(/** @type {import('@/api/types').LhbSeatProduct[]} */ ([]))
-const files = ref(/** @type {import('@/api/types').LhbSeatFile[]} */ ([]))
 const totalRows = ref(0)
 const size = ref(0)
 
@@ -164,11 +149,6 @@ const productRows = computed(() => products.value.map((p) => ({
 })))
 
 const formatSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
-const formatTime = (sec) => {
-  const d = new Date(sec * 1000)
-  const p = (v) => String(v).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
-}
 const firstLine = (s) => String(s || '').split('\n')[0]
 
 function errorText(error, fallback) {
@@ -187,7 +167,6 @@ async function load() {
   try {
     const res = await getLhbSeatSummary()
     products.value = res.products || []
-    files.value = res.files || []
     totalRows.value = res.totalRows || 0
     size.value = res.size || 0
     if (expandedKey.value && !productRows.value.some((p) => p.key === expandedKey.value)) {
@@ -196,7 +175,6 @@ async function load() {
     }
   } catch (error) {
     products.value = []
-    files.value = []
     notify.error(errorText(error, '读取龙虎榜台账失败'))
   } finally {
     loading.value = false
@@ -244,28 +222,6 @@ async function removeProduct(p) {
   }
   await load()
   emit('changed')
-}
-
-async function removeFile(name) {
-  try {
-    await ElMessageBox.confirm(
-      `只删除「${name}」这条导入记录，已入库的数据不会被删除（数据按品种删除）。删除记录后，同名文件可以再次导入而不提示已导入过。`,
-      '删除导入记录',
-      { confirmButtonText: '删除记录', cancelButtonText: '取消', type: 'warning' }
-    )
-  } catch {
-    return
-  }
-  try {
-    await deleteLhbSeatFile(name)
-    notify.success('已删除导入记录')
-  } catch (error) {
-    if (!error?.response?.data?.fileMissing) {
-      notify.error(errorText(error, '删除失败'))
-      return
-    }
-  }
-  load()
 }
 
 // ---------- 导入：先选文件加入待导入列表 -> 点「开始导入」逐个上传 ----------
@@ -379,17 +335,6 @@ defineExpose({ reload: load })
 
 .lhb-contract:hover {
   background: transparent;
-}
-
-.lhb-files-panel {
-  flex-shrink: 0;
-  max-height: 30vh;
-  margin-top: 12px;
-  overflow-y: auto;
-}
-
-.lhb-file {
-  grid-template-columns: minmax(160px, 1.3fr) minmax(210px, 1.3fr) 90px minmax(80px, 1fr) 118px 72px;
 }
 
 .lhb-task-detail {

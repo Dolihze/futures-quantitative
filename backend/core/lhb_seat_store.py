@@ -7,10 +7,10 @@
 
 库文件 = %LOCALAPPDATA%\\futures-quantitative\\lhb_seat.db（与 futures_lhb.db 等同目录）。
 
-两张表：
+一张表：
   lhb_seat        一个「交易日 x 交易所 x 合约 x 席位 x 是否汇总 x 数据粒度」一行：多头 / 空头持仓及变动、净持仓。
-  lhb_seat_files  导入台账，一份导入的 CSV 一行：文件名、数据范围、行数、导入时间；
-                  导入前据此判断「这份文件是不是导过了」，不依赖行表去反推。
+不记「导入过哪些文件」：行表不记来源文件，文件台账既不能据以删数据，也不比「品种 x 合约 x 交易日是否已有数据」
+更准确地判重（见 lhb_seat_service.overlap），只是多一份要同步维护的状态（v3 迁移已删除 lhb_seat_files 表）。
 
 原则同 lhb_store / review_store：读返回空、写返回 False / 0，数据库错误只打印不向外抛；
 但导入是用户主动操作，需要知道失败原因，所以 import_rows 在 sqlite 出错时抛 SeatStoreError。
@@ -19,7 +19,6 @@ import os
 import re
 import sqlite3
 import threading
-import time
 
 from backend.core import db
 
@@ -29,10 +28,17 @@ _lock = threading.RLock()
 _conn = None
 _conn_path = None
 
-# 龙虎榜页面的筛选项（有哪些交易日 / 品种）缓存：计算它要全表扫描（82 万行约 340ms），而它只在导入 / 删除数据时才变。
-# 键是库文件路径（路径变了，如测试改了 LOCALAPPDATA，旧缓存自然作废）。凡是改动 lhb_seat 行的地方都必须在提交后
+# 读缓存：筛选项（有哪些交易日 / 品种）、数据库管理页的品种汇总、各品种的合约明细。它们都要全表聚合
+# （82 万行：汇总约 0.5s、筛选项约 0.35s），而数据只在导入 / 删除 / 备份导入时才变，所以缓存到数据变化为止。
+# 键含库文件路径（路径变了，如测试改了 LOCALAPPDATA，旧缓存自然作废）。凡是改动 lhb_seat 行的地方都必须在提交后
 # 调 invalidate_cache()：本模块的 import_rows / remove_product，以及绕过本模块直接写库的备份导入（backup_service）。
 _options_cache = None       # (db_path, {"dates": [...], "products": [...]}) | None
+_summary_cache = None       # (db_path, [品种汇总 dict, ...]) | None
+_contracts_cache = {}       # {(db_path, product, exchange): [合约明细 dict, ...]}
+
+# 写入后 WAL 超过这个大小就做一次 TRUNCATE checkpoint：批量导入会写出几百 MB 的 WAL，
+# 自动 checkpoint 不会截断文件，WAL 比主库还大会拖慢之后所有读取。
+WAL_TRUNCATE_BYTES = 64 * 1024 * 1024
 
 COLUMNS = ("trade_date", "exchange", "product", "contract", "seat", "is_total", "granularity",
            "long_position", "long_change", "short_position", "short_change", "net_position")
@@ -65,6 +71,7 @@ def _v1(conn):
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_lhb_seat_product_day ON lhb_seat(product, trade_date)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_lhb_seat_contract_day ON lhb_seat(contract, trade_date)")
+    # v1 建过导入台账表，v3 已删除；这里保持 v1 原样（迁移必须固定不变），升级时会先建后删
     conn.execute(
         "CREATE TABLE IF NOT EXISTS lhb_seat_files ("
         " file_name TEXT NOT NULL PRIMARY KEY,"   # 原文件名（同名视为同一份）
@@ -139,7 +146,12 @@ def _v2(conn):
     normalize_legacy(conn)
 
 
-MIGRATIONS = [_v1, _v2]
+def _v3(conn):
+    """导入台账表不再使用：删掉（它只记「导入过哪些文件」，席位行在 lhb_seat 里，不受影响）。"""
+    conn.execute("DROP TABLE IF EXISTS lhb_seat_files")
+
+
+MIGRATIONS = [_v1, _v2, _v3]
 
 
 def _connect():
@@ -150,8 +162,9 @@ def _connect():
 
 
 def import_rows(file_name, rows, replace=False):
-    """把一份 CSV 解析出的行写进库并登记台账，一个事务。返回 {rows, days, start, end, products}。
+    """把一份 CSV 解析出的行写进库，一个事务。返回 {rows, days, start, end, products}。
 
+    file_name 只用于错误日志（库里不记来源文件）。
     rows: dict 列表，键见 COLUMNS（long_* / short_* / net_position 可为 None）。
     同主键的行以新数据为准（INSERT OR REPLACE）；replace=True 时先删掉「这份文件实际包含的
     品种 x 合约 x 交易日」的旧行，用于覆盖导入时清掉旧数据里多出来的席位。
@@ -173,35 +186,31 @@ def import_rows(file_name, rows, replace=False):
                 conn.executemany(
                     "INSERT OR REPLACE INTO lhb_seat (" + ", ".join(COLUMNS) + ") VALUES ("
                     + ", ".join("?" * len(COLUMNS)) + ")", out)
-                conn.execute(
-                    "INSERT OR REPLACE INTO lhb_seat_files"
-                    " (file_name, row_count, day_count, start_date, end_date, products, imported_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (file_name, len(out), len(days), days[0] if days else None, days[-1] if days else None,
-                     ",".join(products), time.time()))
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 入库失败 {file_name}: {e}")
         raise SeatStoreError(f"写入龙虎榜库失败：{e}")
     finally:
         invalidate_cache()      # 成功固然要清；失败（回滚）时清一下也无害，只是多算一次
+    _shrink_wal()
     return {"rows": len(out), "days": len(days), "start": days[0] if days else None,
             "end": days[-1] if days else None, "products": products}
 
 
-def file_imported(file_name):
-    """台账里是否已有同名文件，有则返回它的登记信息 dict，没有返回 None。库不可用返回 None。"""
+def _shrink_wal(force=False):
+    """WAL 超过 WAL_TRUNCATE_BYTES（force=True 则只要有内容）时做一次 TRUNCATE checkpoint，把它写回主库并截断文件。
+    尽力而为：别的连接正在读时 checkpoint 做不完，不算错，下次写入后还会再试。"""
+    base = db_path()
+    try:
+        wal = os.path.getsize(base + "-wal")
+    except OSError:
+        return
+    if wal <= (0 if force else WAL_TRUNCATE_BYTES):
+        return
     try:
         with _lock:
-            r = _connect().execute(
-                "SELECT file_name, row_count, day_count, start_date, end_date, products, imported_at"
-                " FROM lhb_seat_files WHERE file_name = ?", (file_name,)).fetchone()
+            _connect().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
     except (sqlite3.Error, OSError) as e:
-        print(f"[LhbSeatStore] 读取台账失败 {file_name}: {e}")
-        return None
-    if r is None:
-        return None
-    return {"name": r[0], "rows": r[1], "days": r[2], "start": r[3], "end": r[4],
-            "products": [p for p in r[5].split(",") if p], "importedAt": int(r[6])}
+        print(f"[LhbSeatStore] WAL checkpoint 失败: {e}")
 
 
 def existing_scopes(product, days):
@@ -229,23 +238,33 @@ def existing_scopes(product, days):
 def summary():
     """按品种汇总：[{product, exchange, contractCount, days, start, end, rows, seatCount}]，按品种排序。
 
-    contractCount 只数真合约（空合约 = 品种级汇总行不算）。库不可用返回 []。一个品种理论上只属于一个交易所，万一代码相同交易所不同（极少见）也分开成两行。
+    contractCount 只数真合约（空合约 = 品种级汇总行不算）。库不可用返回 []（不缓存，恢复后下次能读到）。
+    一个品种理论上只属于一个交易所，万一代码相同交易所不同（极少见）也分开成两行。
+    结果带缓存（见 _summary_cache），返回的是拷贝：调用方随便改不会污染缓存。
     """
+    global _summary_cache
     try:
         with _lock:
-            rows = _connect().execute(
+            conn = _connect()
+            path = _conn_path
+            if _summary_cache is not None and _summary_cache[0] == path:
+                return [dict(p) for p in _summary_cache[1]]
+            rows = conn.execute(
                 "SELECT product, exchange, COUNT(DISTINCT NULLIF(contract, '')), COUNT(DISTINCT trade_date),"
                 " MIN(trade_date), MAX(trade_date), COUNT(*), COUNT(DISTINCT seat)"
                 " FROM lhb_seat GROUP BY product, exchange ORDER BY product, exchange").fetchall()
+            result = [{"product": r[0], "exchange": r[1], "contractCount": r[2], "days": r[3], "start": r[4],
+                       "end": r[5], "rows": r[6], "seatCount": r[7]} for r in rows]
+            _summary_cache = (path, result)
+            return [dict(p) for p in result]
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 读取概况失败: {e}")
         return []
-    return [{"product": r[0], "exchange": r[1], "contractCount": r[2], "days": r[3], "start": r[4], "end": r[5],
-             "rows": r[6], "seatCount": r[7]} for r in rows]
 
 
 def contracts_of(product, exchange=None):
-    """某品种名下的合约明细：[{contract, days, start, end, rows}]，合约由新到旧。合约为空串（品种级行）排最后。"""
+    """某品种名下的合约明细：[{contract, days, start, end, rows}]，合约由新到旧。合约为空串（品种级行）排最后。
+    带缓存（见 _contracts_cache），返回拷贝。"""
     sql = ("SELECT contract, COUNT(DISTINCT trade_date), MIN(trade_date), MAX(trade_date), COUNT(*)"
            " FROM lhb_seat WHERE product = ?")
     args = [product]
@@ -255,27 +274,20 @@ def contracts_of(product, exchange=None):
     sql += " GROUP BY contract"
     try:
         with _lock:
-            rows = _connect().execute(sql, args).fetchall()
+            conn = _connect()
+            key = (_conn_path, product, exchange or "")
+            hit = _contracts_cache.get(key)
+            if hit is not None:
+                return [dict(x) for x in hit]
+            rows = conn.execute(sql, args).fetchall()
+            out = [{"contract": r[0], "days": r[1], "start": r[2], "end": r[3], "rows": r[4]} for r in rows]
+            named = sorted((x for x in out if x["contract"]), key=lambda x: x["contract"], reverse=True)
+            result = named + [x for x in out if not x["contract"]]
+            _contracts_cache[key] = result
+            return [dict(x) for x in result]
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 读取合约明细失败 {product}: {e}")
         return []
-    out = [{"contract": r[0], "days": r[1], "start": r[2], "end": r[3], "rows": r[4]} for r in rows]
-    named = sorted((x for x in out if x["contract"]), key=lambda x: x["contract"], reverse=True)
-    return named + [x for x in out if not x["contract"]]
-
-
-def files():
-    """导入台账：最近导入的在前。库不可用返回 []。"""
-    try:
-        with _lock:
-            rows = _connect().execute(
-                "SELECT file_name, row_count, day_count, start_date, end_date, products, imported_at"
-                " FROM lhb_seat_files ORDER BY imported_at DESC").fetchall()
-    except (sqlite3.Error, OSError) as e:
-        print(f"[LhbSeatStore] 读取台账失败: {e}")
-        return []
-    return [{"name": r[0], "rows": r[1], "days": r[2], "start": r[3], "end": r[4],
-             "products": [p for p in r[5].split(",") if p], "importedAt": int(r[6])} for r in rows]
 
 
 def db_size():
@@ -320,10 +332,13 @@ def query(product=None, contract=None, start=None, end=None, seat=None, is_total
 
 
 def invalidate_cache():
-    """丢弃筛选项缓存。改动了 lhb_seat 的行（导入 / 删除 / 备份导入）之后调用，下次读取时重新计算。"""
-    global _options_cache
+    """丢弃全部读缓存（筛选项 / 品种汇总 / 合约明细）。改动了 lhb_seat 的行（导入 / 删除 / 备份导入）之后调用，
+    下次读取时重新计算。"""
+    global _options_cache, _summary_cache
     with _lock:
         _options_cache = None
+        _summary_cache = None
+        _contracts_cache.clear()
 
 
 def ranking_options():
@@ -396,7 +411,7 @@ def _mark_unlisted(row):
 
 
 def remove_product(product, exchange=None):
-    """删除某品种全部龙虎榜数据，并清掉涉及的品种已经一个都不剩的导入记录。返回删除的行数；失败抛 SeatStoreError。"""
+    """删除某品种全部龙虎榜数据。返回删除的行数；失败抛 SeatStoreError。"""
     sql = "DELETE FROM lhb_seat WHERE product = ?"
     args = [product]
     if exchange:
@@ -407,33 +422,10 @@ def remove_product(product, exchange=None):
             conn = _connect()
             with conn:
                 n = conn.execute(sql, args).rowcount
-                _prune_files(conn)
-        return n
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 删除失败 {product}: {e}")
         raise SeatStoreError(f"删除失败：{e}")
     finally:
         invalidate_cache()
-
-
-def remove_file(file_name):
-    """只删台账里的一份文件登记，不删数据（行表不记来源文件，无法区分哪些行属于哪份文件；数据按品种删除）。
-    删掉登记后同名文件可以再次导入而不被提示「已导入过」。返回是否删到了登记。"""
-    try:
-        with _lock:
-            conn = _connect()
-            with conn:
-                return conn.execute("DELETE FROM lhb_seat_files WHERE file_name = ?", (file_name,)).rowcount > 0
-    except (sqlite3.Error, OSError) as e:
-        print(f"[LhbSeatStore] 删除登记失败 {file_name}: {e}")
-        raise SeatStoreError(f"删除失败：{e}")
-
-
-def _prune_files(conn):
-    """清掉「它涉及的品种在库里已经一个都不剩」的导入记录（否则会提示「已导入过」却查不到数据）。
-
-    只要记录里还有任一品种有数据就保留：行表不记来源文件，无法判断该文件的数据是否还在。"""
-    present = {r[0] for r in conn.execute("SELECT DISTINCT product FROM lhb_seat")}
-    stale = [name for name, products in conn.execute("SELECT file_name, products FROM lhb_seat_files")
-             if not ({p for p in products.split(",") if p} & present)]
-    conn.executemany("DELETE FROM lhb_seat_files WHERE file_name = ?", [(n,) for n in stale])
+    _shrink_wal()
+    return n

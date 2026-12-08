@@ -177,7 +177,7 @@ def test_migration_v2_noop_when_nothing_to_change():
     conn.commit()
     conn.close()
     assert len(lhb_seat_store.query()) == 1
-    assert lhb_seat_store._connect().execute("PRAGMA user_version").fetchone()[0] == 2
+    assert lhb_seat_store._connect().execute("PRAGMA user_version").fetchone()[0] == len(lhb_seat_store.MIGRATIONS)
 
 
 def test_backup_import_upgrades_old_snapshot(tmp_path):
@@ -252,7 +252,7 @@ def test_upload_and_summary():
     p = s["products"][0]
     assert (p["product"], p["exchange"], p["contractCount"], p["days"], p["rows"], p["seatCount"]) == \
         ("MA", "CZCE", 2, 2, 6, 6)
-    assert s["files"][0]["name"] == "lhb.csv" and s["files"][0]["rows"] == 6
+    assert "files" not in s                     # 不再有导入记录
 
     c = client.get("/api/lhb-seat/contracts?product=ma").get_json()
     assert [x["contract"] for x in c["contracts"]] == ["MA2005", "MA2004"]    # 新合约在前；郑商所 3 位年月已补成 4 位
@@ -343,6 +343,7 @@ def _count_queries(monkeypatch):
     """让 lhb_seat_store 的连接统计 SQL 次数，返回计数器（.calls）。先触发一次建连，再包装。"""
     real = lhb_seat_store._connect()
     counter = _CountingConn(real)
+    counter._conn_factory = lambda: real            # 需要真实连接时（写库）用它还原 _connect
     monkeypatch.setattr(lhb_seat_store, "_connect", lambda: counter)
     return counter
 
@@ -370,6 +371,74 @@ def test_ranking_options_cached_until_data_changes(monkeypatch):
     first["products"][0]["product"] = "ZZ"
     again = lhb_seat_store.ranking_options()
     assert again["dates"] == ["2020-03-19", "2020-03-18"] and again["products"][0]["product"] == "MA"
+
+
+def test_summary_and_contracts_cached_until_data_changes(monkeypatch):
+    """数据库管理页的品种汇总 / 合约明细同样是全表聚合：命中缓存不再查库；导入 / 删除 / 备份导入后失效。"""
+    upload(SAMPLE, name="a.csv")
+    counter = _count_queries(monkeypatch)
+
+    first = lhb_seat_store.summary()
+    assert counter.calls == 1
+    for _ in range(3):
+        assert lhb_seat_store.summary() == first
+    assert client.get("/api/lhb-seat/summary").status_code == 200
+    assert counter.calls == 1                       # 接口层也命中缓存
+
+    c1 = lhb_seat_store.contracts_of("MA", "CZCE")
+    assert counter.calls == 2
+    assert lhb_seat_store.contracts_of("MA", "CZCE") == c1 and counter.calls == 2
+    lhb_seat_store.contracts_of("MA")               # 另一个键（不限交易所）单独缓存
+    assert counter.calls == 3
+
+    # 返回的是拷贝，调用方改了不污染缓存
+    first[0]["rows"] = -1
+    c1[0]["rows"] = -1
+    assert lhb_seat_store.summary()[0]["rows"] == 6
+    assert lhb_seat_store.contracts_of("MA", "CZCE")[0]["rows"] != -1
+
+    # 写库需要真实连接（包装器不支持 with）：只还原 _connect，不能 monkeypatch.undo()（会连夹具设的 LOCALAPPDATA 一起撤销）
+    monkeypatch.setattr(lhb_seat_store, "_connect", counter._conn_factory)
+
+    # 导入 -> 失效：汇总和合约明细都要看到新数据
+    more = HEAD + "\n20200401,CZCE,MA.CZCE,MA006.CZCE,一德期货,0,合约级,1,0,0,0,1\n"
+    assert upload(more, name="b.csv").status_code == 200
+    assert lhb_seat_store.summary()[0]["rows"] == 7
+    assert [x["contract"] for x in lhb_seat_store.contracts_of("MA", "CZCE")][0] == "MA2006"
+
+    # 删除 -> 失效
+    assert client.delete("/api/lhb-seat/products", json={"product": "MA"}).status_code == 200
+    assert lhb_seat_store.summary() == [] and lhb_seat_store.contracts_of("MA", "CZCE") == []
+
+
+def test_summary_cache_invalidated_by_backup_import(tmp_path):
+    import sqlite3
+    from backend.services import backup_service as bs
+
+    upload(SAMPLE, name="a.csv")
+    assert [p["product"] for p in lhb_seat_store.summary()] == ["MA"]       # 填充缓存
+    lhb_seat_store.contracts_of("MA")
+
+    snap = str(tmp_path / "snap.db")
+    c = sqlite3.connect(snap)
+    lhb_seat_store._v1(c)
+    c.execute("PRAGMA user_version = 1")
+    c.execute("INSERT INTO lhb_seat VALUES ('2020-05-06','SHFE','AG','AG2612','丙',0,'合约级',1,0,0,0,1)")
+    c.commit()
+    c.close()
+    bs._import_one_db("lhb_seat.db", snap, bs.MERGE)
+    assert [p["product"] for p in lhb_seat_store.summary()] == ["AG", "MA"]
+
+
+def test_wal_truncated_after_large_write(monkeypatch):
+    """批量写入后 WAL 超过阈值就 TRUNCATE，避免 WAL 膨胀到比主库还大拖慢读取。"""
+    import os
+
+    monkeypatch.setattr(lhb_seat_store, "WAL_TRUNCATE_BYTES", 1)
+    upload(SAMPLE, name="a.csv")
+    wal = lhb_seat_store.db_path() + "-wal"
+    assert not os.path.exists(wal) or os.path.getsize(wal) == 0
+    assert lhb_seat_store.summary()[0]["rows"] == 6
 
 
 def test_ranking_options_invalidated_by_import_and_delete():
@@ -432,7 +501,7 @@ def test_upload_rejects_bad_file_without_partial_import():
     bad = SAMPLE + "20200320,CZCE,MA.CZCE,MA005.CZCE,坏,0,合约级,x,0,0,0,0\n"
     r = upload(bad)
     assert r.status_code == 400 and "第 8 行" in r.get_json()["message"]
-    assert lhb_seat_store.summary() == [] and lhb_seat_store.files() == []
+    assert lhb_seat_store.summary() == []
 
 
 def test_upload_requires_csv_and_file():
@@ -445,7 +514,7 @@ def test_duplicate_upload_409_then_overwrite():
     assert upload(SAMPLE).status_code == 200
     r = upload(SAMPLE)
     d = r.get_json()
-    assert r.status_code == 409 and d["exists"] and d["name"] == "lhb.csv" and "已导入过" in d["message"]
+    assert r.status_code == 409 and d["exists"] and d["name"] == "lhb.csv" and "已有" in d["message"]
     assert lhb_seat_store.summary()[0]["rows"] == 6
 
     r = upload(SAMPLE, overwrite=True)
@@ -531,25 +600,44 @@ def test_delete_product():
     r = client.delete("/api/lhb-seat/products", json={"product": "ma"})
     assert r.status_code == 200 and r.get_json()["deleted"] == 6
     assert [p["product"] for p in lhb_seat_store.summary()] == ["AG"]
-    # MA 删光后只涉及 MA 的 a.csv 记录被清掉（否则会提示已导入过却查不到数据），AG 的 b.csv 保留
-    assert [f["name"] for f in lhb_seat_store.files()] == ["b.csv"]
 
     again = client.delete("/api/lhb-seat/products", json={"product": "MA"})
     assert again.status_code == 404 and again.get_json()["fileMissing"] is True
     assert client.delete("/api/lhb-seat/products", json={}).status_code == 400
 
-    assert upload(SAMPLE, name="a.csv").status_code == 200      # 回归：A 删了、B 还在时，A 的同名文件也能重新导入
+    assert upload(SAMPLE, name="a.csv").status_code == 200      # 回归：删掉后同名文件可以重新导入（不依赖任何台账）
 
     client.delete("/api/lhb-seat/products", json={"product": "AG"})
     client.delete("/api/lhb-seat/products", json={"product": "MA"})
-    assert lhb_seat_store.files() == []            # 全部删光后导入记录清空
+    assert lhb_seat_store.summary() == []
 
 
-def test_delete_file_record_only():
+def test_no_import_ledger():
+    """导入记录已移除：没有 files 接口 / 字段，库里也没有 lhb_seat_files 表（v3 迁移删除）。"""
     upload(SAMPLE)
-    assert client.delete("/api/lhb-seat/files", json={"name": "lhb.csv"}).status_code == 200
-    assert lhb_seat_store.files() == [] and lhb_seat_store.summary()[0]["rows"] == 6    # 数据还在
-    assert client.delete("/api/lhb-seat/files", json={"name": "lhb.csv"}).status_code == 404
+    assert client.delete("/api/lhb-seat/files", json={"name": "lhb.csv"}).status_code in (404, 405)
+    assert not hasattr(lhb_seat_store, "files") and not hasattr(lhb_seat_store, "file_imported")
+    tables = {r[0] for r in lhb_seat_store._connect().execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "lhb_seat_files" not in tables and "lhb_seat" in tables
+
+
+def test_migration_v3_drops_legacy_ledger(tmp_path):
+    """旧库（v2，带 lhb_seat_files）升级后台账表被删，席位行保留。"""
+    import sqlite3
+    from backend.core import db
+
+    path = tmp_path / "old.db"
+    c = sqlite3.connect(path)
+    lhb_seat_store._v1(c)
+    c.execute("INSERT INTO lhb_seat_files VALUES ('a.csv', 1, 1, '2020-03-18', '2020-03-18', 'MA', 1.0)")
+    c.execute("INSERT INTO lhb_seat VALUES ('2020-03-18','CZCE','MA','MA2004','甲',0,'合约级',1,0,0,0,1)")
+    c.execute("PRAGMA user_version = 2")
+    c.commit()
+    db._migrate_with_explicit_tx(c, lhb_seat_store.MIGRATIONS)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='lhb_seat_files'").fetchone()
+    assert c.execute("SELECT COUNT(*) FROM lhb_seat").fetchone()[0] == 1
+    c.close()
 
 
 # ---------------------------------------------------------------------------
@@ -580,4 +668,3 @@ def test_backup_roundtrip(tmp_path):
     assert lhb_seat_store.summary() == []
     bs.import_backup(pkg, mode=bs.MERGE)
     assert lhb_seat_store.summary()[0]["rows"] == 6
-    assert lhb_seat_store.files()[0]["name"] == "lhb.csv"
