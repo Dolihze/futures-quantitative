@@ -45,6 +45,7 @@
 
     <!-- 所有合约：一张大表，列出全部已导入合约；不展示深度行情，选合约加入自选后进入自选查看 -->
     <div v-if="scope === 'all'" class="all-container">
+      <div class="all-card">
       <el-table
         :data="pagedContracts"
         v-loading="contractsLoading"
@@ -54,14 +55,14 @@
         empty-text="还没有历史数据，请先到「数据库管理」导入 tick 数据"
         @sort-change="onSortChange"
       >
-        <el-table-column prop="symbol" label="合约" min-width="100" sortable="custom">
+        <el-table-column prop="symbol" label="合约" min-width="90" sortable="custom">
           <template #default="{ row }">
             <span class="contract-symbol">{{ row.symbol }}</span>
             <el-tag v-if="isWatched(row.symbol)" size="small" type="warning" class="watch-tag">自选</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="name" label="名称" min-width="100" show-overflow-tooltip />
-        <el-table-column label="数据范围" min-width="150">
+        <el-table-column prop="name" label="名称" min-width="90" show-overflow-tooltip />
+        <el-table-column label="数据范围" min-width="135">
           <template #default="{ row }">{{ rangeText(row) }}</template>
         </el-table-column>
         <el-table-column prop="dayCount" label="交易日" width="90" align="right" sortable="custom" />
@@ -81,6 +82,7 @@
           </template>
         </el-table-column>
       </el-table>
+      </div>
 
       <div class="all-pager">
         <el-pagination

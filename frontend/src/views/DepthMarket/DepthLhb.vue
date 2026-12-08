@@ -48,6 +48,7 @@
 
     <!-- 品种 / 合约 / 席位：表头下拉多选（filter-method 只管当前页，所以用 filter-change 自己对全量过滤）；
          五个数值列：自定义排序，作用于全量再分页 -->
+    <div class="lhb-card">
     <el-table
       ref="tableRef"
       :data="pagedRows"
@@ -72,7 +73,7 @@
       <el-table-column
         column-key="contract"
         label="合约"
-        min-width="100"
+        min-width="90"
         :filters="contractFilters"
         filter-placement="bottom-start"
         filter-class-name="lhb-col-filter"
@@ -83,7 +84,7 @@
         </template>
       </el-table-column>
       <!-- 席位：自定义筛选弹层（搜索框 + 最近使用），Element 自带的列筛选没有这两样 -->
-      <el-table-column prop="seat" label="席位" min-width="150" show-overflow-tooltip>
+      <el-table-column prop="seat" label="席位" min-width="100" show-overflow-tooltip>
         <template #header>
           席位
           <LhbColumnFilter
@@ -116,6 +117,7 @@
         <template #default="{ row }"><span :class="signClass(row.net_change)">{{ num(row.net_change, true) }}</span></template>
       </el-table-column>
     </el-table>
+    </div>
 
     <div class="lhb-pager">
       <el-pagination
@@ -358,15 +360,24 @@ load(true)
 }
 
 /* 表格底色样式与「数据库管理 → 交易记录」一致：--bg-chart 卡片底、无斑马纹、透明表头、仅行底部分隔线 */
-.lhb-table {
+/* 卡片底色 / 边框 / 内边距放在外层 .lhb-card：Element Plus 按 el-table 根元素的 clientWidth（含 padding）算列宽，
+   根元素自己带 padding 会让列总宽比可视区宽 36px，最右列被裁掉 */
+.lhb-card {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   padding: 8px 18px 4px;
   box-sizing: border-box;
   background: var(--bg-chart);
   border: 1px solid var(--border-panel);
   border-radius: 10px;
   overflow: hidden;
+}
+
+.lhb-table {
+  flex: 1;
+  min-height: 0;
   --el-table-bg-color: transparent;
   --el-table-tr-bg-color: transparent;
   --el-table-expanded-cell-bg-color: transparent;

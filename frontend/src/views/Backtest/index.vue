@@ -30,6 +30,7 @@
       </el-alert>
 
       <!-- 策略表格：只展示策略信息，不做任何回测 -->
+      <div class="strategy-card">
       <el-table
         v-loading="loading"
         :data="pagedStrategies"
@@ -67,6 +68,7 @@
           </template>
         </el-table-column>
       </el-table>
+      </div>
 
       <div class="strategy-pager">
         <el-pagination

@@ -252,15 +252,24 @@
 }
 
 /* 表格底色样式与「数据库管理 → 交易记录」一致：--bg-chart 卡片底、无斑马纹、透明表头、仅行底部分隔线 */
-.all-table {
+/* 卡片底色 / 边框 / 内边距放在外层 .all-card：Element Plus 按 el-table 根元素的 clientWidth（含 padding）算列宽，
+   根元素自己带 padding 会让列总宽比可视区宽 36px，最右列被裁掉 */
+.all-card {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   padding: 8px 18px 4px;
   box-sizing: border-box;
   background: var(--bg-chart);
   border: 1px solid var(--border-panel);
   border-radius: 10px;
   overflow: hidden;
+}
+
+.all-table {
+  flex: 1;
+  min-height: 0;
   --el-table-bg-color: transparent;
   --el-table-tr-bg-color: transparent;
   --el-table-expanded-cell-bg-color: transparent;
