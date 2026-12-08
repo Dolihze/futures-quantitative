@@ -16,18 +16,20 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 ROOT = Path(SPECPATH).resolve().parent
 
 # vendor 版 vnpy_ctp（CTP API 6.7.10 CP，官方看穿式监管评测版本）：backend/vendor/vnpy_ctp/
-# 放到 sys.path 最前，collect_all('vnpy_ctp') 和后面的 Analysis 都会优先收集这一份，而不是 pip 装的 6.7.11.x。
-# 目录里没有对应的 pyd / dll 时不启用，打包回退为系统安装版，不会因为缺文件让整个打包失败。
+# 项目只使用这一份，不依赖 pip 安装的 vnpy_ctp。放到 sys.path 最前，collect_all('vnpy_ctp') 和后面的 Analysis 都收集它。
+# 目录里缺少当前 Python 版本对应的 pyd / dll 时直接让打包失败，避免打出一个无法登录的安装包。
 # 另外收集 wmic 兼容垫片（backend/vendor/wmic_shim/wmic.exe）：6.7.10 CP 的采集库只会调 wmic，
 # 系统没有 wmic 时登录前由 backend/core/wmic_shim.py 把它加进本进程 PATH。
 VENDOR = ROOT / 'backend' / 'vendor'
-_pyd = f'vnctptd.cp{sys.version_info.major}{sys.version_info.minor}-win_amd64.pyd'
-USE_VENDOR_CTP = (VENDOR / 'vnpy_ctp' / 'api' / _pyd).exists() and (VENDOR / 'vnpy_ctp' / 'api' / 'thosttraderapi_se.dll').exists()
-if USE_VENDOR_CTP:
-    sys.path.insert(0, str(VENDOR))
-    print(f'[spec] 使用 vendor 版 vnpy_ctp：{VENDOR / "vnpy_ctp"}')
-else:
-    print('[spec] 未找到 vendor 版 vnpy_ctp，使用系统安装版')
+_api = VENDOR / 'vnpy_ctp' / 'api'
+_tag = f'cp{sys.version_info.major}{sys.version_info.minor}-win_amd64.pyd'
+_required = [f'vnctptd.{_tag}', f'vnctpmd.{_tag}', 'thosttraderapi_se.dll', 'thostmduserapi_se.dll']
+_missing = [f for f in _required if not (_api / f).exists()]
+if _missing:
+    raise SystemExit(f'[spec] vendor 版 vnpy_ctp 不完整（{_api}），缺少：{", ".join(_missing)}。'
+                     f'该组件仅提供 Windows x64 + 对应 Python 版本的编译产物')
+sys.path.insert(0, str(VENDOR))
+print(f'[spec] 使用 vendor 版 vnpy_ctp：{VENDOR / "vnpy_ctp"}')
 
 datas = [(str(ROOT / 'data'), 'data')]
 # wmic 兼容垫片：打进 _internal/wmic_shim/，运行时由 backend/core/wmic_shim.py 查找
@@ -55,7 +57,7 @@ for _pkg in ('akshare', 'py_mini_racer'):
 
 a = Analysis(
     [str(ROOT / 'backend' / 'app.py')],
-    pathex=([str(VENDOR)] if USE_VENDOR_CTP else []) + [str(ROOT)],
+    pathex=[str(VENDOR), str(ROOT)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

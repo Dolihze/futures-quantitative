@@ -32,10 +32,7 @@ GOOD = {
 @pytest.fixture(autouse=True)
 def _as_windows(monkeypatch):
     monkeypatch.setattr(cs.os, "name", "nt")
-    # 默认按“加载的是依赖 wmic 的旧版 API（6.7.11）”测试；新版（6.7.13+）的用例单独设置。
-    # 模块级状态每个用例都重置，避免被别的用例（test_ctp_vendor 里改过 _ctp_api_version）污染
-    monkeypatch.setattr(cs, "_ctp_source", "site-packages")
-    monkeypatch.setattr(cs, "_ctp_api_version", "v6.7.11_20250617 16:22:00.10369")
+    # 模块级状态每个用例都重置，避免被别的用例污染
     monkeypatch.setattr(cs, "_wmic_shim_state", "")
     # 默认视为系统自带 wmic：垫片逻辑不动 PATH（垫片用例单独 mock）
     from backend.core import wmic_shim
@@ -56,32 +53,6 @@ def test_wmic_missing_reports_all_three(monkeypatch):
     assert all("找不到 wmic 命令" in p for p in problems)
     warning = cs._collect_warning()
     assert "穿透式监管" in warning and "DISM" in warning and "WMIC~~~~" in warning
-
-
-def test_new_api_skips_wmic_check(monkeypatch):
-    """6.7.13 P1 及以上（COM 方式采集）不依赖 wmic：即使 wmic 缺失也不应警告，也不应去执行 wmic，也不该启用垫片。"""
-    monkeypatch.setattr(cs, "_ctp_source", "vendor")
-    monkeypatch.setattr(cs, "_ctp_api_version", "v6.7.13_P1_20261103 15:28:05.13731")
-    from backend.core import wmic_shim
-
-    def no_shim():
-        raise AssertionError("新版 API 不需要垫片")
-    monkeypatch.setattr(wmic_shim, "ensure_wmic", no_shim)
-
-    def boom(*a, **k):
-        raise AssertionError("新版 API 不应再检测 wmic")
-    monkeypatch.setattr(subprocess, "run", boom)
-    assert cs._collect_warning() == ""
-
-
-def test_bundled_cp_build_still_checks_wmic(monkeypatch):
-    """内置 6.7.10 CP 采集库只会调 wmic（来源是 vendor，但版本低于 6.7.13）：必须照常检测，不能因为是 vendor 就跳过。"""
-    monkeypatch.setattr(cs, "_ctp_source", "vendor")
-    monkeypatch.setattr(cs, "_ctp_api_version", "v6.7.10_CP_20250415 16:09:49.9994")
-    missing = FileNotFoundError("wmic")
-    monkeypatch.setattr(subprocess, "run", _fake_run({"CPU": missing, "bios": missing, "diskdrive": missing}))
-    warning = cs._collect_warning()
-    assert "穿透式监管" in warning and "WMIC~~~~" in warning
 
 
 def test_shim_enabled_then_all_commands_ok(monkeypatch):

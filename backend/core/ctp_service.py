@@ -208,78 +208,39 @@ _FuturesOnlyGateway = None
 
 # vendor 版 vnpy_ctp（CTP API 6.7.10 CP，官方「看穿式监管评测版本」）所在目录：backend/vendor/vnpy_ctp/
 # 为什么要自带：期货公司评测系统要求用官方评测版 API 登录；vnpy 官方的 vnpy_ctp 没有对应版本，
-# 所以按 6.7.10 CP 的头文件重新编译了 Python 绑定（vnctptd / vnctpmd）。
+# 所以按 6.7.10 CP 的头文件重新编译了 Python 绑定（vnctptd / vnctpmd）。本项目只使用这一份，不依赖 pip 安装的 vnpy_ctp。
 # 6.7.10 CP 的穿透式采集库（sfit_*_1.0_20220124_1468）只会调 wmic 命令取 CPU / BIOS / 硬盘序列号，
 # Windows 11 24H2 起 wmic 被移除，所以登录前由 wmic_shim 注入兼容垫片（见 wmic_shim.py）。
 _VENDOR_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "vendor")
-_ctp_source = ""      # 实际加载的 vnpy_ctp 来源："vendor" / "site-packages"
-_ctp_api_version = ""  # 实际加载的交易 API 版本串，如 "v6.7.10_CP_20250415 16:09:49.9994"
-
-# 内置采集库不依赖 wmic 的最低 API 版本：6.7.13 P1 起改用 COM+WMI。低于它的版本都靠 wmic 命令采集。
-_COLLECT_NO_WMIC_FROM = (6, 7, 13)
-# 内置 vendor 版的 API 版本前缀（评测版）；打包后 vendor 被收进 _internal/vnpy_ctp，目录不在 vendor 下，
-# 只能靠版本串认。
-_VENDOR_API_PREFIX = "v6.7.10_CP_"
 _wmic_shim_state = ""  # wmic 垫片状态："system" / "shim" / "missing" / "skip" / ""（尚未处理）
 
 
 def _prefer_vendor_ctp():
-    """导入 vnpy_ctp 前，让 backend/vendor 里的 6.7.13 版排在 sys.path 最前；找不到或不可用时保持系统安装版。
+    """导入 vnpy_ctp 前，让 backend/vendor 里的 6.7.10 CP 版排在 sys.path 最前。
 
     必须在 vnpy_ctp 第一次被导入之前调用——pyd 一旦加载进进程，就换不掉了。
-    返回加载来源，写进日志，登录失败时方便区分是哪一版。
-    打包后（PyInstaller）vendor 由 spec 收集进 _internal/vnpy_ctp，直接导入即可，不需要改 sys.path；
-    此时来源标记不在这里判断，由 _detect_ctp_build() 按实际加载的模块位置和 API 版本确定。"""
+    打包后（PyInstaller）vendor 由 spec 收集进 _internal/vnpy_ctp，直接导入即可，不需要改 sys.path。
+    开发运行时 vendor 目录缺少当前 Python 版本对应的 pyd / dll，直接报错，不回退到其他来源。"""
     import sys
-    global _ctp_source
-    if "vnpy_ctp" in sys.modules:
-        return _ctp_source or "已加载"
+    if "vnpy_ctp" in sys.modules or getattr(sys, "frozen", False):
+        return
     pkg = os.path.join(_VENDOR_DIR, "vnpy_ctp")
-    has_vendor = all(os.path.exists(os.path.join(pkg, "api", f)) for f in (
-        "vnctptd.cp%d%d-win_amd64.pyd" % sys.version_info[:2], "thosttraderapi_se.dll"))
-    if has_vendor and not getattr(sys, "frozen", False):
+    required = ("vnctptd.cp%d%d-win_amd64.pyd" % sys.version_info[:2],
+                "vnctpmd.cp%d%d-win_amd64.pyd" % sys.version_info[:2],
+                "thosttraderapi_se.dll", "thostmduserapi_se.dll")
+    missing = [f for f in required if not os.path.exists(os.path.join(pkg, "api", f))]
+    if missing:
+        raise ImportError(
+            f"缺少内置的 CTP API 6.7.10 CP 组件（{pkg}\\api）：{', '.join(missing)}。"
+            f"该组件仅提供 Windows x64 + Python {sys.version_info[0]}.{sys.version_info[1]} 的版本")
+    if _VENDOR_DIR not in sys.path:
         sys.path.insert(0, _VENDOR_DIR)
-        _ctp_source = "vendor"
-    else:
-        _ctp_source = "site-packages"
-    return _ctp_source
-
-
-def _parse_api_version(text):
-    """'v6.7.13_P1_20261103 15:28:05.13731' -> (6, 7, 13)；无法解析返回 None。"""
-    import re
-    m = re.match(r"\s*v?(\d+)\.(\d+)\.(\d+)", text or "")
-    return tuple(int(x) for x in m.groups()) if m else None
-
-
-def _detect_ctp_build(api_version, module_dir):
-    """按【实际加载的模块】确定来源，不依赖是开发还是打包运行。
-
-    判定：模块目录在 backend/vendor 下，或 API 版本串是内置的评测版（打包后 vendor 版被收进 _internal/vnpy_ctp，
-    目录不在 vendor 下，只能靠版本串认），或 API 版本不低于 6.7.13。返回 "vendor" / "site-packages"。"""
-    global _ctp_source, _ctp_api_version
-    _ctp_api_version = api_version or ""
-    in_vendor = os.path.normcase(os.path.abspath(module_dir)).startswith(os.path.normcase(os.path.abspath(_VENDOR_DIR)))
-    is_bundled_build = (api_version or "").lstrip().startswith(_VENDOR_API_PREFIX)
-    ver = _parse_api_version(api_version)
-    newer = ver is not None and ver >= _COLLECT_NO_WMIC_FROM
-    _ctp_source = "vendor" if (in_vendor or is_bundled_build or newer) else "site-packages"
-    return _ctp_source
-
-
-def _collect_needs_wmic():
-    """当前加载的 CTP API 内置采集库是否依赖 wmic 命令：API 版本低于 6.7.13 的都依赖（含内置的 6.7.10 CP）。
-    版本读不出来时按依赖处理（宁可多检测一次，也不要漏报）。"""
-    ver = _parse_api_version(_ctp_api_version)
-    return ver is None or ver < _COLLECT_NO_WMIC_FROM
 
 
 def _prepare_wmic():
     """登录前确保采集库调用的 wmic 命令可用：系统没有 wmic 就启用内置垫片。只处理一次（结果缓存）。
-    不依赖 wmic 的新版 API 不处理。出错不影响登录。"""
+    出错不影响登录。"""
     global _wmic_shim_state
-    if not _collect_needs_wmic():
-        return ""
     try:
         from backend.core import wmic_shim
         state, detail = wmic_shim.ensure_wmic()
@@ -319,10 +280,8 @@ def _build_gateway_class():
     from vnpy_ctp.gateway import ctp_gateway as g
     try:
         from vnpy_ctp.api import TdApi
-        ver = TdApi().getApiVersion()
-        src = _detect_ctp_build(ver, os.path.dirname(os.path.dirname(g.__file__)))
-        _safe_print(f"[CTP] 使用 vnpy_ctp 来源={src} 交易API={ver} 位置={os.path.dirname(g.__file__)}")
-    except Exception as e:  # noqa: BLE001   版本读取失败不影响登录；来源保持 _prefer_vendor_ctp 的判断
+        _safe_print(f"[CTP] 交易API={TdApi().getApiVersion()} 位置={os.path.dirname(g.__file__)}")
+    except Exception as e:  # noqa: BLE001   版本读取失败不影响登录
         _safe_print(f"[CTP] 读取 API 版本失败：{type(e).__name__}: {e}")
 
     class _FuturesOnlyTdApi(g.CtpTdApi):
@@ -609,10 +568,9 @@ def _fail(message):
     return {"success": False, "message": message}
 
 
-# 穿透式监管：CTP 交易 API 的旧版采集库（sfit_*_1.0_20220124_1468，6.7.10 CP / vnpy_ctp 6.7.11.x 内置）
+# 穿透式监管：CTP 交易 API 6.7.10 CP 内置的采集库（sfit_*_1.0_20220124_1468）
 # 在登录时通过这三条 wmic 命令自动采集 CPU / 主板 BIOS / 硬盘序列号并上报。命令执行不了不会让登录失败，
 # 但上报的终端信息会缺这三项。
-# 6.7.13 P1 起的采集库改用 COM(WMI) 方式，不再依赖 wmic，所以只有加载旧版时才需要这个检测。
 # 系统没有 wmic 时，登录前由 wmic_shim 注入内置垫片，这里检测的就是垫片（或系统 wmic）能不能取到值。
 _COLLECT_COMMANDS = (
     ("CPU 序列号", ["wmic", "CPU", "get", "ProcessorID"], "ProcessorID"),
@@ -671,12 +629,8 @@ def check_collect_env():
 def _collect_warning():
     """采集环境检测 + 写日志。返回给用户看的警告文字，环境正常返回 ""。检测本身出错也不影响登录。
 
-    API 版本不低于 6.7.13（COM 方式采集）时不依赖 wmic，直接跳过检测。
-    依赖 wmic 的版本（含内置 6.7.10 CP）：先由 _prepare_wmic 在系统没有 wmic 时启用内置垫片，
+    6.7.10 CP 采集库依赖 wmic：先由 _prepare_wmic 在系统没有 wmic 时启用内置垫片，
     再检测三条命令，垫片没生效 / 取不到值才警告。"""
-    if _ctp_source and not _collect_needs_wmic():
-        _safe_print(f"[CTP] 终端信息采集：使用 {_ctp_api_version or '新版'} 采集库（COM/WMI 方式，不依赖 wmic），跳过 wmic 检测")
-        return ""
     _prepare_wmic()
     try:
         problems = check_collect_env()
