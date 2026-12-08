@@ -206,16 +206,21 @@ class _Session:
 
 _FuturesOnlyGateway = None
 
-# vendor 版 vnpy_ctp（CTP API 6.7.13 P1）所在目录：backend/vendor/vnpy_ctp/
-# 为什么要自带：pip 上的 vnpy_ctp 6.7.11.x 内置的穿透式采集库只会调 wmic 命令取 CPU / BIOS / 硬盘序列号，
-# Windows 11 24H2 起 wmic 被移除，这三项采集为空，期货公司评测系统看不到完整的终端信息。
-# 6.7.13 P1 的采集库改用 COM(WMI) 方式，不再依赖 wmic。vnpy 官方暂无对应版本，所以用新 API 头文件重新编译了绑定。
+# vendor 版 vnpy_ctp（CTP API 6.7.10 CP，官方「看穿式监管评测版本」）所在目录：backend/vendor/vnpy_ctp/
+# 为什么要自带：期货公司评测系统要求用官方评测版 API 登录；vnpy 官方的 vnpy_ctp 没有对应版本，
+# 所以按 6.7.10 CP 的头文件重新编译了 Python 绑定（vnctptd / vnctpmd）。
+# 6.7.10 CP 的穿透式采集库（sfit_*_1.0_20220124_1468）只会调 wmic 命令取 CPU / BIOS / 硬盘序列号，
+# Windows 11 24H2 起 wmic 被移除，所以登录前由 wmic_shim 注入兼容垫片（见 wmic_shim.py）。
 _VENDOR_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "vendor")
 _ctp_source = ""      # 实际加载的 vnpy_ctp 来源："vendor" / "site-packages"
-_ctp_api_version = ""  # 实际加载的交易 API 版本串，如 "v6.7.13_P1_20261103 15:28:05.13731"
+_ctp_api_version = ""  # 实际加载的交易 API 版本串，如 "v6.7.10_CP_20250415 16:09:49.9994"
 
-# 采集库不再依赖 wmic 的最低 API 版本：6.7.13 P1（官方更新说明：Windows 版采集库改用 COM+WMI 方式采集）
+# 内置采集库不依赖 wmic 的最低 API 版本：6.7.13 P1 起改用 COM+WMI。低于它的版本都靠 wmic 命令采集。
 _COLLECT_NO_WMIC_FROM = (6, 7, 13)
+# 内置 vendor 版的 API 版本前缀（评测版）；打包后 vendor 被收进 _internal/vnpy_ctp，目录不在 vendor 下，
+# 只能靠版本串认。
+_VENDOR_API_PREFIX = "v6.7.10_CP_"
+_wmic_shim_state = ""  # wmic 垫片状态："system" / "shim" / "missing" / "skip" / ""（尚未处理）
 
 
 def _prefer_vendor_ctp():
@@ -250,14 +255,41 @@ def _parse_api_version(text):
 def _detect_ctp_build(api_version, module_dir):
     """按【实际加载的模块】确定来源，不依赖是开发还是打包运行。
 
-    判定：模块目录在 backend/vendor 下，或 API 版本不低于 6.7.13（打包后 vendor 版被收进 _internal/vnpy_ctp，
-    目录不在 vendor 下，只能靠版本号认）。返回 "vendor" / "site-packages"。"""
+    判定：模块目录在 backend/vendor 下，或 API 版本串是内置的评测版（打包后 vendor 版被收进 _internal/vnpy_ctp，
+    目录不在 vendor 下，只能靠版本串认），或 API 版本不低于 6.7.13。返回 "vendor" / "site-packages"。"""
     global _ctp_source, _ctp_api_version
     _ctp_api_version = api_version or ""
     in_vendor = os.path.normcase(os.path.abspath(module_dir)).startswith(os.path.normcase(os.path.abspath(_VENDOR_DIR)))
+    is_bundled_build = (api_version or "").lstrip().startswith(_VENDOR_API_PREFIX)
     ver = _parse_api_version(api_version)
-    _ctp_source = "vendor" if (in_vendor or (ver is not None and ver >= _COLLECT_NO_WMIC_FROM)) else "site-packages"
+    newer = ver is not None and ver >= _COLLECT_NO_WMIC_FROM
+    _ctp_source = "vendor" if (in_vendor or is_bundled_build or newer) else "site-packages"
     return _ctp_source
+
+
+def _collect_needs_wmic():
+    """当前加载的 CTP API 内置采集库是否依赖 wmic 命令：API 版本低于 6.7.13 的都依赖（含内置的 6.7.10 CP）。
+    版本读不出来时按依赖处理（宁可多检测一次，也不要漏报）。"""
+    ver = _parse_api_version(_ctp_api_version)
+    return ver is None or ver < _COLLECT_NO_WMIC_FROM
+
+
+def _prepare_wmic():
+    """登录前确保采集库调用的 wmic 命令可用：系统没有 wmic 就启用内置垫片。只处理一次（结果缓存）。
+    不依赖 wmic 的新版 API 不处理。出错不影响登录。"""
+    global _wmic_shim_state
+    if not _collect_needs_wmic():
+        return ""
+    try:
+        from backend.core import wmic_shim
+        state, detail = wmic_shim.ensure_wmic()
+    except Exception as e:  # noqa: BLE001
+        _safe_print(f"[CTP] wmic 垫片准备失败，已跳过：{type(e).__name__}: {e}")
+        return ""
+    if state != _wmic_shim_state:
+        _safe_print(f"[CTP] 终端信息采集：{detail}")
+    _wmic_shim_state = state
+    return state
 
 
 def _build_gateway_class():
@@ -577,10 +609,11 @@ def _fail(message):
     return {"success": False, "message": message}
 
 
-# 穿透式监管：CTP 交易 API 的旧版采集库（sfit_*_1.0_20220124_1468，随 vnpy_ctp 6.7.11.x 内置）在登录时
-# 通过这三条 wmic 命令自动采集 CPU / 主板 BIOS / 硬盘序列号并上报。命令执行不了不会让登录失败，
+# 穿透式监管：CTP 交易 API 的旧版采集库（sfit_*_1.0_20220124_1468，6.7.10 CP / vnpy_ctp 6.7.11.x 内置）
+# 在登录时通过这三条 wmic 命令自动采集 CPU / 主板 BIOS / 硬盘序列号并上报。命令执行不了不会让登录失败，
 # 但上报的终端信息会缺这三项。
-# 6.7.13 P1 起的采集库改用 COM(WMI) 方式，不再依赖 wmic，所以只有加载旧版（非 vendor）时才需要这个检测。
+# 6.7.13 P1 起的采集库改用 COM(WMI) 方式，不再依赖 wmic，所以只有加载旧版时才需要这个检测。
+# 系统没有 wmic 时，登录前由 wmic_shim 注入内置垫片，这里检测的就是垫片（或系统 wmic）能不能取到值。
 _COLLECT_COMMANDS = (
     ("CPU 序列号", ["wmic", "CPU", "get", "ProcessorID"], "ProcessorID"),
     ("主板 BIOS 序列号", ["wmic", "bios", "get", "serialnumber"], "SerialNumber"),
@@ -589,6 +622,10 @@ _COLLECT_COMMANDS = (
 _COLLECT_FIX_HINT = (
     "Windows 11 24H2 起 WMIC 不再默认安装，请用管理员 PowerShell 执行 "
     "DISM /Online /Add-Capability /CapabilityName:WMIC~~~~ 安装后重新登录"
+)
+_COLLECT_SHIM_MISSING_HINT = (
+    "本机没有 wmic，且内置的 wmic 垫片（backend/vendor/wmic_shim/wmic.exe）缺失，请重新安装本软件；"
+    "也可用管理员 PowerShell 执行 DISM /Online /Add-Capability /CapabilityName:WMIC~~~~ 安装 WMIC"
 )
 
 
@@ -634,10 +671,13 @@ def check_collect_env():
 def _collect_warning():
     """采集环境检测 + 写日志。返回给用户看的警告文字，环境正常返回 ""。检测本身出错也不影响登录。
 
-    加载的是 vendor 版（6.7.13 P1，COM 方式采集）时不依赖 wmic，直接跳过检测。"""
-    if _ctp_source == "vendor":
-        _safe_print("[CTP] 终端信息采集：使用 6.7.13 P1 采集库（COM/WMI 方式，不依赖 wmic），跳过 wmic 检测")
+    API 版本不低于 6.7.13（COM 方式采集）时不依赖 wmic，直接跳过检测。
+    依赖 wmic 的版本（含内置 6.7.10 CP）：先由 _prepare_wmic 在系统没有 wmic 时启用内置垫片，
+    再检测三条命令，垫片没生效 / 取不到值才警告。"""
+    if _ctp_source and not _collect_needs_wmic():
+        _safe_print(f"[CTP] 终端信息采集：使用 {_ctp_api_version or '新版'} 采集库（COM/WMI 方式，不依赖 wmic），跳过 wmic 检测")
         return ""
+    _prepare_wmic()
     try:
         problems = check_collect_env()
     except Exception as e:  # noqa: BLE001
@@ -645,8 +685,9 @@ def _collect_warning():
         return ""
     if not problems:
         return ""
+    hint = _COLLECT_SHIM_MISSING_HINT if _wmic_shim_state == "missing" else _COLLECT_FIX_HINT
     warning = ("本机无法采集到完整的终端信息，穿透式监管上报可能不完整："
-               + "；".join(problems) + "。" + _COLLECT_FIX_HINT)
+               + "；".join(problems) + "。" + hint)
     _safe_print(f"[CTP] 警告 {warning}")
     return warning
 

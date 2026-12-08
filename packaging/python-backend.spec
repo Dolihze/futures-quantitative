@@ -15,9 +15,11 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 # SPECPATH 是本 spec 所在目录（packaging/），项目根在上一级
 ROOT = Path(SPECPATH).resolve().parent
 
-# vendor 版 vnpy_ctp（CTP API 6.7.13 P1，穿透式采集库不再依赖 wmic）：backend/vendor/vnpy_ctp/
+# vendor 版 vnpy_ctp（CTP API 6.7.10 CP，官方看穿式监管评测版本）：backend/vendor/vnpy_ctp/
 # 放到 sys.path 最前，collect_all('vnpy_ctp') 和后面的 Analysis 都会优先收集这一份，而不是 pip 装的 6.7.11.x。
 # 目录里没有对应的 pyd / dll 时不启用，打包回退为系统安装版，不会因为缺文件让整个打包失败。
+# 另外收集 wmic 兼容垫片（backend/vendor/wmic_shim/wmic.exe）：6.7.10 CP 的采集库只会调 wmic，
+# 系统没有 wmic 时登录前由 backend/core/wmic_shim.py 把它加进本进程 PATH。
 VENDOR = ROOT / 'backend' / 'vendor'
 _pyd = f'vnctptd.cp{sys.version_info.major}{sys.version_info.minor}-win_amd64.pyd'
 USE_VENDOR_CTP = (VENDOR / 'vnpy_ctp' / 'api' / _pyd).exists() and (VENDOR / 'vnpy_ctp' / 'api' / 'thosttraderapi_se.dll').exists()
@@ -28,6 +30,13 @@ else:
     print('[spec] 未找到 vendor 版 vnpy_ctp，使用系统安装版')
 
 datas = [(str(ROOT / 'data'), 'data')]
+# wmic 兼容垫片：打进 _internal/wmic_shim/，运行时由 backend/core/wmic_shim.py 查找
+_SHIM = ROOT / 'backend' / 'vendor' / 'wmic_shim' / 'wmic.exe'
+if _SHIM.exists():
+    datas += [(str(_SHIM), 'wmic_shim')]
+    print(f'[spec] 收集 wmic 垫片：{_SHIM}')
+else:
+    print('[spec] 未找到 wmic 垫片，打包后无 wmic 的机器上序列号会采集为空')
 binaries = []
 hiddenimports = ['vnpy.trader.engine', 'vnpy.trader.setting', 'vnpy.trader.event']
 hiddenimports += collect_submodules('talib')
