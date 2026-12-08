@@ -119,6 +119,23 @@
   overflow-y: auto;
 }
 
+/* 分页条：放在 .db-panel 色块外面（紧跟其后），右对齐，固定高度不参与伸缩（与策略回测首页 .strategy-pager 一致） */
+.db-pager {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  padding-top: 12px;
+}
+
+/* 面板后面紧跟分页条时，面板自己不留下边距（间距由分页条的 padding-top 提供） */
+.db-panel:has(+ .db-pager) {
+  margin-bottom: 0;
+}
+
+.db-pager + .db-panel.warn {
+  margin-top: 14px;
+}
+
 .db-content > .db-panel:not(.warn) .db-empty {
   display: flex;
   flex: 1;

@@ -81,7 +81,7 @@
           <span class="c-op">操作</span>
         </div>
 
-        <template v-for="p in productRows" :key="p.key">
+        <template v-for="p in pagedProductRows" :key="p.key">
           <div class="db-row lhb-row db-row-item db-row-product" :class="{ open: expandedKey === p.key }" @click="toggle(p)">
             <span class="c-symbol">
               <i class="arrow">{{ expandedKey === p.key ? '▾' : '▸' }}</i>
@@ -116,6 +116,17 @@
         </template>
       </div>
     </div>
+    <div class="db-pager">
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="PAGE_SIZES"
+        :total="productRows.length"
+        layout="total, prev, pager, next, sizes"
+        background
+        size="small"
+      />
+    </div>
 
   </div>
 </template>
@@ -128,6 +139,7 @@ import {
   uploadLhbSeatFile, getLhbSeatSummary, getLhbSeatContracts, deleteLhbSeatProduct
 } from '@/api/lhb'
 import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
+import { usePager, PAGE_SIZES } from '@/utils/usePager'
 
 const emit = defineEmits(['changed'])
 
@@ -147,6 +159,8 @@ const productRows = computed(() => products.value.map((p) => ({
   key: `${p.product}|${p.exchange}`,
   label: PRODUCT_NAMES[p.product.toLowerCase()] || ''
 })))
+
+const { page, pageSize, paged: pagedProductRows } = usePager(productRows)
 
 const formatSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 const firstLine = (s) => String(s || '').split('\n')[0]

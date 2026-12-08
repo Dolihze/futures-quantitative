@@ -117,7 +117,7 @@
               <span class="c-op">操作</span>
             </div>
             <div
-              v-for="f in reviewFiles"
+              v-for="f in pagedReviewFiles"
               :key="f.name"
               class="db-row db-row-item review-row"
               :class="{ selected: selectedReview.includes(f.name) }"
@@ -145,6 +145,17 @@
               </span>
             </div>
           </div>
+        </div>
+        <div class="db-pager">
+          <el-pagination
+            v-model:current-page="reviewPage"
+            v-model:page-size="reviewPageSize"
+            :page-sizes="PAGE_SIZES"
+            :total="reviewFiles.length"
+            layout="total, prev, pager, next, sizes"
+            background
+            size="small"
+          />
         </div>
       </div>
 
@@ -356,7 +367,7 @@
             <span class="c-op">操作</span>
           </div>
 
-          <template v-for="g in productGroups" :key="g.code">
+          <template v-for="g in pagedProductGroups" :key="g.code">
             <!-- 一级：品种 -->
             <div class="db-row db-row-item db-row-product" :class="{ open: expandedProducts.includes(g.code) }" @click="toggleProduct(g.code)">
               <span class="c-symbol">
@@ -422,6 +433,17 @@
           </template>
         </div>
       </div>
+      <div class="db-pager">
+        <el-pagination
+          v-model:current-page="marketPage"
+          v-model:page-size="marketPageSize"
+          :page-sizes="PAGE_SIZES"
+          :total="productGroups.length"
+          layout="total, prev, pager, next, sizes"
+          background
+          size="small"
+        />
+      </div>
 
       <!-- 无法识别的文件 -->
       <div v-if="unrecognized.length" class="db-panel warn">
@@ -459,6 +481,7 @@ import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 import { useDepthImportStore } from '@/stores/depthImport'
 import BackupPanel from './BackupPanel.vue'
 import LhbPanel from './LhbPanel.vue'
+import { usePager, PAGE_SIZES } from '@/utils/usePager'
 
 const route = useRoute()
 // 当前 Tab：trades = 交易记录，market = 历史行情，lhb = 龙虎榜，backup = 数据备份与迁移（可用 ?tab=market / ?tab=lhb / ?tab=backup 直达）
@@ -522,6 +545,9 @@ const productGroups = computed(() => {
   out.sort((a, b) => a.code.localeCompare(b.code))
   return out
 })
+
+// 分页：以「品种」一级行为单位（展开的合约 / 文件跟随所属品种）
+const { page: marketPage, pageSize: marketPageSize, paged: pagedProductGroups } = usePager(productGroups)
 
 const toggleProduct = (code) => {
   const i = expandedProducts.value.indexOf(code)
@@ -945,8 +971,10 @@ const selectedReview = ref([])        // 已勾选的文件名
 const reviewDeleting = ref(false)
 // 只统计当前列表里还存在的文件（刷新后被删掉的不算）
 const selectedReviewNames = computed(() => selectedReview.value.filter((n) => reviewFiles.value.some((f) => f.name === n)))
-const reviewAllChecked = computed(() => reviewFiles.value.length > 0 && selectedReviewNames.value.length === reviewFiles.value.length)
-const reviewIndeterminate = computed(() => selectedReviewNames.value.length > 0 && !reviewAllChecked.value)
+// 分页：表头全选只作用于当前页；跨页勾选的项保留，批量删除作用于全部已勾选
+const { page: reviewPage, pageSize: reviewPageSize, paged: pagedReviewFiles } = usePager(reviewFiles)
+const reviewAllChecked = computed(() => pagedReviewFiles.value.length > 0 && pagedReviewFiles.value.every((f) => selectedReview.value.includes(f.name)))
+const reviewIndeterminate = computed(() => pagedReviewFiles.value.some((f) => selectedReview.value.includes(f.name)) && !reviewAllChecked.value)
 
 function toggleReviewSelect(name) {
   if (reviewDeleting.value) return
@@ -956,7 +984,10 @@ function toggleReviewSelect(name) {
 }
 
 function toggleAllReview(checked) {
-  selectedReview.value = checked ? reviewFiles.value.map((f) => f.name) : []
+  const pageNames = pagedReviewFiles.value.map((f) => f.name)
+  selectedReview.value = checked
+    ? [...new Set([...selectedReview.value, ...pageNames])]
+    : selectedReview.value.filter((n) => !pageNames.includes(n))
 }
 
 // 按交易日由新到旧排序：取每个文件里最晚的交易日；没有交易日的（解析失败）排最后，同日按文件名倒序

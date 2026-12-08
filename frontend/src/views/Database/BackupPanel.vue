@@ -191,7 +191,7 @@
           <span class="c-op">操作</span>
         </div>
 
-        <template v-for="r in records" :key="r.id">
+        <template v-for="r in pagedRecords" :key="r.id">
           <div class="db-row db-row-item bk-record-row" :class="{ selected: selectedRecords.includes(r.id), open: expandedRecord === r.id }"
                @click="toggleRecordExpand(r.id)">
             <span class="c-check" @click.stop>
@@ -238,6 +238,17 @@
         </template>
       </div>
     </div>
+    <div class="db-pager">
+      <el-pagination
+        v-model:current-page="recordPage"
+        v-model:page-size="recordPageSize"
+        :page-sizes="PAGE_SIZES"
+        :total="records.length"
+        layout="total, prev, pager, next, sizes"
+        background
+        size="small"
+      />
+    </div>
   </div>
 </template>
 
@@ -246,6 +257,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { notify } from '@/utils/notify'
 import { saveUrlAs } from '@/utils/saveFile'
+import { usePager, PAGE_SIZES } from '@/utils/usePager'
 import {
   getBackupEstimate, startBackupExport, getBackupTask,
   inspectBackup, startBackupImport, cancelBackupUpload, getImportRecords, deleteImportRecords
@@ -275,8 +287,10 @@ const recordDeleting = ref(false)
 
 const recordOkCount = computed(() => records.value.filter((r) => r.status === 'done').length)
 const recordErrCount = computed(() => records.value.length - recordOkCount.value)
-const recordsAllChecked = computed(() => records.value.length > 0 && selectedRecords.value.length === records.value.length)
-const recordsIndeterminate = computed(() => selectedRecords.value.length > 0 && !recordsAllChecked.value)
+// 分页：表头全选只作用于当前页；跨页勾选的项保留，批量删除作用于全部已勾选
+const { page: recordPage, pageSize: recordPageSize, paged: pagedRecords } = usePager(records)
+const recordsAllChecked = computed(() => pagedRecords.value.length > 0 && pagedRecords.value.every((r) => selectedRecords.value.includes(r.id)))
+const recordsIndeterminate = computed(() => pagedRecords.value.some((r) => selectedRecords.value.includes(r.id)) && !recordsAllChecked.value)
 
 const loadRecords = async () => {
   recordsLoading.value = true
@@ -303,7 +317,10 @@ const toggleRecordSelect = (id) => {
   else selectedRecords.value.push(id)
 }
 const toggleAllRecords = (checked) => {
-  selectedRecords.value = checked ? records.value.map((r) => r.id) : []
+  const pageIds = pagedRecords.value.map((r) => r.id)
+  selectedRecords.value = checked
+    ? [...new Set([...selectedRecords.value, ...pageIds])]
+    : selectedRecords.value.filter((id) => !pageIds.includes(id))
 }
 
 const deleteRecords = async (ids, confirmText) => {
