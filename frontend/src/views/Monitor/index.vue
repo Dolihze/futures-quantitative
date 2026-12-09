@@ -126,8 +126,14 @@
           <el-alert v-if="running" type="info" :closable="false" show-icon class="dialog-alert"
                     title="跟单运行中，配置只读。停止跟单后可修改。" />
 
-          <!-- 反向跟单 -->
+          <!-- 跟单（策略 id 沿用 reverse；方向由 follow_mode 决定） -->
           <el-form v-if="configId === 'reverse'" label-position="top" size="small" @submit.prevent>
+            <el-form-item label="跟单方向" class="inline-field">
+              <el-select v-model="cfg.strategies.reverse.follow_mode" :disabled="running">
+                <el-option label="反向跟单" value="reverse" />
+                <el-option label="正向跟单" value="forward" />
+              </el-select>
+            </el-form-item>
             <el-form-item label="手数模式" class="inline-field">
               <el-select v-model="cfg.strategies.reverse.size_mode" :disabled="running">
                 <el-option label="固定倍数" value="multiple" />
@@ -142,7 +148,13 @@
               <el-input-number v-model="cfg.strategies.reverse.fixed_volume" :min="1" :max="10000" :step="1" :precision="0"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
-            <el-form-item label="开仓偏移（跳）" class="inline-field">
+            <el-form-item label="下单方式" class="inline-field">
+              <el-select v-model="cfg.strategies.reverse.order_type" :disabled="running">
+                <el-option label="市价下单" value="market" />
+                <el-option label="限价下单" value="limit" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="cfg.strategies.reverse.order_type !== 'market'" label="开仓偏移（跳）" class="inline-field">
               <el-input-number v-model="cfg.strategies.reverse.price_offset_ticks" :min="0" :max="100" :step="1" :precision="0"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
@@ -450,14 +462,14 @@ const startReady = computed(() => !!status.value?.data_ready)
 //          3) 在上方配置弹窗里加一个 <el-form v-else-if="configId === '新策略 id'"> 表单。
 const STRATEGY_DEFS = [
   {
-    id: 'reverse', label: '反向跟单',
-    desc: '被监控账号开多，我开空；开空，我开多；对方平仓，我反向平仓。'
+    id: 'reverse', label: '条件跟单',
+    desc: '按所选方向跟随被监控账号：反向跟单（对方开多我开空，对方平仓我反向平仓）或正向跟单（与对方同向）。'
   }
 ]
 const defaultStrategies = () => ({
   reverse: {
-    enabled: true, size_mode: 'multiple', multiplier: 1, fixed_volume: 1,
-    price_offset_ticks: 2, symbol_whitelist: []
+    enabled: true, follow_mode: 'reverse', size_mode: 'multiple', multiplier: 1, fixed_volume: 1,
+    order_type: 'limit', price_offset_ticks: 2, symbol_whitelist: []
   }
 })
 const cfg = reactive({ strategies: defaultStrategies() })
@@ -589,8 +601,8 @@ const money = (v) => (v === null || v === undefined ? '-' : Number(v).toLocaleSt
 const num = (v) => (v === null || v === undefined ? '-' : Number(v).toFixed(2))
 // 顶部卡片的今日跟单笔数 / 胜率（我方跟单记录）：由后端直接从数据库按【交易日】统计（status.today），
 // 交易日 = 昨晚夜盘 + 今天日盘（起点是上一个交易日 20:00，已考虑周末 / 节假日），不依赖页面上最多 500 条的记录列表。
-//  - orders：成功成交的单子（已成交 / 部分成交）；已跳过 / 已撤单 / 已拒绝 / 失败 / 仅已委托未成交的都不算
-//  - closed / wins：已算出平仓盈亏的平仓单数 / 其中盈利（> 0）的数；开仓单没有已实现盈亏，不参与
+//  - orders：成功成交的【开仓】单（已成交 / 部分成交）；平仓单不算笔数，已跳过 / 已撤单 / 已拒绝 / 失败 / 仅已委托未成交的也不算
+//  - closed / wins：已算出平仓盈亏的平仓单数 / 其中盈利（> 0）的数；开仓单没有已实现盈亏，不参与（开仓计笔数，平仓计胜率）
 const todayStats = computed(() => {
   const t = status.value?.today
   if (!t) return { orders: '-', winRate: '-', winTitle: '' }

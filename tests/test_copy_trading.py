@@ -294,7 +294,7 @@ def test_validate_strategies_format():
     assert ct.validate_config({"strategies": "x"})[1]
     assert ct.validate_config({"strategies": {"reverse": "yes"}})[1]
     assert ct.validate_config({"strategies": {"reverse": {"enabled": "yes"}}})[1]
-    assert "反向跟单" in ct.validate_config({"strategies": {"reverse": {"multiplier": 0}}})[1]   # 报错带上是哪个策略
+    assert "条件跟单" in ct.validate_config({"strategies": {"reverse": {"multiplier": 0}}})[1]   # 报错带上是哪个策略
     cfg, err = ct.validate_config({"strategies": {"unknown": {"enabled": True}}})
     assert not err and set(cfg["strategies"]) == {"reverse"}        # 未知策略丢弃，缺省补默认
 
@@ -428,6 +428,52 @@ def test_open_offset_ticks_configurable_and_uses_pricetick(fake):
     e = make_engine(fake, price_offset_ticks=3)
     feed(e, offset="开", direction="多", volume=1, price=7187.4)
     assert fake.sent == [("rb2610.SHFE", "open_short", 7188.0, 1)]
+    e.stop()
+
+
+def test_forward_action_mapping():
+    assert ct.FORWARD_ACTION == {a: a for a in ("open_long", "open_short", "close_long", "close_short")}
+
+
+def test_follow_mode_validation_and_default():
+    assert rev_of(ct.validate_config({})[0])["follow_mode"] == "reverse"          # 默认反向，兼容旧配置
+    assert rev_of(ct.validate_config(rev_cfg(follow_mode="forward"))[0])["follow_mode"] == "forward"
+    assert ct.validate_config(rev_cfg(follow_mode="bad"))[1]
+
+
+def test_forward_open_follows_same_direction_with_same_offset_rule(fake):
+    e = make_engine(fake, follow_mode="forward")
+    feed(e, tid="F1", offset="开", direction="多", volume=2, price=4000.0)
+    feed(e, tid="F2", offset="开", direction="空", volume=1, price=4000.0)
+    # 对方开多 -> 我开多（成交价下方 2 跳）；对方开空 -> 我开空（成交价上方 2 跳）
+    assert fake.sent == [("rb2610.SHFE", "open_long", 3998.0, 2), ("rb2610.SHFE", "open_short", 4002.0, 1)]
+    assert all(r["message"].startswith(ct.FORWARD_TAG) for r in e.get_records())
+    e.stop()
+
+
+def test_forward_close_follows_same_direction(fake):
+    fake.positions[("rb2610.SHFE", "多")] = (2, 0)
+    e = make_engine(fake, follow_mode="forward")
+    feed(e, tid="F1", offset="平", direction="空", volume=2)     # 对方卖出平多 -> 我也卖出平多
+    assert fake.sent == [("rb2610.SHFE", "close_long", 3500.0, 2)]
+    e.stop()
+
+
+def test_forward_market_open_uses_market_price(fake):
+    e = make_engine(fake, follow_mode="forward", order_type="market")
+    feed(e, tid="F1", offset="开", direction="多", volume=1, price=4000.0)
+    assert fake.sent == [("rb2610.SHFE", "open_long", 3500.0, 1)]       # 价格来自 follow_price（FakeCtp 固定 3500）
+    e.stop()
+
+
+def test_forward_source_close_cancels_my_unfilled_open_order(fake):
+    """正向：对方开多 -> 我挂开多没成交；对方平多 -> 撤我那笔开多。"""
+    ids = install_pending_send(fake)
+    e = make_engine(fake, follow_mode="forward")
+    feed(e, tid="O1", offset="开", direction="多", volume=1)
+    assert fake.sent[0][1] == "open_long"
+    feed(e, tid="C1", offset="平", direction="空", volume=1)
+    assert fake.cancelled == ids
     e.stop()
 
 

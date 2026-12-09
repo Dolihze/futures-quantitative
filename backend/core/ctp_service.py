@@ -1021,18 +1021,20 @@ def monitor_snapshot():
 def _today_trading_stats(s):
     """会话今日的下单笔数与平仓胜率（监控页「监控账号」模块展示的是被监控账号自己的数据）。
 
-    orders：今日的委托笔数（含已成交 / 已撤销 / 已拒绝）；
+    orders：今日有成交的【开仓委托】笔数（平仓不算；撤单 / 拒绝 / 未成交的委托没有成交，也不算）。开仓用来计笔数，平仓用来计胜率；
     closed / wins：今日平仓成交里，能按先进先出配对算出盈亏的笔数 / 其中盈利（> 0）的笔数。
     算不出盈亏的（平的是昨仓、没有今日开仓价）不参与胜率，胜率没有可统计的样本时由前端显示 -。
     登录后会回放当日历史委托 / 成交（见 history_ready），回放完成前数字可能偏小。"""
+    from vnpy.trader.constant import Offset
     try:
-        orders = s.engine.get_all_orders()
         trades = s.engine.get_all_trades()
         pnls = _close_pnls(s, trades)
     except Exception:  # noqa: BLE001  会话正在关闭等：不影响账号快照
         return {"orders": 0, "closed": 0, "wins": 0}
+    # 一笔委托可能拆成多笔成交回报：按委托号去重，数「有成交的开仓委托」
+    opens = len({t.vt_orderid for t in trades if t.offset == Offset.OPEN})
     values = [v for v in pnls.values() if v is not None]
-    return {"orders": len(orders), "closed": len(values), "wins": sum(1 for v in values if v > 0)}
+    return {"orders": opens, "closed": len(values), "wins": sum(1 for v in values if v > 0)}
 
 
 def monitor_balance():

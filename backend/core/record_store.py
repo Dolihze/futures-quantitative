@@ -208,15 +208,16 @@ def query(page=1, page_size=20, start=None, end=None, status=None, keyword=None,
 def stats_since(since_ts, broker=None, username=None):
     """从 since_ts（epoch 秒）起的统计，直接在库里聚合，不受界面内存列表的 500 条上限影响。
 
-    orders：成功成交的单子数（状态为「已成交」/「部分成交」；已跳过 / 已撤单 / 已拒绝 / 失败 / 仅已委托未成交的不算）；
-    closed：其中平仓单里已算出平仓盈亏的笔数；wins：这些里盈利（> 0）的笔数。
+    orders：成功成交的【开仓】单数（状态为「已成交」/「部分成交」；平仓单不算，已跳过 / 已撤单 / 已拒绝 / 失败 /
+            仅已委托未成交的也不算）。开仓用来计笔数，平仓用来计胜率；
+    closed：平仓单里已算出平仓盈亏的笔数；wins：这些里盈利（> 0）的笔数。
     传了 broker / username 只统计该交易账号的。失败返回全 0（只打印）。"""
     where, args = ["ts >= ?"], [float(since_ts)]
     if broker is not None and username is not None:
         where += ["broker = ?", "username = ?"]
         args += [broker, username]
     sql = ("SELECT"
-           " COALESCE(SUM(CASE WHEN status IN ('已成交', '部分成交') THEN 1 ELSE 0 END), 0),"
+           " COALESCE(SUM(CASE WHEN action LIKE 'open%' AND status IN ('已成交', '部分成交') THEN 1 ELSE 0 END), 0),"
            " COALESCE(SUM(CASE WHEN action LIKE 'close%' AND close_pnl IS NOT NULL THEN 1 ELSE 0 END), 0),"
            " COALESCE(SUM(CASE WHEN action LIKE 'close%' AND close_pnl > 0 THEN 1 ELSE 0 END), 0)"
            " FROM copy_records WHERE " + " AND ".join(where))

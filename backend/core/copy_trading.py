@@ -1,7 +1,9 @@
-"""量化监控：跟单引擎（多策略框架：目前只有反向跟单，可通过开关启停，以后可继续新增策略）。
+"""量化监控：跟单引擎（多策略框架：目前只有「跟单」一个策略，可通过开关启停，以后可继续新增策略）。
 
 策略开关见 config["strategies"]。
-下面的数据流与「反向规则」描述的是反向跟单策略。
+「跟单」策略内部用 follow_mode 选方向：reverse 反向跟单（默认）/ forward 正向跟单。
+下面的数据流与「反向规则」按反向跟单描述；正向跟单则我方动作与对方相同（对方开多 -> 我开多），
+限价偏移规则不变：我开空 = 成交价 + N 跳，我开多 = 成交价 - N 跳，见 FORWARD_ACTION / follow_open_price。
 
 数据流：被监控账号（ctp_service 的只读监控会话）产生成交回报 -> on_source_trade()
         -> 入队 -> 工作线程按配置过滤信号并计算手数 / 价格 -> 通过【主会话】发出限价委托
@@ -38,15 +40,25 @@ from backend.core import ctp_service, log_store, record_store, settings_store, d
 # 以后新增策略：
 #   1. 在 STRATEGIES 里登记 id / 名称 / 默认开关；2. 在 _strategy_defaults / _validate_strategy 里加该策略的默认值与校验；
 #   3. 在 CopyEngine._handle 里加该策略的信号处理分支。
-STRATEGY_REVERSE = "reverse"          # 反向跟单：对方开多 -> 我开空
+STRATEGY_REVERSE = "reverse"          # 跟单策略的 id（沿用旧 id 以兼容已保存的配置）；方向由 follow_mode 决定
 STRATEGIES = {
-    STRATEGY_REVERSE: {"label": "反向跟单", "default": True},      # 沿用旧版行为：默认开启，升级后不改变原有运行方式
+    STRATEGY_REVERSE: {"label": "条件跟单", "default": True},      # 沿用旧版行为：默认开启，升级后不改变原有运行方式
 }
+
+# 跟单方向
+FOLLOW_REVERSE = "reverse"  # 反向跟单：对方开多 -> 我开空
+FOLLOW_FORWARD = "forward"  # 正向跟单：对方开多 -> 我开多
+FOLLOW_MODES = (FOLLOW_REVERSE, FOLLOW_FORWARD)
 
 # 手数模式
 SIZE_MULTIPLE = "multiple"  # 固定倍数：源手数 × multiplier
 SIZE_FIXED = "fixed"     # 固定手数：每笔成交固定跟 fixed_volume 手
 SIZE_MODES = (SIZE_MULTIPLE, SIZE_FIXED)
+
+# 开仓下单方式
+ORDER_LIMIT = "limit"       # 限价下单：对方成交价 ± price_offset_ticks 跳
+ORDER_MARKET = "market"     # 市价下单：直接市价（涨跌停价模拟）开仓，不用偏移
+ORDER_TYPES = (ORDER_LIMIT, ORDER_MARKET)
 
 # 跟单记录状态
 ST_SUBMITTED = "已委托"
@@ -59,16 +71,20 @@ ST_FAILED = "失败"
 
 # 跟单记录「说明」里的策略前缀：多个策略共用同一张记录表，靠它分清是哪个策略写的
 REVERSE_TAG = "[反向跟单]"
+FORWARD_TAG = "[正向跟单]"
+_FOLLOW_TAGS = {FOLLOW_REVERSE: REVERSE_TAG, FOLLOW_FORWARD: FORWARD_TAG}
 
 MAX_RECORDS = 500
 MAX_LOGS = 300
 
-# 反向跟单策略自己的参数
+# 跟单策略自己的参数
 REVERSE_DEFAULTS = {
+    "follow_mode": FOLLOW_REVERSE,  # 跟单方向：reverse 反向 / forward 正向
     "size_mode": SIZE_MULTIPLE,
     "multiplier": 1.0,          # multiple 模式的倍数
     "fixed_volume": 1,          # fixed 模式的每笔手数
-    "price_offset_ticks": 2,    # 开仓限价相对对方成交价的偏移跳数（反向跟单：我开空 +N 跳，我开多 -N 跳）；
+    "order_type": ORDER_LIMIT,  # 开仓下单方式：limit 限价（按偏移跳数）/ market 市价（不用偏移）
+    "price_offset_ticks": 2,    # 开仓限价相对对方成交价的偏移跳数（我开空 +N 跳，我开多 -N 跳，两种方向一致）；仅限价下单用；
                                 # 平仓固定用市价，见 CLOSE_PRICE_MODE
     "symbol_whitelist": [],     # 品种白名单（合约代码前缀字母，如 ["rb", "ag"]），空 = 全部
 }
@@ -129,7 +145,7 @@ def normalize_whitelist(wl):
 
 
 def _validate_reverse(raw):
-    """校验反向跟单自己的参数。返回规整后的 dict；不合法抛 ValueError。"""
+    """校验跟单策略自己的参数。返回规整后的 dict；不合法抛 ValueError。"""
     d = dict(REVERSE_DEFAULTS)
 
     def num(key, lo=0.0, hi=None, allow_zero=True):
@@ -142,6 +158,10 @@ def _validate_reverse(raw):
             raise ValueError(f"{key} 超出允许范围")
         return v
 
+    follow_mode = str(raw.get("follow_mode", d["follow_mode"]))
+    if follow_mode not in FOLLOW_MODES:
+        raise ValueError("跟单方向不正确")
+    d["follow_mode"] = follow_mode
     mode = str(raw.get("size_mode", d["size_mode"]))
     if mode not in SIZE_MODES:
         raise ValueError("手数模式不正确")
@@ -151,6 +171,10 @@ def _validate_reverse(raw):
     if fv != int(fv):
         raise ValueError("固定手数必须是整数")
     d["fixed_volume"] = int(fv)
+    order_type = str(raw.get("order_type", d["order_type"]))
+    if order_type not in ORDER_TYPES:
+        raise ValueError("下单方式不正确")
+    d["order_type"] = order_type
     ticks = num("price_offset_ticks", PRICE_OFFSET_TICKS_MIN, PRICE_OFFSET_TICKS_MAX)
     if ticks != int(ticks):
         raise ValueError("偏移跳数必须是整数")
@@ -352,9 +376,25 @@ REVERSE_ACTION = {
     "close_short": "close_long",     # 对方买入平空 -> 我卖出平多
 }
 
+# 正向跟单：对方的动作 -> 我方的动作（与对方相同）
+FORWARD_ACTION = {
+    "open_long": "open_long",
+    "open_short": "open_short",
+    "close_long": "close_long",      # 对方卖出平多 -> 我也卖出平多
+    "close_short": "close_short",    # 对方买入平空 -> 我也买入平空
+}
+
+FOLLOW_ACTION = {FOLLOW_REVERSE: REVERSE_ACTION, FOLLOW_FORWARD: FORWARD_ACTION}
+
 
 def reverse_open_price(src_action, src_price, pricetick, offset_ticks):
     """反向开仓限价：对方开多 -> 我开空，价格 = 成交价 + N 跳；对方开空 -> 我开多，价格 = 成交价 - N 跳。
+    结果规整到最小变动价位。返回 (price, error)。"""
+    return follow_open_price(REVERSE_ACTION[src_action], src_price, pricetick, offset_ticks)
+
+
+def follow_open_price(my_action, src_price, pricetick, offset_ticks):
+    """开仓限价（正反向通用，只看我方动作）：我开空 -> 成交价 + N 跳（卖得更高）；我开多 -> 成交价 - N 跳（买得更低）。
     结果规整到最小变动价位。返回 (price, error)。"""
     try:
         src_price = float(src_price)
@@ -363,7 +403,7 @@ def reverse_open_price(src_action, src_price, pricetick, offset_ticks):
         return None, "对方成交价或合约最小变动价位无效"
     if not math.isfinite(src_price) or src_price <= 0 or not math.isfinite(tick) or tick <= 0:
         return None, "对方成交价或合约最小变动价位无效"
-    sign = 1 if src_action == "open_long" else -1
+    sign = 1 if my_action == "open_short" else -1
     n = round(src_price / tick) + sign * int(offset_ticks)
     s = f"{tick:.10f}".rstrip("0").rstrip(".")
     decimals = len(s.split(".")[1]) if "." in s else 0
@@ -772,7 +812,7 @@ class CopyEngine:
                 self._q.task_done()     # 标记「这个信号已处理完」：测试用 _q.join() 等真正处理完，而不是猜一个时间
 
     def _skip(self, sig, action, message, status=ST_SKIPPED, volume=0, price=None, level="warn", tag=""):
-        """tag：记录说明的策略前缀（反向跟单传 REVERSE_TAG）；不传表示不属于任何一个策略（如无法识别的开平标志）。"""
+        """tag：记录说明的策略前缀（跟单传 REVERSE_TAG / FORWARD_TAG）；不传表示不属于任何一个策略（如无法识别的开平标志）。"""
         rec = self._new_record(
             symbol=sig["symbol"], src_action=f"{sig['offset']}{sig['direction']}",
             src_volume=sig["volume"], src_price=sig["price"], action=action or "",
@@ -794,7 +834,8 @@ class CopyEngine:
             return
 
         if paused:
-            self._skip(sig, REVERSE_ACTION[src_action], f"跟单已暂停（{paused}），信号丢弃")
+            fm = strategies[STRATEGY_REVERSE].get("follow_mode", FOLLOW_REVERSE)
+            self._skip(sig, FOLLOW_ACTION[fm][src_action], f"跟单已暂停（{paused}），信号丢弃")
             return
 
         # 每个策略只拿到自己的那份配置
@@ -802,15 +843,20 @@ class CopyEngine:
             self._handle_reverse(sig, src_action, strategies[STRATEGY_REVERSE])
 
     def _handle_reverse(self, sig, src_action, cfg):
-        """反向跟单策略：与对方做相反的操作。cfg 是反向跟单【自己的】那份配置。"""
-        action = REVERSE_ACTION[src_action]      # 反向跟单：我方动作与对方相反
-        is_open = action.startswith("open")      # 反向后开平属性不变：对方开仓 -> 我开仓
+        """跟单策略：按 cfg["follow_mode"] 与对方做相反（反向）或相同（正向）的操作。
+        cfg 是跟单策略【自己的】那份配置。（函数名沿用旧名。）"""
+        follow_mode = cfg.get("follow_mode", FOLLOW_REVERSE)
+        tag = _FOLLOW_TAGS[follow_mode]
+        action = FOLLOW_ACTION[follow_mode][src_action]   # 反向：与对方相反；正向：与对方相同
+        is_open = action.startswith("open")      # 开平属性不变：对方开仓 -> 我开仓
 
         # ---- 对方平仓：先撤掉我方为这个仓位挂着、还没成交的开仓单 ----
-        # 对方平多 -> 我之前挂的是 open_short；对方平空 -> open_long。
+        # 反向：对方平多 -> 我之前挂的是 open_short；对方平空 -> open_long。
+        # 正向：对方平多 -> 我之前挂的是 open_long；对方平空 -> open_short。
         # 放在白名单 / 合约等检查之前：撤单只会减少风险，不该被这些过滤条件挡住
         if not is_open:
-            open_action = "open_short" if src_action == "close_long" else "open_long"
+            src_open = "open_long" if src_action == "close_long" else "open_short"   # 对方当初的开仓动作
+            open_action = FOLLOW_ACTION[follow_mode][src_open]
             cancelled_recs = self._cancel_pending_opens(sig, open_action)
             if cancelled_recs:
                 self._wait_orders_done(cancelled_recs)   # 撤单异步，等结果出来再算持仓，避免按旧持仓平仓
@@ -823,18 +869,18 @@ class CopyEngine:
             delay = time.time() - ref_ts
             if delay > SIGNAL_MAX_AGE:
                 self._skip(sig, action, f"信号延迟 {delay:.1f}s 超过有效期 {SIGNAL_MAX_AGE:g}s，已丢弃",
-                           tag=REVERSE_TAG)
+                           tag=tag)
                 return
 
         # ---- 白名单 ----
         if cfg["symbol_whitelist"] and _product_of(sig["symbol"]) not in cfg["symbol_whitelist"]:
-            self._skip(sig, action, "不在品种白名单内", tag=REVERSE_TAG)
+            self._skip(sig, action, "不在品种白名单内", tag=tag)
             return
 
         # ---- 合约 ----
         contract = ctp_service.my_contract(sig["vt_symbol"])
         if not contract:
-            self._skip(sig, action, "当前交易账号查不到该合约（未就绪或不可交易）", tag=REVERSE_TAG)
+            self._skip(sig, action, "当前交易账号查不到该合约（未就绪或不可交易）", tag=tag)
             return
 
         # ---- 手数 ----
@@ -852,36 +898,40 @@ class CopyEngine:
             avail = ctp_service.my_available_close(vt, side)
             held = ctp_service.my_position_volume(vt, side)
             if held <= 0:
-                self._skip(sig, action, f"我方没有该合约的{side}单可平（{note}）", tag=REVERSE_TAG)
+                self._skip(sig, action, f"我方没有该合约的{side}单可平（{note}）", tag=tag)
                 return
             if vol > avail:
                 note += f"；可平仅 {avail} 手，已下调"
                 vol = avail
             if vol <= 0:
-                self._skip(sig, action, f"可平手数为 0（持仓 {held} 手，可能已被挂单冻结）", tag=REVERSE_TAG)
+                self._skip(sig, action, f"可平手数为 0（持仓 {held} 手，可能已被挂单冻结）", tag=tag)
                 return
 
         if vol <= 0:
-            self._skip(sig, action, f"计算手数为 0，已跳过（{note}）；余量已累积到下次", tag=REVERSE_TAG)
+            self._skip(sig, action, f"计算手数为 0，已跳过（{note}）；余量已累积到下次", tag=tag)
             return
 
         # 合约的最小 / 最大手数
         if contract.max_volume and vol > contract.max_volume:
             vol = int(contract.max_volume)
         if vol < max(1, int(contract.min_volume or 1)):
-            self._skip(sig, action, f"低于合约最小手数（{note}）", tag=REVERSE_TAG)
+            self._skip(sig, action, f"低于合约最小手数（{note}）", tag=tag)
             return
 
-        # ---- 价格：开仓 = 对方成交价 ± N 跳（限价）；平仓固定市价 ----
-        if is_open:
-            price, perr = reverse_open_price(src_action, sig["price"], contract.pricetick,
-                                             cfg["price_offset_ticks"])
+        # ---- 价格：开仓 = 市价，或对方成交价 ± N 跳（限价）；平仓固定市价 ----
+        if is_open and cfg.get("order_type") == ORDER_MARKET:
+            price, perr = ctp_service.follow_price(vt, action, "market")
             if price is not None:
-                note += f"；对方成交 {sig['price']:g}，{'上' if src_action == 'open_long' else '下'}方 {cfg['price_offset_ticks']} 跳 → {price:g}"
+                note += f"；市价下单 → {price:g}"
+        elif is_open:
+            price, perr = follow_open_price(action, sig["price"], contract.pricetick,
+                                            cfg["price_offset_ticks"])
+            if price is not None:
+                note += f"；对方成交 {sig['price']:g}，{'上' if action == 'open_short' else '下'}方 {cfg['price_offset_ticks']} 跳 → {price:g}"
         else:
             price, perr = ctp_service.follow_price(vt, action, CLOSE_PRICE_MODE)
         if price is None:
-            self._skip(sig, action, f"取不到下单价格：{perr}", volume=vol, tag=REVERSE_TAG)
+            self._skip(sig, action, f"取不到下单价格：{perr}", volume=vol, tag=tag)
             return
 
         # ---- 真实下单（只走主会话）----
@@ -893,14 +943,14 @@ class CopyEngine:
             self._new_record(symbol=sig["symbol"], src_action=f"{sig['offset']}{sig['direction']}",
                              src_volume=sig["volume"], src_price=sig["price"], action=action,
                              volume=vol, price=price, status=ST_REJECTED if ids else ST_FAILED,
-                             message=f"{REVERSE_TAG} {res.get('message', '下单失败')}", vt_orderids=ids)
+                             message=f"{tag} {res.get('message', '下单失败')}", vt_orderids=ids)
             self.log(f"{sig['symbol']} {_ACTION_TEXT[action]} {vol} 手 @ {price:g} 失败：{res.get('message')}", "error")
             return
 
         rec = self._new_record(symbol=sig["symbol"], src_action=f"{sig['offset']}{sig['direction']}",
                                src_volume=sig["volume"], src_price=sig["price"], action=action,
                                volume=vol, price=price, status=ST_SUBMITTED,
-                               message=f"{REVERSE_TAG} {res.get('message', '')}（{note}）", vt_orderids=ids)
+                               message=f"{tag} {res.get('message', '')}（{note}）", vt_orderids=ids)
         self.log(f"{sig['symbol']} {_ACTION_TEXT[action]} {vol} 手 @ {price:g} 已委托", "info")
         # 开仓：限价单一直挂着，不按时间撤；只在两种情况撤——对方平仓（_cancel_pending_opens）、
         # 该品种当前交易时段收盘（_track 里按 session_close_at 撤）。
