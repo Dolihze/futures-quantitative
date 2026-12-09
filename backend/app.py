@@ -30,8 +30,8 @@ class _DepthRequest(Request):
     def max_content_length(self):
         if self.path == '/api/depth/upload':
             return depth_service.DEPTH_MAX_UPLOAD
-        if self.path == '/api/depth/upload-archive':
-            return depth_service.DEPTH_MAX_ARCHIVE_UPLOAD
+        if self.path == '/api/depth/upload-archive' or self.path.startswith('/api/depth/upload-archive/stage/'):
+            return depth_service.DEPTH_MAX_ARCHIVE_UPLOAD   # 分批上传时，每个请求只带一个压缩包
         if self.path == '/api/backup/inspect':      # 整体导出包（可能带行情）
             return backup_routes.MAX_BACKUP_UPLOAD
         if self.path == '/api/lhb-seat/upload':     # 龙虎榜 CSV（多年全品种可能几十 MB）
@@ -57,8 +57,8 @@ def _register_error_handlers(app):
     # 界面就只剩一句笼统的“xx失败”（比如后端是没重启的旧版本，缺少新接口时会返回 405）。
     @app.errorhandler(413)
     def too_large(_e):
-        if request.path == '/api/depth/upload-archive':
-            return jsonify({"success": False, "message": "压缩包过大，请上传 10GB 以内的文件"}), 413
+        if request.path == '/api/depth/upload-archive' or request.path.startswith('/api/depth/upload-archive/stage/'):
+            return jsonify({"success": False, "message": "单个压缩包过大，请控制在 10GB 以内"}), 413
         if request.path == '/api/lhb-seat/upload':
             return jsonify({"success": False, "message": "文件过大，请上传 200MB 以内的 CSV"}), 413
         return jsonify({"success": False, "message": "文件过大，请上传 20MB 以内的文件"}), 413

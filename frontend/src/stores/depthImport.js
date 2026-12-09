@@ -121,23 +121,28 @@ export const useDepthImportStore = defineStore('depthImport', () => {
   /**
    * 开始批量导入：上传压缩包，然后轮询后端任务。返回的 Promise 在任务结束后 resolve（出错也不 reject，
    * 错误写在 error 里），调用方不需要 try/catch；也可以不 await，离开页面不影响执行。
-   * @param {File} file
+   * @param {File | File[]} files 一个或多个压缩包（.zip / .rar）
    */
-  async function start(file) {
+  async function start(files) {
     if (busy.value) return
+    const fileList = Array.isArray(files) ? files : [files]
+    if (!fileList.length) return
     const list = [...products.value]
     busy.value = true
     resetRun()
-    fileName.value = file.name
+    fileName.value = fileList.length === 1 ? fileList[0].name : `${fileList[0].name} 等 ${fileList.length} 个压缩包`
     activeProducts.value = list
     let taskId = ''
     try {
-      const started = await uploadDepthArchive(file, list, overwrite.value, (p) => { uploadPercent.value = p })
+      const started = await uploadDepthArchive(fileList, list, overwrite.value, (p) => { uploadPercent.value = p })
       taskId = started.taskId
       activeProducts.value = started.products || list
       stage.value = 'import'
     } catch (e) {
-      error.value = errorText(e, '批量导入失败')
+      // 上传阶段没有响应 = 连接被中断（后端没起来 / 重启 / 磁盘写满等），比「无法连接后端」更贴切
+      error.value = e?.request && !e?.response
+        ? '上传过程中与后端的连接中断，请确认后端仍在运行、磁盘空间充足后重试'
+        : errorText(e, '批量导入失败')
       busy.value = false
       return
     }

@@ -95,19 +95,21 @@ def depth_upload():
 
 @bp.route('/api/depth/upload-archive', methods=['POST'])
 def depth_upload_archive():
-    """批量导入：上传全量行情压缩包（YYYYMM/YYYYMMDD/合约.zip），只导入指定品种（可多个）的所有合约。
+    """批量导入：上传一个或多个全量行情压缩包（.zip / .rar，内部结构 YYYYMM/YYYYMMDD/合约.zip），
+    只导入指定品种（可多个）的所有合约。
 
-    表单字段：file（.zip）、product（品种代码，如 fu；多个品种重复传该字段，也兼容逗号分隔）、
+    表单字段：file（压缩包，可重复传多个）、product（品种代码，如 fu；多个品种重复传该字段，也兼容逗号分隔）、
     overwrite（1 = 已存在的同名文件直接覆盖，否则跳过）。
     每份合约数据的解析和改名（合约名_YYYYMMDD.csv）与单文件导入完全一致。
     压缩包很大，导入在后台线程里跑：本接口保存完上传就返回 taskId，前端用
     GET /api/depth/archive-task?id= 轮询进度和最终结果。
     """
-    f = request.files.get('file')
-    if f is None or not f.filename:
+    files = [f for f in request.files.getlist('file') if f and f.filename]
+    if not files:
         raise bad_request("请选择要上传的压缩包")
-    if not f.filename.lower().endswith('.zip'):
-        raise bad_request("仅支持 .zip 压缩包")
+    for f in files:
+        if not archive.is_archive_name(f.filename):
+            raise bad_request(f"「{os.path.basename(f.filename.replace(chr(92), '/'))}」不是支持的格式，仅支持 .zip / .rar 压缩包")
     try:
         products = archive.normalize_products(request.form.getlist('product'))
     except archive.ArchiveError as e:
@@ -118,10 +120,77 @@ def depth_upload_archive():
     if archive.has_running_task():
         raise ApiError("已有一个批量导入正在进行，请等它完成后再导入", 409, busy=True)
 
+    saved = []   # [(临时文件路径, 原文件名)]；成功启动任务后由任务线程负责删除
+    try:
+        for f in files:
+            orig_name = os.path.basename(f.filename.replace('\\', '/'))
+            saved.append((archive.save_upload_to_temp(f), orig_name))
+        task_id = archive.start_task(saved, products, on_exists)
+    except BaseException:
+        for path, _ in saved:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        raise
+    names = [n for _, n in saved]
+    return jsonify({"success": True, "taskId": task_id, "products": products,
+                    "originalName": archive.display_name(names), "archiveNames": names})
+
+
+@bp.route('/api/depth/upload-archive/stage', methods=['POST'])
+def depth_archive_stage_new():
+    """分批上传第 1 步：新建上传会话，返回 stageId。几个压缩包合计可能几十 GB，超过单个请求的上限，
+    所以改成一个压缩包一个请求（POST /stage/<id>），全部传完再 POST /api/depth/upload-archive/start 启动导入。"""
+    if archive.has_running_task():
+        raise ApiError("已有一个批量导入正在进行，请等它完成后再导入", 409, busy=True)
+    return jsonify({"success": True, "stageId": archive.stage_new()})
+
+
+@bp.route('/api/depth/upload-archive/stage/<stage_id>', methods=['POST', 'DELETE'])
+def depth_archive_stage_file(stage_id):
+    """POST：上传一个压缩包（字段 file）到会话，同名覆盖；DELETE：取消会话并删除已传的临时文件。"""
+    if request.method == 'DELETE':
+        archive.stage_cancel(stage_id)
+        return jsonify({"success": True})
+    f = request.files.get('file')
+    if f is None or not f.filename:
+        raise bad_request("请选择要上传的压缩包")
+    if not archive.is_archive_name(f.filename):
+        raise bad_request(f"「{os.path.basename(f.filename.replace(chr(92), '/'))}」不是支持的格式，仅支持 .zip / .rar 压缩包")
     orig_name = os.path.basename(f.filename.replace('\\', '/'))
-    tmp_path = archive.save_upload_to_temp(f)
-    task_id = archive.start_task(tmp_path, products, on_exists, orig_name)   # 临时文件由任务线程负责删除
-    return jsonify({"success": True, "taskId": task_id, "products": products, "originalName": orig_name})
+    try:
+        names = archive.stage_add(stage_id, f, orig_name)
+    except KeyError:
+        raise ApiError("上传会话已失效（后端重启或超时），请重新开始导入", 410, expired=True)
+    return jsonify({"success": True, "name": orig_name, "archiveNames": names})
+
+
+@bp.route('/api/depth/upload-archive/start', methods=['POST'])
+def depth_archive_start():
+    """分批上传第 3 步：压缩包都传完后，JSON {stageId, product: [..], overwrite: bool} 启动后台导入，返回同 upload-archive。"""
+    body = request.get_json(silent=True) or {}
+    raw = body.get('product') or []
+    try:
+        products = archive.normalize_products([raw] if isinstance(raw, str) else [str(p) for p in raw])
+    except archive.ArchiveError as e:
+        raise bad_request(str(e))
+    if not products:
+        raise bad_request("请先选择品种")
+    if archive.has_running_task():
+        raise ApiError("已有一个批量导入正在进行，请等它完成后再导入", 409, busy=True)
+    files = archive.stage_take(str(body.get('stageId') or ''))
+    if not files:
+        raise ApiError("上传会话已失效或没有压缩包，请重新开始导入", 410, expired=True)
+    on_exists = 'overwrite' if body.get('overwrite') else 'skip'
+    try:
+        task_id = archive.start_task(files, products, on_exists)   # 临时文件由任务线程负责删除
+    except BaseException:
+        archive._drop_files(files)
+        raise
+    names = [n for _, n in files]
+    return jsonify({"success": True, "taskId": task_id, "products": products,
+                    "originalName": archive.display_name(names), "archiveNames": names})
 
 
 @bp.route('/api/depth/archive-task')
@@ -141,7 +210,8 @@ def depth_archive_task():
         result = {**result, "success": True, "originalName": task['originalName']}
     return jsonify({
         "success": True, "taskId": task['id'], "status": task['status'], "products": task['products'],
-        "originalName": task['originalName'], "done": task['done'], "total": task['total'],
+        "originalName": task['originalName'], "archiveNames": task.get('archiveNames') or [task['originalName']],
+        "done": task['done'], "total": task['total'],
         "current": task['current'], "message": task['message'], "result": result,
     })
 

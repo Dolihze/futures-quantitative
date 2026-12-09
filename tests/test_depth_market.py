@@ -615,8 +615,13 @@ class _Resp:
 
 
 def _upload_archive(content, product, overwrite=False, name="all.zip"):
+    """content 可以是单个压缩包的字节，也可以是 [(字节, 文件名), ...] 一次传多个压缩包。"""
     import time
-    data = {"file": (io.BytesIO(content), name), "product": product}
+    if isinstance(content, list):
+        files = [(io.BytesIO(c), n) for c, n in content]
+    else:
+        files = [(io.BytesIO(content), name)]
+    data = {"file": files, "product": product}
     if overwrite:
         data["overwrite"] = "1"
     r = client.post("/api/depth/upload-archive", data=data, content_type="multipart/form-data")
@@ -1682,6 +1687,258 @@ def test_archive_zip_slip_ignored():
     # 含 .. 的成员被忽略，因此视为没有找到数据
     assert r.status_code == 400
     assert _data_files() == []
+
+
+# ---------------------------------------------------------------------------
+# 批量导入：.rar 压缩包 + 一次导入多个压缩包
+# ---------------------------------------------------------------------------
+def _rar5_store(files):
+    """手工拼一个最小的 RAR5（store 模式，无压缩）：测试环境没有 rar 打包工具，用它构造 .rar 夹具。
+    files: [(压缩包内路径, 字节), ...]。块结构：CRC32 | 头大小(vint) | 头内容；文件块后紧跟数据区。"""
+    import struct
+    import zlib
+
+    def vint(n):
+        out = bytearray()
+        while True:
+            b = n & 0x7f
+            n >>= 7
+            out.append(b | 0x80 if n else b)
+            if not n:
+                return bytes(out)
+
+    def pack(body, data=b''):
+        hs = vint(len(body))
+        return struct.pack('<I', zlib.crc32(hs + body) & 0xffffffff) + hs + body + data
+
+    out = b'Rar!\x1a\x07\x01\x00' + pack(vint(1) + vint(0) + vint(0))             # 主头
+    for path, data in files:
+        nm = path.encode('utf-8')
+        body = (vint(2) + vint(0x02) + vint(len(data))                              # 文件头 / 带数据区 / 数据大小
+                + vint(0x04) + vint(len(data)) + vint(0)                            # 有 CRC / 原始大小 / 属性
+                + struct.pack('<I', zlib.crc32(data) & 0xffffffff)
+                + vint(0) + vint(0) + vint(len(nm)) + nm)                           # 压缩信息(store) / OS / 名称
+        out += pack(body, data)
+    return out + pack(vint(5) + vint(0) + vint(0))                                  # 结束块
+
+
+def test_archive_rar_import():
+    """.rar 最外层 + 里面和 zip 完全相同的结构（月 / 日 / 合约.zip）。夹具是存储模式，不依赖外部解压工具。"""
+    _clear_depth_files()
+    rar = _rar5_store([
+        ("202611/20261102/fu2611.zip", _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")),
+        ("202611/20261103/fu2611.zip", _inner_zip(_fu_csv("fu2611", "2026-11-03"), "fu2611.csv")),
+        ("202611/20261102/rb2610.zip", _inner_zip(_fu_csv("rb2610", "2026-11-02"), "rb2610.csv")),
+    ])
+    j = _upload_archive(rar, "fu", name="全量数据.rar").get_json()
+    assert j["matched"] == 2 and j["imported"] == 2 and j["failed"] == 0, j
+    assert sorted(_data_files()) == ["fu2611_20261102.csv", "fu2611_20261103.csv"]
+    assert j["archives"] == [{"name": "全量数据.rar", "matched": 2, "ok": True, "message": ""}]
+    _clear_depth_files()
+
+
+def test_archive_rar_by_magic_not_extension():
+    """按文件头识别格式：扩展名写 .zip 但实际是 rar 也能导入。"""
+    _clear_depth_files()
+    rar = _rar5_store([("202611/20261102/fu2611.zip", _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv"))])
+    assert _upload_archive(rar, "fu", name="x.zip").get_json()["imported"] == 1
+    _clear_depth_files()
+
+
+def test_archive_rar_compressed_without_tool_gives_hint():
+    """压缩模式的 RAR 需要 unrar / 7z；没装时给出安装说明，而不是笼统的「导入失败」。"""
+    import rarfile
+    _clear_depth_files()
+    rar = _rar5_store([("202611/20261102/fu2611.zip", _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv"))])
+    orig = rarfile.RarFile.open
+
+    def no_tool(self, *a, **k):
+        raise rarfile.RarCannotExec("Cannot find working tool")
+
+    rarfile.RarFile.open = no_tool
+    try:
+        j = _upload_archive(rar, "fu", name="c.rar").get_json()
+    finally:
+        rarfile.RarFile.open = orig
+    # 读取成员就失败：整个压缩包标记为不可用，并带安装说明（同一压缩包里其它成员也会同样失败）
+    assert j["imported"] == 0 and j["archives"][0]["ok"] is False and "WinRAR" in j["archives"][0]["message"], j
+    _clear_depth_files()
+
+
+def test_archive_bad_rar_reported():
+    _clear_depth_files()
+    r = _upload_archive(b"Rar!\x1a\x07\x01\x00" + b"garbage" * 10, "fu", name="bad.rar")
+    assert r.status_code == 400 and _data_files() == []
+    _clear_depth_files()
+
+
+def test_archive_multiple_files_zip_and_rar():
+    """一次传多个压缩包（zip + rar 混合）：数据合并导入，逐个压缩包给出结果。"""
+    _clear_depth_files()
+    a = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    b = _archive({"202611/20261103/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-03"), "fu2611.csv"),
+                  "202611/20261103/fu2701.zip": _inner_zip(_fu_csv("fu2701", "2026-11-03"), "fu2701.csv")})
+    c = _rar5_store([("202611/20261104/fu2611.zip", _inner_zip(_fu_csv("fu2611", "2026-11-04"), "fu2611.csv"))])
+    files = [(a, "a.zip"), (b, "b.zip"), (c, "c.rar")]
+    j = _upload_archive(files, "fu").get_json()
+    assert j["imported"] == 4 and j["failed"] == 0 and j["matched"] == 4, j
+    assert [x["name"] for x in j["archives"]] == [f[1] for f in files]
+    assert all(x["ok"] for x in j["archives"])
+    assert j["perProduct"] == {"fu": j["matched"]}
+    # 多个压缩包时结果里的 label 带压缩包名前缀
+    assert all(" › " in it["label"] for it in j["items"])
+    assert j["archives"][1]["matched"] == 2
+    _clear_depth_files()
+
+
+def test_archive_multiple_files_partial_failure():
+    """其中一个压缩包坏了 / 没有所选品种：不影响其它压缩包，在 archives 里标记。"""
+    _clear_depth_files()
+    good = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    other = _archive({"202611/20261102/rb2610.zip": _inner_zip(_fu_csv("rb2610", "2026-11-02"), "rb2610.csv")})
+    j = _upload_archive([(good, "good.zip"), (b"not an archive", "broken.zip"), (other, "other.zip")], "fu").get_json()
+    assert j["imported"] == 1 and j["matched"] == 1
+    by = {x["name"]: x for x in j["archives"]}
+    assert by["good.zip"]["ok"] and by["good.zip"]["matched"] == 1
+    assert not by["broken.zip"]["ok"] and by["broken.zip"]["message"]
+    assert not by["other.zip"]["ok"] and "没有找到品种" in by["other.zip"]["message"]
+    _clear_depth_files()
+
+    # 全部都不可用 -> 整体 400
+    r = _upload_archive([(b"x", "a.zip"), (other, "b.zip")], "fu")
+    assert r.status_code == 400 and _data_files() == []
+
+
+def test_archive_multiple_files_duplicate_day_across_archives():
+    """同一天的数据出现在两个压缩包里：只导入第一份，第二份记为跳过（重复）。"""
+    _clear_depth_files()
+    one = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    j = _upload_archive([(one, "p1.zip"), (one, "p2.zip")], "fu").get_json()
+    assert j["imported"] == 1 and j["skipped"] == 1 and j["matched"] == 2
+    _clear_depth_files()
+
+
+def test_archive_extension_check_multi():
+    _clear_depth_files()
+    one = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    # 任一文件扩展名不对 -> 整体 400，不会导入其余文件
+    r = _upload_archive([(one, "ok.zip"), (b"x", "notes.txt")], "fu")
+    assert r.status_code == 400 and _data_files() == []
+    assert _upload_archive([(one, "A.ZIP")], "fu").status_code == 200   # 扩展名大小写不敏感
+    _clear_depth_files()
+
+
+def _staged_import(files, product="fu", overwrite=False):
+    """前端实际使用的分批上传流程：新建会话 -> 逐个上传 -> 提交 -> 轮询。返回和 _upload_archive 一样的响应。"""
+    import time
+    stage = client.post("/api/depth/upload-archive/stage").get_json()["stageId"]
+    for content, name in files:
+        r = client.post(f"/api/depth/upload-archive/stage/{stage}",
+                        data={"file": (io.BytesIO(content), name)}, content_type="multipart/form-data")
+        assert r.status_code == 200, r.get_data(as_text=True)
+    r = client.post("/api/depth/upload-archive/start", json={"stageId": stage, "product": [product], "overwrite": overwrite})
+    if r.status_code != 200:
+        return r
+    task_id = r.get_json()["taskId"]
+    for _ in range(200):
+        t = client.get(f"/api/depth/archive-task?id={task_id}").get_json()
+        if t["status"] == "done":
+            return _Resp(200, t["result"])
+        if t["status"] == "error":
+            return _Resp(400, {"success": False, "message": t["message"]})
+        time.sleep(0.05)
+    raise AssertionError("批量导入任务超时")
+
+
+def test_archive_staged_upload_flow():
+    """分批上传：每个压缩包一个请求，合计不受单个请求大小限制；结果和一次性上传一致。"""
+    _clear_depth_files()
+    a = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    c = _rar5_store([("202611/20261103/fu2611.zip", _inner_zip(_fu_csv("fu2611", "2026-11-03"), "fu2611.csv"))])
+    j = _staged_import([(a, "a.zip"), (c, "c.rar")]).get_json()
+    assert j["imported"] == 2 and j["matched"] == 2 and [x["name"] for x in j["archives"]] == ["a.zip", "c.rar"], j
+    assert sorted(_data_files()) == ["fu2611_20261102.csv", "fu2611_20261103.csv"]
+    _clear_depth_files()
+
+
+def test_archive_staged_request_limit_is_per_file():
+    """总大小超过单个请求上限也能导入：上限只作用于每个请求（单个压缩包）。"""
+    _clear_depth_files()
+    one = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    two = _archive({"202611/20261103/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-03"), "fu2611.csv")})
+    limit = max(len(one), len(two)) + 300   # 够放下一个文件 + multipart 开销，放不下两个
+    old = depth_service.DEPTH_MAX_ARCHIVE_UPLOAD
+    depth_service.DEPTH_MAX_ARCHIVE_UPLOAD = limit
+    try:
+        assert len(one) + len(two) > limit
+        # 一次性上传：合计超限 -> 413
+        assert _upload_archive([(one, "a.zip"), (two, "b.zip")], "fu").status_code == 413
+        # 分批上传：每个都没超限 -> 成功
+        j = _staged_import([(one, "a.zip"), (two, "b.zip")]).get_json()
+        assert j["imported"] == 2, j
+    finally:
+        depth_service.DEPTH_MAX_ARCHIVE_UPLOAD = old
+    _clear_depth_files()
+
+
+def test_archive_staged_same_name_replaces_and_cancel_cleans():
+    import glob
+    _clear_depth_files()
+    pattern = os.path.join(tempfile.gettempdir(), "depth_archive_*")
+    before = set(glob.glob(pattern))
+    one = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    stage = client.post("/api/depth/upload-archive/stage").get_json()["stageId"]
+    url = f"/api/depth/upload-archive/stage/{stage}"
+    for _ in range(2):   # 重试 / 重复上传同名文件：只保留一份
+        r = client.post(url, data={"file": (io.BytesIO(one), "a.zip")}, content_type="multipart/form-data")
+    assert r.get_json()["archiveNames"] == ["a.zip"]
+    assert len(set(glob.glob(pattern)) - before) == 1
+    # 取消：临时文件全部删除，会话失效
+    assert client.delete(url).get_json()["success"]
+    assert set(glob.glob(pattern)) == before
+    r = client.post(url, data={"file": (io.BytesIO(one), "a.zip")}, content_type="multipart/form-data")
+    assert r.status_code == 410 and r.get_json()["expired"]
+    _clear_depth_files()
+
+
+def test_archive_staged_start_validation():
+    _clear_depth_files()
+    one = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    # 会话不存在 / 空会话 -> 410；没选品种 / 品种非法 -> 400；扩展名不对 -> 400
+    assert client.post("/api/depth/upload-archive/start", json={"stageId": "nope", "product": ["fu"]}).status_code == 410
+    stage = client.post("/api/depth/upload-archive/stage").get_json()["stageId"]
+    assert client.post(f"/api/depth/upload-archive/stage/{stage}",
+                       data={"file": (io.BytesIO(b"x"), "n.txt")}, content_type="multipart/form-data").status_code == 400
+    client.post(f"/api/depth/upload-archive/stage/{stage}",
+                data={"file": (io.BytesIO(one), "a.zip")}, content_type="multipart/form-data")
+    assert client.post("/api/depth/upload-archive/start", json={"stageId": stage, "product": []}).status_code == 400
+    assert client.post("/api/depth/upload-archive/start", json={"stageId": stage, "product": ["fu2611"]}).status_code == 400
+    # 校验失败不消耗会话：之后仍可正常提交
+    r = client.post("/api/depth/upload-archive/start", json={"stageId": stage, "product": ["fu"]})
+    assert r.status_code == 200
+    import time
+    for _ in range(100):
+        if client.get(f"/api/depth/archive-task?id={r.get_json()['taskId']}").get_json()["status"] != "running":
+            break
+        time.sleep(0.05)
+    _clear_depth_files()
+
+
+def test_archive_task_temp_files_cleaned():
+    """多个压缩包上传后，临时文件在任务结束后全部删除。"""
+    import glob
+    _clear_depth_files()
+    pattern = os.path.join(tempfile.gettempdir(), "depth_archive_*")
+    before = set(glob.glob(pattern))
+    one = _archive({"202611/20261102/fu2611.zip": _inner_zip(_fu_csv("fu2611", "2026-11-02"), "fu2611.csv")})
+    _upload_archive([(one, "a.zip"), (one, "b.zip")], "fu")
+    import time
+    for _ in range(40):   # 任务线程在写入 done 状态后才删临时文件
+        if set(glob.glob(pattern)) == before:
+            break
+        time.sleep(0.05)
+    assert set(glob.glob(pattern)) == before
+    _clear_depth_files()
 
 
 if __name__ == "__main__":

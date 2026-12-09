@@ -343,6 +343,38 @@
   word-break: break-all;
 }
 
+/* 批量导入：已选压缩包列表（可滚动，每行 文件名 / 大小 / 移除） */
+.db-import-dialog .db-bulk-files {
+  max-height: 140px;
+  margin-bottom: 12px;
+  padding: 4px 14px;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.db-import-dialog .db-bulk-file {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 3px 0;
+}
+
+.db-import-dialog .db-bulk-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-body);
+}
+
+.db-import-dialog .db-bulk-file-size {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
 /* 任务行：第一行 图标 / 文件名 / 大小 / 状态，导入中时下面一条进度条 */
 .db-import-dialog .db-task {
   display: block;

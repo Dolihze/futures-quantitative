@@ -9,3 +9,5 @@ vnpy>=4.0.0
 # CTP 绑定使用 backend/vendor/vnpy_ctp（CTP API 6.7.10 CP 评测版），不要 pip 安装 vnpy_ctp
 pydantic>=2.0.0
 akshare>=1.14.0
+# 导入历史行情支持 .rar：rarfile 只是封装，解压依赖系统里的 unrar / 7-Zip / bsdtar（Windows 10+ 自带 tar.exe 即可）
+rarfile>=4.0

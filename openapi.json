@@ -1058,7 +1058,7 @@
     "/api/depth/upload-archive": {
       "post": {
         "operationId": "post_depth_depth_upload_archive",
-        "summary": "批量导入：上传全量行情压缩包（YYYYMM/YYYYMMDD/合约.zip），只导入指定品种（可多个）的所有合约。",
+        "summary": "批量导入：上传一个或多个全量行情压缩包（.zip / .rar，内部结构 YYYYMM/YYYYMMDD/合约.zip），",
         "tags": [
           "depth"
         ],
@@ -1069,6 +1069,128 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DepthArchiveStart"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/depth/upload-archive/stage": {
+      "post": {
+        "operationId": "post_depth_depth_archive_stage_new",
+        "summary": "分批上传第 1 步：新建上传会话，返回 stageId。几个压缩包合计可能几十 GB，超过单个请求的上限，",
+        "tags": [
+          "depth"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/depth/upload-archive/stage/{stage_id}": {
+      "delete": {
+        "operationId": "delete_depth_depth_archive_stage_file",
+        "summary": "POST：上传一个压缩包（字段 file）到会话，同名覆盖；DELETE：取消会话并删除已传的临时文件。",
+        "tags": [
+          "depth"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_depth_depth_archive_stage_file",
+        "summary": "POST：上传一个压缩包（字段 file）到会话，同名覆盖；DELETE：取消会话并删除已传的临时文件。",
+        "tags": [
+          "depth"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/depth/upload-archive/start": {
+      "post": {
+        "operationId": "post_depth_depth_archive_start",
+        "summary": "分批上传第 3 步：压缩包都传完后，JSON {stageId, product: [..], overwrite: bool} 启动后台导入，返回同 upload-archive。",
+        "tags": [
+          "depth"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
                 }
               }
             }
@@ -3630,6 +3752,34 @@
         "title": "CalendarTradingDays",
         "type": "object"
       },
+      "DepthArchiveFile": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "matched": {
+            "title": "Matched",
+            "type": "integer"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "matched",
+          "ok",
+          "message"
+        ],
+        "title": "DepthArchiveFile",
+        "type": "object"
+      },
       "DepthArchiveItem": {
         "properties": {
           "label": {
@@ -3722,6 +3872,14 @@
               "type": "string"
             },
             "title": "Products",
+            "type": "array"
+          },
+          "archives": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DepthArchiveFile"
+            },
+            "title": "Archives",
             "type": "array"
           },
           "perProduct": {
@@ -3861,6 +4019,14 @@
           "originalName": {
             "title": "Originalname",
             "type": "string"
+          },
+          "archiveNames": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Archivenames",
+            "type": "array"
           }
         },
         "required": [
@@ -3936,6 +4102,14 @@
           "originalName": {
             "title": "Originalname",
             "type": "string"
+          },
+          "archiveNames": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Archivenames",
+            "type": "array"
           },
           "done": {
             "title": "Done",

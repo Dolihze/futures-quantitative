@@ -170,6 +170,7 @@
               <el-tooltip v-if="importMode === 'bulk'" effect="dark" placement="top" :show-after="100" popper-class="db-bulk-tip-popper">
                 <el-icon class="db-help-icon"><QuestionFilled /></el-icon>
                 <template #content>
+                  支持 .zip / .rar，可一次导入多个压缩包（内部结构需相同）。<br />
                   压缩包结构：<code>YYYYMM/YYYYMMDD/合约.zip</code>（如 <code>202611/20261102/fu2611.zip</code>）。<br />
                   挑出所选品种的所有合约，解压后读取文件内的交易日，改名为「合约名_YYYYMMDD」保存，规则与单个 CSV 导入一致。
                 </template>
@@ -224,28 +225,38 @@
               <el-checkbox v-model="imp.overwrite" :disabled="imp.busy">已存在的同名文件直接覆盖（默认跳过）</el-checkbox>
             </div>
 
-            <!-- 第 1 步：选择压缩包（只记下文件，不上传） -->
+            <!-- 第 1 步：选择压缩包（可多个，只记下文件，不上传） -->
             <el-upload
               ref="bulkUploadRef"
               drag
+              multiple
               :auto-upload="false"
               :show-file-list="false"
-              accept=".zip"
+              accept=".zip,.rar"
               :disabled="imp.busy"
               :on-change="handleBulkFileChange"
               class="db-upload db-bulk-upload"
             >
               <div class="db-upload-text">
-                <template v-if="bulkFile">
-                  <div class="db-upload-main">已选择：<b>{{ bulkFile.name }}</b>（{{ formatSize(bulkFile.size) }}）</div>
-                  <div class="db-upload-tip">{{ imp.busy ? '导入进行中，不能更换文件' : '可重新拖拽或点击更换压缩包' }}</div>
+                <template v-if="bulkFiles.length">
+                  <div class="db-upload-main">
+                    已选择 <b>{{ bulkFiles.length }}</b> 个压缩包（共 {{ formatSize(bulkTotalSize) }}），可继续拖拽 / 点击追加
+                  </div>
+                  <div class="db-upload-tip">{{ imp.busy ? '导入进行中，不能更换文件' : '同名文件会自动去重；点击右侧 ✕ 可移除' }}</div>
                 </template>
                 <template v-else>
-                  <div class="db-upload-main">拖拽全量压缩包到此处，或 <em>点击选择</em></div>
-                  <div class="db-upload-tip">仅支持 .zip。选好品种和压缩包后点「开始导入」。</div>
+                  <div class="db-upload-main">拖拽全量压缩包到此处，或 <em>点击选择</em>（可一次选多个）</div>
+                  <div class="db-upload-tip">支持 .zip / .rar，多个压缩包的内部结构需相同。选好品种和压缩包后点「开始导入」。</div>
                 </template>
               </div>
             </el-upload>
+            <div v-if="bulkFiles.length" class="db-bulk-files">
+              <div v-for="f in bulkFiles" :key="f.name + f.size" class="db-bulk-file">
+                <span class="db-bulk-file-name" :title="f.name">{{ f.name }}</span>
+                <span class="db-bulk-file-size">{{ formatSize(f.size) }}</span>
+                <a v-if="!imp.busy" class="task-remove" title="移除" @click="removeBulkFile(f)">✕</a>
+              </div>
+            </div>
 
             <!-- 第 2 步：进度 / 结果 -->
             <div v-if="imp.busy || imp.result || imp.error" class="db-bulk-status">
@@ -255,7 +266,7 @@
               </template>
               <template v-else-if="imp.result">
                 <div class="db-bulk-summary">
-                  「{{ imp.result.originalName }}」· 品种
+                  「{{ imp.result.originalName }}」<template v-if="(imp.result.archives || []).length > 1">（{{ imp.result.archives.length }} 个压缩包）</template>· 品种
                   <b v-for="p in imp.result.products" :key="p" :class="{ bad: !imp.result.perProduct[p] }"
                      :title="imp.result.perProduct[p] ? '' : '压缩包里没有这个品种的数据'">{{ p }}（{{ imp.result.perProduct[p] || 0 }}）</b>：
                   命中 <b>{{ imp.result.matched }}</b> 份，
@@ -265,6 +276,10 @@
                   失败 <b :class="{ bad: imp.result.failed }">{{ imp.result.failed }}</b>；
                   涉及 {{ imp.result.contracts.length }} 个合约
                   <template v-if="imp.result.contracts.length">（{{ imp.result.contracts.join('、') }}）</template>
+                </div>
+                <div v-for="a in badArchives" :key="a.name" class="db-bulk-fail">
+                  <span :title="a.name">{{ a.name }}</span>
+                  <span>{{ a.message }}</span>
                 </div>
                 <div v-for="(it, i) in bulkFails" :key="i" class="db-bulk-fail">
                   <span :title="it.label">{{ it.label }}</span>
@@ -317,7 +332,7 @@
             <el-button :disabled="marketImporting" @click="marketImportVisible = false">{{ marketHasResult ? '关闭' : '取消' }}</el-button>
             <el-button v-if="importMode === 'single' && singleDoneCount" :disabled="singleImporting" @click="clearTasks">清空列表</el-button>
             <el-button v-if="importMode === 'bulk'" type="primary" :loading="imp.busy"
-                       :disabled="!bulkFile || !bulkProducts.length || imp.busy" @click="startBulkImport">
+                       :disabled="!bulkFiles.length || !bulkProducts.length || imp.busy" @click="startBulkImport">
               {{ imp.busy ? '导入中...' : '开始导入' }}
             </el-button>
             <el-button v-else type="primary" :loading="singleImporting" :disabled="!singlePendingCount" @click="startSingleImport">
@@ -838,9 +853,15 @@ const otherProductOptions = computed(() => {
   return FUTURES_PRODUCTS.filter((p) => !recent.has(p.value))
 })
 
-// 第 1 步：选压缩包，只记下文件，不上传
-const bulkFile = ref(/** @type {File | null} */ (null))
+// 第 1 步：选压缩包（.zip / .rar，可多个，可多次追加），只记下文件，不上传
+const BULK_EXT_RE = /\.(zip|rar)$/i
+const bulkFiles = ref(/** @type {File[]} */ ([]))
+const bulkTotalSize = computed(() => bulkFiles.value.reduce((s, f) => s + f.size, 0))
+// 有问题的压缩包（打不开 / 损坏 / 没有所选品种）：结果里单独列出，不和合约级的失败混在一起
+const badArchives = computed(() => (imp.result?.archives || []).filter((a) => !a.ok))
 
+// el-upload 开了 multiple 后，一次选 N 个文件会触发 N 次 on-change；这里每次追加一个，按「文件名 + 大小」去重。
+// 选完 / 追加后立刻清空 el-upload 内部的文件列表和原生 input 的值，这样同一个文件被移除后还能再次选择。
 function handleBulkFileChange(uploadFile) {
   const file = uploadFile.raw
   if (!file || imp.busy) return
@@ -848,24 +869,30 @@ function handleBulkFileChange(uploadFile) {
   const nativeInput = /** @type {HTMLInputElement | null} */ (document.querySelector('.db-bulk-upload input[type=file]'))
   if (nativeInput) nativeInput.value = ''
 
-  if (!file.name.toLowerCase().endsWith('.zip')) {
-    notify.warning('仅支持 .zip 压缩包')
+  if (!BULK_EXT_RE.test(file.name)) {
+    notify.warning(`「${file.name}」不是 .zip / .rar 压缩包，已忽略`)
     return
   }
-  bulkFile.value = file
+  if (bulkFiles.value.some((f) => f.name === file.name && f.size === file.size)) return
+  bulkFiles.value = [...bulkFiles.value, file]
+}
+
+function removeBulkFile(file) {
+  if (imp.busy) return
+  bulkFiles.value = bulkFiles.value.filter((f) => f !== file)
 }
 
 // 第 2 步：点「开始导入」才上传并导入，进度条显示在弹窗里
 function startBulkImport() {
-  const file = bulkFile.value
-  if (!file || imp.busy) return
+  const files = bulkFiles.value
+  if (!files.length || imp.busy) return
   if (!bulkProducts.value.length) {
     notify.warning('请先选择品种')
     return
   }
   imp.products = bulkProducts.value   // 提交规范化后的品种列表
   recordRecentProducts(bulkProducts.value)
-  imp.start(file)                     // 不 await：任务在 store 里跑，离开页面也不受影响
+  imp.start([...files])               // 不 await：任务在 store 里跑，离开页面也不受影响
 }
 
 // 弹窗里「导入中」状态：批量走 store，单个走本页队列（导入中不允许关闭弹窗 / 切换方式）
@@ -877,7 +904,7 @@ const marketHasResult = computed(() => !!imp.result || singleDoneCount.value > 0
 function resetMarketImport() {
   if (marketImporting.value) return
   importMode.value = 'bulk'
-  bulkFile.value = null
+  bulkFiles.value = []
   tasks.value = []
   imp.reset()
 }

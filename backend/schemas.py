@@ -375,8 +375,16 @@ class DepthArchiveItem(_Model):
     symbol: str
 
 
+class DepthArchiveFile(_Model):
+    name: str       # 压缩包原文件名
+    matched: int    # 该压缩包里命中的合约文件数
+    ok: bool        # 压缩包本身是否正常处理（打不开 / 损坏 / 没有所选品种为 False）
+    message: str
+
+
 class DepthArchiveResult(ApiResult):
     products: list[str]
+    archives: list[DepthArchiveFile] = []   # 逐个压缩包的处理情况
     perProduct: dict[str, int]   # 每个品种命中的合约文件数（0 表示压缩包里没有该品种）
     matched: int
     imported: int
@@ -391,7 +399,8 @@ class DepthArchiveResult(ApiResult):
 class DepthArchiveStart(ApiResult):
     taskId: str
     products: list[str]
-    originalName: str
+    originalName: str           # 展示名：单个压缩包为文件名，多个为「首个 等 N 个压缩包」
+    archiveNames: list[str] = []
 
 
 class DepthArchiveTask(ApiResult):
@@ -399,6 +408,7 @@ class DepthArchiveTask(ApiResult):
     status: str     # running / done / error
     products: list[str]
     originalName: str
+    archiveNames: list[str] = []
     done: int       # 已处理的合约文件数
     total: int      # 命中的合约文件总数（扫描完成前为 0）
     current: str    # 正在处理的压缩包内路径

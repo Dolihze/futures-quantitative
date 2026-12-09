@@ -416,31 +416,60 @@ export function uploadDepthFile(file, overwrite = false, onProgress) {
   })
 }
 
-// 批量导入：上传全量行情压缩包（YYYYMM/YYYYMMDD/合约.zip），后端只导入指定品种的所有合约。
-// 压缩包可能很大（几个 GB），超时放宽到 1 小时；overwrite=true 时已存在的同名文件直接覆盖，否则跳过。
-// 上传完成后后端在后台导入，立即返回 taskId，用 getDepthArchiveTask 轮询进度。
+// 批量导入：上传一个或多个全量行情压缩包（.zip / .rar，内部结构 YYYYMM/YYYYMMDD/合约.zip），
+// 后端只导入指定品种的所有合约。
+// 多个压缩包合计可能几十 GB，放在一个请求里会被后端 / 连接重置，所以「一个压缩包一个请求」：
+//   1. POST /api/depth/upload-archive/stage 新建上传会话  2. 逐个 POST /stage/<id> 上传（失败自动重试一次，同名覆盖）
+//   3. POST /api/depth/upload-archive/start 提交，后端在后台导入，立即返回 taskId，用 getDepthArchiveTask 轮询进度。
+// 单个压缩包超时放宽到 1 小时；overwrite=true 时已存在的同名文件直接覆盖，否则跳过。
 /**
- * @param {File} file
+ * @param {File | File[]} files 单个压缩包或压缩包列表
  * @param {string[]} products 品种代码列表，如 ['fu', 'ag']
  * @param {boolean} [overwrite]
- * @param {(percent: number) => void} [onProgress] 上传进度 0-100
+ * @param {(percent: number) => void} [onProgress] 上传进度 0-100（所有压缩包按字节合计）
  * @returns {Promise<import('./types').DepthArchiveStart>}
  */
-export function uploadDepthArchive(file, products, overwrite = false, onProgress) {
-  const form = new FormData()
-  form.append('file', file)
-  products.forEach((p) => form.append('product', p))
-  if (overwrite) form.append('overwrite', '1')
-  return http({
-    url: '/api/depth/upload-archive',
-    method: 'post',
-    data: form,
-    timeout: 3600000,
-    silent: true,
-    onUploadProgress: (e) => {
-      if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100))
+export async function uploadDepthArchive(files, products, overwrite = false, onProgress) {
+  const list = Array.isArray(files) ? files : [files]
+  const totalBytes = list.reduce((s, f) => s + f.size, 0) || 1
+  const { stageId } = await http({ url: '/api/depth/upload-archive/stage', method: 'post', silent: true })
+  let doneBytes = 0
+  try {
+    for (const file of list) {
+      for (let attempt = 0; ; attempt++) {
+        const form = new FormData()
+        form.append('file', file)
+        try {
+          await http({
+            url: `/api/depth/upload-archive/stage/${stageId}`,
+            method: 'post',
+            data: form,
+            timeout: 3600000,
+            silent: true,
+            onUploadProgress: (e) => {
+              if (onProgress) onProgress(Math.min(100, Math.round(((doneBytes + (e.loaded || 0)) / totalBytes) * 100)))
+            }
+          })
+          break
+        } catch (e) {
+          // 只重试网络层错误（连接被重置等，没有响应）；后端明确拒绝（4xx）重试没意义
+          if (attempt >= 1 || e?.response) throw e
+        }
+      }
+      doneBytes += file.size
+      if (onProgress) onProgress(Math.min(100, Math.round((doneBytes / totalBytes) * 100)))
     }
-  })
+    return await http({
+      url: '/api/depth/upload-archive/start',
+      method: 'post',
+      data: { stageId, product: products, overwrite },
+      silent: true
+    })
+  } catch (e) {
+    // 没提交成功：通知后端清掉已传的临时文件（尽力而为，失败也不影响报错）
+    http({ url: `/api/depth/upload-archive/stage/${stageId}`, method: 'delete', silent: true }).catch(() => {})
+    throw e
+  }
 }
 
 // 批量导入任务进度：status = running / done / error，done 时带 result
