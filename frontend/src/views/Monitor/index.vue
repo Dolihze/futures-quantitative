@@ -189,7 +189,7 @@
               启动跟单
             </el-button>
             <p v-if="!monitorOn" class="hint">请先登录被监控账号。</p>
-            <p v-else-if="!startReady" class="hint warn-text">{{ status?.start_block_reason || '账号数据加载中，请稍候…' }}</p>
+            <p v-else-if="!startReady" class="hint warn-text">{{ status?.data_block_reason || '账号数据加载中，请稍候…' }}</p>
           </template>
           <template v-else>
             <el-button v-if="status?.paused_reason" type="warning" size="large" style="width: 100%; margin-top: 10px"
@@ -442,7 +442,8 @@ const connectedText = computed(() => {
   return d ? `${d}天 ${hms}` : hms
 })
 // 监控账号权益 / 合约 / 当日成交、交易账号合约都加载完才允许启动（后端 start 也会再校验一次）
-const startReady = computed(() => !!status.value?.start_ready)
+// 只看数据加载（data_ready）：交易账号有未平仓持仓时按钮不置灰、也不在下面提示，点击后由后端拒绝并弹窗说明
+const startReady = computed(() => !!status.value?.data_ready)
 
 // ---- 策略配置（结构与后端 copy_trading.DEFAULT_CONFIG 一致：每个策略一份独立配置，互不共用）----
 // 新增策略：1) 在 STRATEGY_DEFS 登记；2) 在 defaultStrategies() 给出该策略的默认配置（含 enabled）；
@@ -588,7 +589,7 @@ const money = (v) => (v === null || v === undefined ? '-' : Number(v).toLocaleSt
 const num = (v) => (v === null || v === undefined ? '-' : Number(v).toFixed(2))
 // 顶部卡片的今日跟单笔数 / 胜率（我方跟单记录）：由后端直接从数据库按【交易日】统计（status.today），
 // 交易日 = 昨晚夜盘 + 今天日盘（起点是上一个交易日 20:00，已考虑周末 / 节假日），不依赖页面上最多 500 条的记录列表。
-//  - orders：真正发给柜台的单子（含已成交 / 部分成交 / 已撤单 / 已拒绝 / 失败）；「已跳过」没有下单，不算
+//  - orders：成功成交的单子（已成交 / 部分成交）；已跳过 / 已撤单 / 已拒绝 / 失败 / 仅已委托未成交的都不算
 //  - closed / wins：已算出平仓盈亏的平仓单数 / 其中盈利（> 0）的数；开仓单没有已实现盈亏，不参与
 const todayStats = computed(() => {
   const t = status.value?.today
@@ -836,6 +837,14 @@ const handleMonitorLogout = async () => {
 }
 
 const handleStart = async () => {
+  // 数据已加载但启动前置条件不满足（如交易账号有未平仓持仓）：直接弹窗拒绝，不进入确认流程
+  if (!status.value?.start_ready && status.value?.start_block_reason) {
+    try {
+      await ElMessageBox.alert(status.value.start_block_reason, '无法启动跟单',
+        { type: 'warning', confirmButtonText: '知道了' })
+    } catch { /* 关闭弹窗 */ }
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `确认启动跟单？将运行的策略：${enabledStrategyText.value}`,

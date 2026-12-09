@@ -534,6 +534,18 @@ class CopyEngine:
             return False, "账号数据状态获取失败"
 
     @staticmethod
+    def _data_precheck():
+        """只看账号数据是否加载完（不含「空仓」校验）。前端据此决定启动按钮是否置灰：
+        有未平仓持仓时按钮仍可点，点击后由 start() 拒绝并提示。返回 (ok, 原因)。"""
+        try:
+            ok, why = ctp_service.monitor_ready()
+            if not ok:
+                return False, why
+            return ctp_service.my_ready()
+        except Exception:  # noqa: BLE001
+            return False, "账号数据状态获取失败"
+
+    @staticmethod
     def _flat_check():
         """量化（交易）账号必须是空仓才能开始跟单。返回 (ok, 原因)。
 
@@ -1088,6 +1100,8 @@ class CopyEngine:
     def status(self):
         # 启动前置条件（权益 / 合约 / 当日历史成交是否加载完），前端据此禁用启动按钮并提示原因
         start_ready, start_block = self._start_precheck()
+        # 按钮是否置灰只看数据加载；未平仓持仓不置灰、不提示，点击启动时由 start() 拒绝
+        data_ready, data_block = self._data_precheck()
         # 今日统计（交易日起点起）：直接从数据库聚合，不受界面 500 条内存列表限制；
         # 查库放在引擎锁外，慢查询不能阻塞跟单线程。只统计当前交易账号的记录
         day_start = trading_day_start()
@@ -1100,6 +1114,8 @@ class CopyEngine:
                 "today": today,
                 "start_ready": start_ready,
                 "start_block_reason": start_block,
+                "data_ready": data_ready,
+                "data_block_reason": data_block,
                 "running": self.running,
                 "paused_reason": self.paused_reason,
                 "started_at": self.started_at,

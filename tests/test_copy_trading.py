@@ -359,6 +359,7 @@ def test_start_refused_until_monitor_data_loaded(fake):
     assert not e.running
     st = e.status()
     assert st["start_ready"] is False and "尚未加载完成" in st["start_block_reason"]
+    assert st["data_ready"] is False and "尚未加载完成" in st["data_block_reason"]
 
     fake.data_ready = True
     assert e.status()["start_ready"] is True
@@ -377,6 +378,8 @@ def test_start_refused_when_trade_account_has_open_positions(fake):
     assert "未平仓" in res["message"] and "rb2610 多2手" in res["message"] and "手动平仓" in res["message"]
     st = e.status()
     assert st["start_ready"] is False and "未平仓" in st["start_block_reason"]
+    # 有未平仓持仓不影响前端按钮可点（data_ready），只在点击启动时被拒绝
+    assert st["data_ready"] is True and st["data_block_reason"] == ""
 
     fake.positions.clear()
     assert e.status()["start_ready"] is True

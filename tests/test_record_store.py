@@ -160,6 +160,10 @@ def test_stats_since_counts_orders_closed_and_wins():
     add(rec(action="close_short", status="已成交", close_pnl=0.0), ts=2003.0)       # 持平：算一笔平仓，不算盈利
     add(rec(action="close_long", status="已成交", close_pnl=None), ts=2004.0)       # 算不出盈亏：不参与胜率
     add(rec(action="close_long", status="已跳过"), ts=2005.0)                       # 没下单：不算笔数
+    add(rec(action="open_long", status="已撤单"), ts=2006.0)                        # 撤单：不算笔数
+    add(rec(action="open_long", status="已拒绝"), ts=2007.0)                        # 拒绝：不算笔数
+    add(rec(action="open_long", status="失败"), ts=2008.0)                          # 失败：不算笔数
+    add(rec(action="open_long", status="已委托"), ts=2009.0)                        # 未成交：不算笔数
     assert rs.stats_since(2000.0) == {"orders": 5, "closed": 3, "wins": 1}
 
 
