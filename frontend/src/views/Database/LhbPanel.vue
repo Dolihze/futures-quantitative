@@ -32,7 +32,7 @@
               <span class="task-name" :title="t.name">{{ t.name }}</span>
               <span class="task-size">{{ formatSize(t.size) }}</span>
               <span class="task-msg" :title="t.message">{{ firstLine(t.message) }}</span>
-              <a v-if="t.status === 'pending' && !importing" class="task-remove" title="移除" @click="removeTask(t.id)">✕</a>
+              <a v-if="t.status !== 'running' && !(t.status === 'pending' && importing)" class="task-remove" title="移除" @click="removeTask(t.id)">✕</a>
             </div>
             <pre v-if="t.status === 'error' && t.message.includes('\n')" class="lhb-task-detail">{{ t.message }}</pre>
             <el-progress v-if="t.status === 'running'" :percentage="t.percent" :stroke-width="6"
@@ -44,7 +44,6 @@
       <template #footer>
         <span v-if="tasks.length" class="db-dialog-hint">{{ summaryText }}</span>
         <el-button :disabled="importing" @click="importVisible = false">{{ doneCount ? '关闭' : '取消' }}</el-button>
-        <el-button v-if="doneCount" :disabled="importing" @click="clearDone">清空列表</el-button>
         <el-button type="primary" :loading="importing" :disabled="!pendingCount" @click="startImport">
           {{ importing ? '导入中...' : `开始导入${pendingCount ? `（${pendingCount}）` : ''}` }}
         </el-button>

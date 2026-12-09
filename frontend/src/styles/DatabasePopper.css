@@ -385,6 +385,12 @@
   display: flex;
   align-items: baseline;
   gap: 10px;
+  min-height: 16px;
+}
+
+/* 龙虎榜导入列表：最多同时展示 10 条（单行 26px），超出出现滚动条 */
+.db-import-dialog .lhb-single .db-tasks {
+  max-height: 276px;
 }
 
 .db-import-dialog .task-size {
