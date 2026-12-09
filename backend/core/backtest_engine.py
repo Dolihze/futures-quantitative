@@ -1067,6 +1067,98 @@ def strategy_lhb_eastmoney(bars: list[dict], ctx: StrategyContext, lots: int = 1
 
 
 # ---------------------------------------------------------------------------
+# 龙虎榜·平安期货反向 / 龙虎榜·徽商期货反向：规则、买卖点与「龙虎榜·东方财富反向」完全一致，只是看的席位不同
+# （信号日 D 该席位净持仓减少 → 做多、增加 → 做空；有夜盘 D 日夜盘开盘买、D+1 日午盘收盘卖；无夜盘 D+1 日早盘开盘买、午盘收盘卖）
+# ---------------------------------------------------------------------------
+def _make_lhb_member_reverse(member: str):
+    """生成「按 member 席位净持仓变化反向开仓」的策略函数，逻辑同 strategy_lhb_eastmoney（只换席位）。"""
+
+    def strategy(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+        net = _lhb_net_change_by_day(ctx.symbol, member)
+        if not net:
+            return []
+        tick = ctx.tick_size
+        fills: list[dict] = []
+        for p in _lhb_entry_plans(bars, ctx.symbol):
+            day = p["signal_day"]
+            chg = net.get(day)
+            if not chg:                                    # 没数据 / 变化为 0
+                continue
+            entry, exit_ = bars[p["entry"]]["open"], bars[p["exit"]]["close"]
+            if not entry or entry <= 0 or not exit_ or exit_ <= 0:
+                continue
+            side = "long" if chg < 0 else "short"
+            word = "减少→做多" if chg < 0 else "增加→做空"
+            fills.append({
+                "side": side, "entryIndex": p["entry"], "entryPrice": _snap(entry, tick),
+                "exitIndex": p["exit"], "exitPrice": _snap(exit_, tick), "lots": 1,
+                "reason": "收盘平仓" if _hhmm(bars[p["exit"]]["time"]) == p["close_hhmm"] else "强制平仓",
+                "signal": f"龙虎榜·{member}{day[5:]}净持仓{chg:+g}（{word}）{'夜盘' if p['night'] else '早盘'}开盘入",
+            })
+        return fills
+
+    strategy.__doc__ = (f"龙虎榜·{member}反向：按信号日 D {member}净持仓变化定方向。lots 参数不参与。\n\n"
+                        "买卖点见 _lhb_entry_plans；D 日该席位多单榜、空单榜必须都在榜才有信号（见 _lhb_net_change_by_day）。")
+    return strategy
+
+
+def _lhb_member_reverse_meta(member: str, label: str) -> tuple[str, dict]:
+    """「<member>反向」策略的 description / params（与东方财富反向同口径，席位名替换）。label 是页面上的席位简称。"""
+    description = (
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        f"看该合约当天龙虎榜里{member}席位的净持仓量变化（净持仓变化 = 多头变动 − 空头变动）："
+        f"{label}净持仓减少 → 做多；净持仓增加 → 做空。"
+        "买卖点：有夜盘的品种，龙虎榜当天收盘后出榜，就在同一天的夜盘开盘买入，一直拿到第二天午盘（日盘最后一根）收盘卖出；"
+        "没有夜盘的品种，第二天早盘开盘买入，当天午盘（日盘最后一根）收盘卖出。每个信号日只做一次。"
+        "持仓跨过夜盘收盘（23:00 / 01:00 / 02:30）不平仓，夜盘收盘时点与出场无关。"
+        f"交易所只公布多、空头各前 20 名：{label}只要有一侧（多单榜或空单榜）不在榜上，就算不出真实的净持仓变化，"
+        "不开仓；当天没有龙虎榜数据或净持仓变化为 0 同样不开仓。"
+    )
+    params = {
+        "席位": f"{member}（席位名精确匹配）",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "信号": "龙虎榜当天（信号日 D）净持仓变化 net_change = 多头变动 − 空头变动",
+        "做多": "D 日净持仓减少（net_change < 0）→ 买入 1 手",
+        "做空": "D 日净持仓增加（net_change > 0）→ 卖出 1 手",
+        "不交易": f"{label}多单榜或空单榜任一侧不在前 20 名 / 净持仓变化为 0 / D 日与下一个交易日之间缺行情 / 有夜盘品种缺 D 日夜盘数据",
+        "开仓价（有夜盘品种）": "D 日夜盘第一根 1 分钟线（21:01）的开盘价，与榜单同一天",
+        "开仓价（无夜盘品种）": "D+1 日早盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
+        "平仓价": "D+1 日午盘（日盘最后一根 1 分钟线）收盘价（多数品种 15:00，国债 15:15）",
+        "止盈止损": "无",
+        "手数": "固定 1 手（不使用页面的「每笔手数」）",
+    }
+    return description, params
+
+
+LHB_PINGAN_MEMBER = "平安期货"
+LHB_HUISHANG_MEMBER = "徽商期货"
+
+_pingan_desc, _pingan_params = _lhb_member_reverse_meta(LHB_PINGAN_MEMBER, "平安期货")
+strategy_lhb_pingan = register(
+    id="lhb_pingan",
+    created="2026-12-09 14:00",
+    name="龙虎榜·平安期货反向",
+    description=_pingan_desc,
+    category="龙虎榜",
+    period="1",
+    params=_pingan_params,
+    managed=True,
+)(_make_lhb_member_reverse(LHB_PINGAN_MEMBER))
+
+_huishang_desc, _huishang_params = _lhb_member_reverse_meta(LHB_HUISHANG_MEMBER, "徽商期货")
+strategy_lhb_huishang = register(
+    id="lhb_huishang",
+    created="2026-12-09 14:01",
+    name="龙虎榜·徽商期货反向",
+    description=_huishang_desc,
+    category="龙虎榜",
+    period="1",
+    params=_huishang_params,
+    managed=True,
+)(_make_lhb_member_reverse(LHB_HUISHANG_MEMBER))
+
+
+# ---------------------------------------------------------------------------
 # 龙虎榜·做空散户：平安期货 / 徽商期货 / 东方财富期货三家席位净持仓变化打分，按总分次日开盘做多/做空、收盘平仓
 # ---------------------------------------------------------------------------
 # 每家一个组：组内是龙虎榜里这家公司可能出现的席位写法（交易所写法不统一，如「东方财富」「东方财富期货」），精确匹配；
