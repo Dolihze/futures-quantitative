@@ -34,6 +34,8 @@ def _as_windows(monkeypatch):
     monkeypatch.setattr(cs.os, "name", "nt")
     # 模块级状态每个用例都重置，避免被别的用例污染
     monkeypatch.setattr(cs, "_wmic_shim_state", "")
+    # 只有评测版 API（6.7.10 CP）的采集库依赖 wmic，这里的用例都按评测版运行；生产版跳过见文件末尾
+    monkeypatch.setattr(cs, "_ctp_mode", cs.CTP_MODE_EVAL)
     # 默认视为系统自带 wmic：垫片逻辑不动 PATH（垫片用例单独 mock）
     from backend.core import wmic_shim
     monkeypatch.setattr(wmic_shim, "ensure_wmic", lambda: ("system", "系统自带 wmic，无需垫片"))
@@ -120,3 +122,16 @@ def test_check_error_never_blocks_login(monkeypatch):
         raise RuntimeError("意外")
     monkeypatch.setattr(cs, "check_collect_env", boom)
     assert cs._collect_warning() == ""
+
+
+def test_prod_mode_skips_wmic_check(monkeypatch):
+    """生产版 API（6.7.13 P1）用 COM/WMI 采集，不依赖 wmic：不检测、不注入垫片、不警告。"""
+    from backend.core import wmic_shim
+    monkeypatch.setattr(cs, "_ctp_mode", cs.CTP_MODE_PROD)
+
+    def boom(*a, **k):
+        raise AssertionError("生产版不应检测 / 注入 wmic")
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(wmic_shim, "ensure_wmic", boom)
+    assert cs._collect_warning() == ""
+    assert cs._prepare_wmic() == ""

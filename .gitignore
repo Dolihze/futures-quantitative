@@ -4,8 +4,9 @@ src-tauri/target/
 # Python
 __pycache__/
 *.py[cod]
-# 上一条会把 Windows 扩展模块 *.pyd 也忽略掉；vendor 版 vnpy_ctp 的 vnctptd / vnctpmd 是我们自己编译的二进制，必须入库
-!backend/vendor/vnpy_ctp/api/*.pyd
+# 上一条会把 Windows 扩展模块 *.pyd 也忽略掉；vendor 版 vnpy_ctp（prod 生产版 / eval 评测版）的 vnctptd / vnctpmd 是我们自己编译的二进制，必须入库
+!backend/vendor/prod/vnpy_ctp/api/*.pyd
+!backend/vendor/eval/vnpy_ctp/api/*.pyd
 .pytest_cache/
 
 # 构建产物

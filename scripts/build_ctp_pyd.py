@@ -1,4 +1,4 @@
-"""重新编译 backend/vendor/vnpy_ctp 的 Python 绑定（vnctptd / vnctpmd .pyd）并更新 ctp_constant.py。
+"""重新编译 backend/vendor/eval/vnpy_ctp（评测版）的 Python 绑定（vnctptd / vnctpmd .pyd）并更新 ctp_constant.py。
 
 为什么需要它：vnpy 官方的 vnpy_ctp 没有 CTP 看穿式监管「评测版」（6.7.10 CP）对应的发布，
 评测版 API 的结构体 / 接口和官方 vnpy_ctp 6.7.11.x 不一致，所以要以 vnpy_ctp 源码为基础，对着评测版头文件重新编译绑定。
@@ -20,7 +20,7 @@ thosttraderapi_se.dll / thostmduserapi_se.dll 和对应的 .lib。
      Python 侧仍保留 production_mode 形参，网关代码不用改；
   3. 用 MSVC 编译两个 .pyd（/MT /std:c++17 /utf-8，不要加 /DWIN32，会引入 stdafx）；
   4. 用 sdist 里的生成器按官方头文件重新生成 ctp_constant.py；
-  5. 把 .pyd、DLL、ctp_constant.py 复制进 backend/vendor/vnpy_ctp/，并核对 API 版本串。
+  5. 把 .pyd、DLL、ctp_constant.py 复制进 backend/vendor/eval/vnpy_ctp/，并核对 API 版本串。
 
 补丁里每一处都要求恰好命中一次，源码结构变了会直接报错，不会悄悄编出一个错的版本。
 """
@@ -37,7 +37,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, ".build", "ctp_pyd")
-VENDOR_API = os.path.join(ROOT, "backend", "vendor", "vnpy_ctp", "api")
+VENDOR_API = os.path.join(ROOT, "backend", "vendor", "eval", "vnpy_ctp", "api")
 
 SDIST_VERSION = "6.7.11.4"
 SDIST_URL = ("https://files.pythonhosted.org/packages/d2/9d/11a64ae00c45c72a9b5527189261fca2ece06f189a7a88b763b7e31c04ff/"
@@ -227,7 +227,7 @@ def build_pyd(src, api_dir, env):
 
 
 def assemble(out, tag, api_dir, constants):
-    step("装配到 backend/vendor/vnpy_ctp/api")
+    step("装配到 backend/vendor/eval/vnpy_ctp/api")
     for name in ("vnctptd", "vnctpmd"):
         shutil.copy2(os.path.join(out, f"{name}.{tag}.pyd"), os.path.join(VENDOR_API, f"{name}.{tag}.pyd"))
     for dll in ("thosttraderapi_se.dll", "thostmduserapi_se.dll"):
@@ -239,7 +239,7 @@ def verify():
     """在独立进程里加载 vendor 版，核对 API 版本串。"""
     step("核对加载结果")
     code = ("import sys;sys.path.insert(0,r'%s');from vnpy_ctp.api import TdApi;v=TdApi().getApiVersion();print(v)"
-            % os.path.join(ROOT, "backend", "vendor"))
+            % os.path.join(ROOT, "backend", "vendor", "eval"))
     v = subprocess.check_output([sys.executable, "-c", code], text=True).strip()
     print(f"交易 API 版本：{v}")
     if not v.startswith(EXPECT_VERSION_PREFIX):

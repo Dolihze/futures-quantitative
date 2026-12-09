@@ -206,41 +206,116 @@ class _Session:
 
 _FuturesOnlyGateway = None
 
-# vendor 版 vnpy_ctp（CTP API 6.7.10 CP，官方「看穿式监管评测版本」）所在目录：backend/vendor/vnpy_ctp/
-# 为什么要自带：期货公司评测系统要求用官方评测版 API 登录；vnpy 官方的 vnpy_ctp 没有对应版本，
-# 所以按 6.7.10 CP 的头文件重新编译了 Python 绑定（vnctptd / vnctpmd）。本项目只使用这一份，不依赖 pip 安装的 vnpy_ctp。
-# 6.7.10 CP 的穿透式采集库（sfit_*_1.0_20220124_1468）只会调 wmic 命令取 CPU / BIOS / 硬盘序列号，
-# Windows 11 24H2 起 wmic 被移除，所以登录前由 wmic_shim 注入兼容垫片（见 wmic_shim.py）。
+# 内置两套 vnpy_ctp（同名包、同名 DLL，一个进程里只能加载其中一套，所以靠「启动时选定 + 重启切换」）：
+#   backend/vendor/prod/vnpy_ctp  CTP API 6.7.13 P1 生产版：SimNow、期货公司生产 / 仿真前置用它（默认）
+#   backend/vendor/eval/vnpy_ctp  CTP API 6.7.10 CP 看穿式监管评测版：只能连评测前置（穿透测试）
+# 为什么分两套：采集库的密钥编译在 DLL 里，评测版用评测密钥，连生产前置会握手解密失败
+# （日志：CTP:API Front shake hand err: decode err，随后交易前置反复断开 4097）；反过来生产版连不了评测前置。
+# 评测版的结构体 / 接口和 vnpy 官方 vnpy_ctp 对不上，是按评测版头文件自己重新编译的绑定（见 backend/vendor/README.md）。
+# 6.7.10 CP 的穿透式采集库只会调 wmic 命令取 CPU / BIOS / 硬盘序列号，
+# Windows 11 24H2 起 wmic 被移除，所以评测模式登录前由 wmic_shim 注入兼容垫片（见 wmic_shim.py）；
+# 6.7.13 P1 起采集库改用 COM(WMI)，不依赖 wmic。
 _VENDOR_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "vendor")
+CTP_MODE_PROD = "prod"
+CTP_MODE_EVAL = "eval"
+CTP_MODES = (CTP_MODE_PROD, CTP_MODE_EVAL)
+CTP_MODE_ENV = "CTP_API_MODE"          # 环境变量，优先于文件
+CTP_MODE_FILENAME = "ctp_api_mode.txt"  # 放在应用数据目录，内容 prod 或 eval
+_MODE_LABELS = {CTP_MODE_PROD: "生产版（CTP API 6.7.13 P1）", CTP_MODE_EVAL: "评测版（CTP API 6.7.10 CP）"}
+_ctp_mode = ""         # 本进程实际加载的模式；"" 表示还没加载 vnpy_ctp（此时 get_api_mode() 现读配置）
 _wmic_shim_state = ""  # wmic 垫片状态："system" / "shim" / "missing" / "skip" / ""（尚未处理）
 
 
-def _prefer_vendor_ctp():
-    """导入 vnpy_ctp 前，让 backend/vendor 里的 6.7.10 CP 版排在 sys.path 最前。
+def _mode_file_path():
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "futures-quantitative", CTP_MODE_FILENAME)
 
-    必须在 vnpy_ctp 第一次被导入之前调用——pyd 一旦加载进进程，就换不掉了。
-    打包后（PyInstaller）vendor 由 spec 收集进 _internal/vnpy_ctp，直接导入即可，不需要改 sys.path。
-    开发运行时 vendor 目录缺少当前 Python 版本对应的 pyd / dll，直接报错，不回退到其他来源。"""
+
+def configured_api_mode():
+    """配置里指定的 CTP API 模式：环境变量 CTP_API_MODE > 数据目录下的 ctp_api_mode.txt > 默认 prod。
+    取值无法识别时按 prod 处理并打印一行日志（不让一个写错的配置挡住登录）。"""
+    raw = os.environ.get(CTP_MODE_ENV, "").strip().lower()
+    source = f"环境变量 {CTP_MODE_ENV}"
+    if not raw:
+        try:
+            with open(_mode_file_path(), "r", encoding="utf-8") as f:
+                raw = f.read().strip().lower()
+            source = _mode_file_path()
+        except OSError:
+            raw = ""
+    if raw in CTP_MODES:
+        return raw
+    if raw:
+        _safe_print(f"[CTP] {source} 的值 {raw!r} 无法识别（应为 prod 或 eval），按 prod 处理")
+    return CTP_MODE_PROD
+
+
+def get_api_mode():
+    """当前生效的 CTP API 模式：已加载则是本进程实际加载的那套（改配置要重启才生效），否则是配置值。"""
+    return _ctp_mode or configured_api_mode()
+
+
+def api_mode_label(mode=None):
+    return _MODE_LABELS.get(mode or get_api_mode(), "")
+
+
+def required_mode_for(cfg):
+    """某个期货公司配置需要哪套 API：environment 为 "测试" 的评测前置需要评测版，其余用生产版。"""
+    return CTP_MODE_EVAL if str((cfg or {}).get("environment", "")).strip() == "测试" else CTP_MODE_PROD
+
+
+def _mode_mismatch_message(cfg):
+    """所选期货公司需要的 API 和本进程加载的不一致时的提示；一致返回 ""。"""
+    need, have = required_mode_for(cfg), get_api_mode()
+    if need == have:
+        return ""
+    return (f"该环境需要使用{api_mode_label(need)}登录，当前加载的是{api_mode_label(have)}。"
+            f"请把环境变量 {CTP_MODE_ENV} 设为 {need}（或在 {_mode_file_path()} 中写入 {need}），"
+            "然后完全退出并重新启动本软件。")
+
+
+def _vendor_pkg_dir(mode):
+    return os.path.join(_VENDOR_DIR, mode, "vnpy_ctp")
+
+
+def _prefer_vendor_ctp():
+    """导入 vnpy_ctp 前，按配置的模式让 backend/vendor/<mode> 排在 sys.path 最前，并记录本进程加载的模式。
+
+    必须在 vnpy_ctp 第一次被导入之前调用——pyd 一旦加载进进程，就换不掉了（所以改模式要重启）。
+    打包后（PyInstaller）两套分别由 spec 收集进 _internal/ctp_prod 和 _internal/ctp_eval，
+    这里把对应目录插到 sys.path 最前即可。
+    目录缺少当前 Python 版本对应的 pyd / dll 时直接报错，不回退到其他来源或另一套 API。"""
     import sys
-    if "vnpy_ctp" in sys.modules or getattr(sys, "frozen", False):
+    global _ctp_mode
+    if "vnpy_ctp" in sys.modules:
         return
-    pkg = os.path.join(_VENDOR_DIR, "vnpy_ctp")
-    required = ("vnctptd.cp%d%d-win_amd64.pyd" % sys.version_info[:2],
-                "vnctpmd.cp%d%d-win_amd64.pyd" % sys.version_info[:2],
-                "thosttraderapi_se.dll", "thostmduserapi_se.dll")
-    missing = [f for f in required if not os.path.exists(os.path.join(pkg, "api", f))]
-    if missing:
-        raise ImportError(
-            f"缺少内置的 CTP API 6.7.10 CP 组件（{pkg}\\api）：{', '.join(missing)}。"
-            f"该组件仅提供 Windows x64 + Python {sys.version_info[0]}.{sys.version_info[1]} 的版本")
-    if _VENDOR_DIR not in sys.path:
-        sys.path.insert(0, _VENDOR_DIR)
+    mode = configured_api_mode()
+    if getattr(sys, "frozen", False):
+        root = os.path.join(getattr(sys, "_MEIPASS", ""), f"ctp_{mode}")
+    else:
+        root = os.path.join(_VENDOR_DIR, mode)
+        pkg = _vendor_pkg_dir(mode)
+        tag = "cp%d%d-win_amd64.pyd" % sys.version_info[:2]
+        required = (f"vnctptd.{tag}", f"vnctpmd.{tag}", "thosttraderapi_se.dll", "thostmduserapi_se.dll")
+        missing = [f for f in required if not os.path.exists(os.path.join(pkg, "api", f))]
+        if missing:
+            raise ImportError(
+                f"缺少内置的 CTP API {api_mode_label(mode)}组件（{pkg}\\api）：{', '.join(missing)}。"
+                f"该组件仅提供 Windows x64 + Python {sys.version_info[0]}.{sys.version_info[1]} 的版本")
+    if not os.path.isdir(os.path.join(root, "vnpy_ctp")):
+        raise ImportError(f"找不到 CTP API {api_mode_label(mode)}组件目录：{os.path.join(root, 'vnpy_ctp')}")
+    if root in sys.path:
+        sys.path.remove(root)
+    sys.path.insert(0, root)
+    _ctp_mode = mode
 
 
 def _prepare_wmic():
     """登录前确保采集库调用的 wmic 命令可用：系统没有 wmic 就启用内置垫片。只处理一次（结果缓存）。
-    出错不影响登录。"""
+    只有评测版（6.7.10 CP）的采集库依赖 wmic；生产版（6.7.13 P1）改用 COM/WMI，不处理。出错不影响登录。"""
     global _wmic_shim_state
+    if get_api_mode() != CTP_MODE_EVAL:
+        return ""
     try:
         from backend.core import wmic_shim
         state, detail = wmic_shim.ensure_wmic()
@@ -280,7 +355,8 @@ def _build_gateway_class():
     from vnpy_ctp.gateway import ctp_gateway as g
     try:
         from vnpy_ctp.api import TdApi
-        _safe_print(f"[CTP] 交易API={TdApi().getApiVersion()} 位置={os.path.dirname(g.__file__)}")
+        _safe_print(f"[CTP] API 模式={api_mode_label()} 交易API={TdApi().getApiVersion()} "
+                    f"位置={os.path.dirname(g.__file__)}")
     except Exception as e:  # noqa: BLE001   版本读取失败不影响登录
         _safe_print(f"[CTP] 读取 API 版本失败：{type(e).__name__}: {e}")
 
@@ -568,7 +644,7 @@ def _fail(message):
     return {"success": False, "message": message}
 
 
-# 穿透式监管：CTP 交易 API 6.7.10 CP 内置的采集库（sfit_*_1.0_20220124_1468）
+# 穿透式监管：评测版 CTP 交易 API 6.7.10 CP 内置的采集库（sfit_*_1.0_20220124_1468）
 # 在登录时通过这三条 wmic 命令自动采集 CPU / 主板 BIOS / 硬盘序列号并上报。命令执行不了不会让登录失败，
 # 但上报的终端信息会缺这三项。
 # 系统没有 wmic 时，登录前由 wmic_shim 注入内置垫片，这里检测的就是垫片（或系统 wmic）能不能取到值。
@@ -629,8 +705,11 @@ def check_collect_env():
 def _collect_warning():
     """采集环境检测 + 写日志。返回给用户看的警告文字，环境正常返回 ""。检测本身出错也不影响登录。
 
-    6.7.10 CP 采集库依赖 wmic：先由 _prepare_wmic 在系统没有 wmic 时启用内置垫片，
-    再检测三条命令，垫片没生效 / 取不到值才警告。"""
+    评测版（6.7.10 CP）采集库依赖 wmic：先由 _prepare_wmic 在系统没有 wmic 时启用内置垫片，
+    再检测三条命令，垫片没生效 / 取不到值才警告。生产版（6.7.13 P1）用 COM/WMI 采集，不依赖 wmic，直接跳过。"""
+    if get_api_mode() != CTP_MODE_EVAL:
+        _safe_print("[CTP] 终端信息采集：生产版 API 使用 COM/WMI 方式采集，不依赖 wmic，跳过 wmic 检测")
+        return ""
     _prepare_wmic()
     try:
         problems = check_collect_env()
@@ -735,6 +814,12 @@ def _connect(broker, username, password, on_trade=None):
     if not cfg:
         return None, "该期货公司暂未开通实盘接入（缺少 CTP 前置地址等参数），请联系管理员配置"
 
+    # 评测版 / 生产版 API 的采集库密钥不同，连错前置只会握手失败（decode err），提前给出明确提示
+    mismatch = _mode_mismatch_message(cfg)
+    if mismatch:
+        print(f"[CTP] {mismatch}")
+        return None, mismatch
+
     try:
         MainEngine, CtpGateway, EVENT_LOG = _import_vnpy()
     except Exception as e:  # noqa: BLE001
@@ -789,6 +874,12 @@ def _connect(broker, username, password, on_trade=None):
             return None, _friendly_error(session.error)
         if not session.td_connected:
             diag, td_ok = _diagnose_fronts(setting)
+            if td_ok and any("shake hand err" in m for m in session.logs):
+                # 端口通、握手阶段被拒：采集库密钥和前置不匹配（评测版 API 连生产前置，或反过来）
+                return None, (f"CTP 握手失败（{api_mode_label()}与该前置的认证密钥不匹配）。"
+                              f"请确认环境变量 {CTP_MODE_ENV} 与所选期货公司一致："
+                              "评测系统用 eval，SimNow / 生产 / 仿真用 prod，修改后需完全退出并重启本软件。\n"
+                              f"网络诊断：{diag}")
             if td_ok:
                 # 端口能连上但 CTP 握手没成功：多半是不在服务时间 / 前置繁忙 / API 与前置版本不匹配
                 return None, (f"交易服务器（{setting['交易服务器']}）端口可连接，但 CTP 前置无响应，"
