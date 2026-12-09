@@ -46,6 +46,7 @@
 /** @typedef {Schemas['DepthArchiveResult']} DepthArchiveResult */
 /** @typedef {Schemas['DepthArchiveItem']} DepthArchiveItem */
 /** @typedef {Schemas['DepthArchiveStart']} DepthArchiveStart */
+/** @typedef {Schemas['DepthArchiveStage']} DepthArchiveStage */
 /** @typedef {Schemas['DepthArchiveTask']} DepthArchiveTask */
 /** @typedef {Schemas['DepthContract']} DepthContract */
 /** @typedef {Schemas['DepthContractFile']} DepthContractFile */

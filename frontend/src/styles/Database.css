@@ -381,6 +381,27 @@
   margin-left: 0;
 }
 
+/* 「导入…」按钮：导入中显示 旋转图标 + 文案，图标与文字之间留足间距，垂直居中 */
+.db-panel-head .db-import-btn > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.db-panel-head .db-import-btn .db-import-btn-icon {
+  margin-right: 4px;
+  font-size: 14px;
+}
+
+.db-panel-head .db-import-btn .db-import-btn-icon + span {
+  margin-left: 0;
+}
+
+/* 百分比变化时按钮宽度不抖动：数字等宽 */
+.db-panel-head .db-import-btn {
+  font-variant-numeric: tabular-nums;
+}
+
 .db-total {
   margin-left: auto;
   color: var(--text-secondary);

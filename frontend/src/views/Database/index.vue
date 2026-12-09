@@ -81,8 +81,10 @@
             <span class="db-total" v-if="reviewFiles.length">
               共 {{ reviewTradeTotal.toLocaleString() }} 手成交 · {{ formatSize(reviewSizeTotal) }}
             </span>
-            <el-button size="small" type="primary" plain :loading="!!reviewRunning" @click="reviewImportVisible = true">
-              {{ reviewRunning ? `导入中（${reviewRunning}）` : '导入交易记录' }}
+            <!-- 同上：不用 :loading（会禁用点击），导入中关掉弹窗后仍能点开继续看进度 -->
+            <el-button size="small" type="primary" plain class="db-import-btn" @click="reviewImportVisible = true">
+              <el-icon v-if="reviewRunning" class="is-loading db-import-btn-icon"><Loading /></el-icon>
+              <span>{{ reviewRunning ? `导入中（${reviewRunning}）` : '导入交易记录' }}</span>
             </el-button>
             <el-button
               size="small"
@@ -358,8 +360,11 @@
           <span class="db-total" v-if="contracts.length">
             共 {{ totalFiles }} 份数据 · {{ totalTicks.toLocaleString() }} 笔 tick · 占用 {{ formatSize(totalSize) }}
           </span>
-          <el-button size="small" type="primary" plain :loading="imp.busy" @click="marketImportVisible = true">
-            {{ imp.busy ? '导入中…' : '导入历史行情' }}
+          <!-- 不能用 :loading：Element 的 loading 会让按钮不可点，导入中关掉弹窗就再也打不开了。
+               导入中仍可点击，重新打开的弹窗直接显示 store 里的最新进度 -->
+          <el-button size="small" type="primary" plain class="db-import-btn" @click="marketImportVisible = true">
+            <el-icon v-if="imp.busy" class="is-loading db-import-btn-icon"><Loading /></el-icon>
+            <span>{{ imp.busy ? `导入中 ${imp.percent}%` : '导入历史行情' }}</span>
           </el-button>
         </div>
         <div v-if="contracts.length" class="db-ledger-tip">

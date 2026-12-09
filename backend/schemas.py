@@ -396,6 +396,10 @@ class DepthArchiveResult(ApiResult):
     originalName: Optional[str] = None
 
 
+class DepthArchiveStage(ApiResult):
+    stageId: str    # 分批上传会话 ID
+
+
 class DepthArchiveStart(ApiResult):
     taskId: str
     products: list[str]
@@ -582,6 +586,8 @@ RESPONSES: dict[tuple[str, str], type[BaseModel]] = {
     ("GET", "/api/review/day-kline"): ReviewDayKline,
     ("POST", "/api/depth/upload"): DepthOpenResult,
     ("POST", "/api/depth/upload-archive"): DepthArchiveStart,
+    ("POST", "/api/depth/upload-archive/stage"): DepthArchiveStage,
+    ("POST", "/api/depth/upload-archive/start"): DepthArchiveStart,
     ("GET", "/api/depth/archive-task"): DepthArchiveTask,
     ("POST", "/api/depth/open"): DepthOpenResult,
     ("POST", "/api/depth/open-contract"): DepthOpenResult,

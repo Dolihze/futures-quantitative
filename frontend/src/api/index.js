@@ -432,7 +432,9 @@ export function uploadDepthFile(file, overwrite = false, onProgress) {
 export async function uploadDepthArchive(files, products, overwrite = false, onProgress) {
   const list = Array.isArray(files) ? files : [files]
   const totalBytes = list.reduce((s, f) => s + f.size, 0) || 1
-  const { stageId } = await http({ url: '/api/depth/upload-archive/stage', method: 'post', silent: true })
+  /** @type {import('./types').DepthArchiveStage} */
+  const stage = await http({ url: '/api/depth/upload-archive/stage', method: 'post', silent: true })
+  const stageId = stage.stageId
   let doneBytes = 0
   try {
     for (const file of list) {
