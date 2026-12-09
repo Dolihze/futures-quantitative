@@ -953,83 +953,115 @@ def _lhb_net_change_by_day(symbol: str, member: str = LHB_MEMBER) -> dict[str, f
     return out
 
 
+def _lhb_entry_plans(bars: list[dict], symbol: str) -> list[dict]:
+    """龙虎榜类策略共用的买卖点：每个「信号日 D」对应一次交易 -> [{signal_day, entry, exit, close_hhmm, night}, ...]。
+
+    龙虎榜在 D 日收盘后公布，用 D 日的榜单决定方向：
+      * 有夜盘的品种：D 日夜盘开盘就买（D 日 21:01 那根的开盘价；夜盘属于交易日 D+1），
+        一直拿到 D+1 日午盘（日盘最后一根）收盘卖出；
+      * 没有夜盘的品种：D+1 日早盘开盘（日盘第一根，09:01 / 中金所 09:31）买入，D+1 日午盘（日盘最后一根）收盘卖出。
+    D 必须就是行情里 D+1 的上一个交易日（中间隔了行情有数据的交易日说明龙虎榜缺了一天，不做）。
+
+    返回的 entry / exit 是 bars 下标：entry 取该根的开盘价、exit 取该根的收盘价；
+    close_hhmm 是正常的日盘收盘点（国债 15:15），exit 的 HH:MM 与它一致才算「收盘平仓」，否则是数据提前结束的强平。
+    夜盘第一根要求有成交量，并且就是 D 日当天（日历日 = D 日，周五夜盘即周五）的 21:01 附近开盘那一段，
+    找不到（数据缺夜盘）则这一天不交易，不用日盘开盘去顶替（买点不同，结果不可比）。
+    """
+    rounds = _Rounds(symbol).plan
+    day_rounds = [r for r in rounds if not r["night"]]
+    if not day_rounds:
+        return []
+    night_round = next((r for r in rounds if r["night"]), None)
+    day_from, day_to = day_rounds[0]["first"], day_rounds[-1]["close"]
+
+    # 交易日 -> 日盘 K 线下标（成交量 > 0 且在日盘时段内；夜盘 / 集合竞价单点 / 收盘后尾笔都不算）
+    days: dict[str, list[int]] = {}
+    # 交易日 -> 这个交易日夜盘（前一晚）第一根下标：夜盘 K 线 = 成交量 > 0、HH:MM 落在夜盘开盘 ~ 夜盘收盘内
+    nights: dict[str, int] = {}
+    for k, b in enumerate(bars):
+        hhmm = _hhmm(b["time"])
+        if not b.get("volume"):
+            continue
+        if day_from <= hhmm <= day_to:
+            days.setdefault(_trading_day_of_bar(b["time"]), []).append(k)
+        elif night_round is not None and hhmm >= night_round["first"] and hhmm >= "20:00":
+            # 夜盘开盘段（20:00 之后）；凌晨尾段（00:00~02:30）不是夜盘开盘，不作为买点
+            nights.setdefault(_trading_day_of_bar(b["time"]), k)
+    order = sorted(days)
+
+    plans: list[dict] = []
+    for pos in range(len(order) - 1):
+        signal_day, trade_day = order[pos], order[pos + 1]
+        last_i = days[trade_day][-1]
+        if night_round is not None:
+            entry_i = nights.get(trade_day)
+            # 夜盘第一根必须在信号日 D 当晚（日历日 = D，周五夜盘即周五）：它在 D 日收盘之后、D+1 日盘之前
+            if entry_i is None or bars[entry_i]["time"][:10] != signal_day or entry_i >= days[trade_day][0]:
+                continue
+        else:
+            entry_i = days[trade_day][0]
+        plans.append({"signal_day": signal_day, "entry": entry_i, "exit": last_i,
+                      "close_hhmm": day_to, "night": night_round is not None})
+    return plans
+
+
 @register(
     id="lhb_eastmoney",
     created="2026-12-03 09:40",
     name="龙虎榜·东方财富反向",
     description=(
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
-        "看该合约昨天龙虎榜里东方财富席位的净持仓量变化（净持仓变化 = 多头变动 − 空头变动）："
-        "昨天东方财富净持仓减少 → 今天日盘开盘做多；昨天净持仓增加 → 今天日盘开盘做空；"
-        "每个交易日只做一次，收盘（日盘最后一根）全部平仓。"
-        "交易所只公布多、空头各前 20 名：昨天东方财富只要有一侧（多单榜或空单榜）不在榜上，就算不出真实的净持仓变化，"
-        "当天不开仓；昨天没有龙虎榜数据或净持仓变化为 0 同样不开仓。"
-        "龙虎榜在收盘后才公布，所以只做日盘（夜盘开盘时当天的榜单还没出来，那样做会用到未来数据），"
-        "不做夜盘，夜盘收盘时点（23:00 / 01:00 / 02:30）与本策略无关。"
+        "看该合约当天龙虎榜里东方财富席位的净持仓量变化（净持仓变化 = 多头变动 − 空头变动）："
+        "东方财富净持仓减少 → 做多；净持仓增加 → 做空。"
+        "买卖点：有夜盘的品种，龙虎榜当天收盘后出榜，就在同一天的夜盘开盘买入，一直拿到第二天午盘（日盘最后一根）收盘卖出；"
+        "没有夜盘的品种，第二天早盘开盘买入，当天午盘（日盘最后一根）收盘卖出。每个信号日只做一次。"
+        "持仓跨过夜盘收盘（23:00 / 01:00 / 02:30）不平仓，夜盘收盘时点与出场无关。"
+        "交易所只公布多、空头各前 20 名：东方财富只要有一侧（多单榜或空单榜）不在榜上，就算不出真实的净持仓变化，"
+        "不开仓；当天没有龙虎榜数据或净持仓变化为 0 同样不开仓。"
     ),
     category="龙虎榜",
     period="1",
     params={
         "席位": "东方财富（不含「东方财富（代客）」）",
         "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
-        "信号": "昨天（上一个有龙虎榜数据的交易日）净持仓变化 net_change = 多头变动 − 空头变动",
-        "做多": "昨天净持仓减少（net_change < 0）→ 今天日盘开盘价买入 1 手",
-        "做空": "昨天净持仓增加（net_change > 0）→ 今天日盘开盘价卖出 1 手",
-        "不交易": "昨天东方财富多单榜或空单榜任一侧不在前 20 名 / 净持仓变化为 0 / 昨天不是上一个交易日（缺数据）",
-        "开仓价": "今天日盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
-        "平仓价": "今天日盘最后一根 1 分钟线收盘价（多数品种 15:00，国债 15:15）",
+        "信号": "龙虎榜当天（信号日 D）净持仓变化 net_change = 多头变动 − 空头变动",
+        "做多": "D 日净持仓减少（net_change < 0）→ 买入 1 手",
+        "做空": "D 日净持仓增加（net_change > 0）→ 卖出 1 手",
+        "不交易": "东方财富多单榜或空单榜任一侧不在前 20 名 / 净持仓变化为 0 / D 日与下一个交易日之间缺行情 / 有夜盘品种缺 D 日夜盘数据",
+        "开仓价（有夜盘品种）": "D 日夜盘第一根 1 分钟线（21:01）的开盘价，与榜单同一天",
+        "开仓价（无夜盘品种）": "D+1 日早盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
+        "平仓价": "D+1 日午盘（日盘最后一根 1 分钟线）收盘价（多数品种 15:00，国债 15:15）",
         "止盈止损": "无",
         "手数": "固定 1 手（不使用页面的「每笔手数」）",
     },
     managed=True,
 )
 def strategy_lhb_eastmoney(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
-    """龙虎榜·东方财富：每个交易日的日盘，按「昨天」东方财富净持仓变化定方向，开盘进、收盘出。lots 参数不参与。
+    """龙虎榜·东方财富：按信号日 D 东方财富净持仓变化定方向。lots 参数不参与。
 
-    「昨天」= 龙虎榜里该合约、早于今天这个交易日的最近一个交易日，且必须就是行情里的上一个交易日
-    （中间隔了行情有数据的交易日说明龙虎榜缺了一天，那天不做，避免拿更早的信号交易）。
-    昨天东方财富多单榜、空单榜必须都在榜才有信号（见 _lhb_net_change_by_day）。
-    只用日盘 K 线：开仓 = 日盘第一根 1 分钟线的开盘价；平仓 = 日盘最后一根 1 分钟线的收盘价
-    （K 线数据在收盘之前结束则按最后一根收盘价强平）。
+    买卖点见 _lhb_entry_plans：有夜盘的品种 D 日夜盘开盘买、D+1 日午盘收盘卖；无夜盘的品种 D+1 日早盘开盘买、午盘收盘卖。
+    D 日东方财富多单榜、空单榜必须都在榜才有信号（见 _lhb_net_change_by_day）。
     """
-    day_rounds = [r for r in _Rounds(ctx.symbol).plan if not r["night"]]
-    if not day_rounds:
-        return []
-    day_from, day_to = day_rounds[0]["first"], day_rounds[-1]["close"]
     net = _lhb_net_change_by_day(ctx.symbol)
     if not net:
         return []
     tick = ctx.tick_size
-
-    # 交易日 -> 这一天日盘 K 线的下标列表（成交量 > 0 且在日盘时段内；夜盘 / 集合竞价单点 / 收盘后尾笔都不算）
-    days: dict[str, list[int]] = {}
-    for k, b in enumerate(bars):
-        hhmm = _hhmm(b["time"])
-        if not b.get("volume") or not (day_from <= hhmm <= day_to):
-            continue
-        days.setdefault(_trading_day_of_bar(b["time"]), []).append(k)
-    order = sorted(days)
-
     fills: list[dict] = []
-    for pos, day in enumerate(order):
-        if pos == 0:
-            continue                                   # 第一个交易日没有「昨天」的行情日，无法确认上一个交易日
-        prev_day = order[pos - 1]
-        chg = net.get(prev_day)
+    for p in _lhb_entry_plans(bars, ctx.symbol):
+        day = p["signal_day"]
+        chg = net.get(day)
         if not chg:                                    # 没数据 / 变化为 0
             continue
-        idx = days[day]
-        first_i, last_i = idx[0], idx[-1]
-        entry, exit_ = bars[first_i]["open"], bars[last_i]["close"]
+        entry, exit_ = bars[p["entry"]]["open"], bars[p["exit"]]["close"]
         if not entry or entry <= 0 or not exit_ or exit_ <= 0:
             continue
         side = "long" if chg < 0 else "short"
         word = "减少→做多" if chg < 0 else "增加→做空"
         fills.append({
-            "side": side, "entryIndex": first_i, "entryPrice": _snap(entry, tick),
-            "exitIndex": last_i, "exitPrice": _snap(exit_, tick), "lots": 1,
-            "reason": "收盘平仓" if _hhmm(bars[last_i]["time"]) == day_to else "强制平仓",
-            "signal": f"龙虎榜·东方财富{prev_day[5:]}净持仓{chg:+g}（{word}）",
+            "side": side, "entryIndex": p["entry"], "entryPrice": _snap(entry, tick),
+            "exitIndex": p["exit"], "exitPrice": _snap(exit_, tick), "lots": 1,
+            "reason": "收盘平仓" if _hhmm(bars[p["exit"]]["time"]) == p["close_hhmm"] else "强制平仓",
+            "signal": f"龙虎榜·东方财富{day[5:]}净持仓{chg:+g}（{word}）{'夜盘' if p['night'] else '早盘'}开盘入",
         })
     return fills
 
@@ -1076,12 +1108,168 @@ def _lhb_retail_score_by_day(symbol: str) -> dict[str, tuple[int, dict[str, int]
     name="龙虎榜·做空散户",
     description=(
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        "把平安期货、徽商期货、东方财富期货视为散户的代表，看这三家当天龙虎榜里的净持仓变化（净持仓变化 = 多头变动 − 空头变动）："
+        "每家净持仓变化为正记 +1 分，为负记 −1 分；某家那天没有同时上多头榜和空头榜（或变化为 0）记 0 分。"
+        "三家得分相加得到总分：总分 > 0（如 3 分）→ 做多，总分 < 0 → 做空，总分 = 0 → 不操作。"
+        "买卖点：有夜盘的品种，龙虎榜当天收盘后出榜，就在同一天的夜盘开盘买入，一直拿到第二天午盘（日盘最后一根）收盘卖出；"
+        "没有夜盘的品种，第二天早盘开盘买入，当天午盘（日盘最后一根）收盘卖出。每个信号日只做一次。"
+        "持仓跨过夜盘收盘（23:00 / 01:00 / 02:30）不平仓，夜盘收盘时点与出场无关。"
+        "当天龙虎榜缺失、或当天与下一个交易日之间缺行情则不交易。"
+    ),
+    category="龙虎榜",
+    period="1",
+    params={
+        "席位": "平安期货、徽商期货、东方财富期货（龙虎榜里「东方财富期货」或「东方财富」写法均认；不含「东方财富（代客）」）",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "打分": "每家信号日 D 净持仓变化 = 多头变动 − 空头变动：> 0 记 +1，< 0 记 −1，= 0 记 0；总分 = 三家之和（−3 ~ +3）",
+        "上榜规则": "某家那天没有同时上多头榜和空头榜 → 该家当天记 0 分",
+        "做多": "总分 > 0 → 买入 1 手",
+        "做空": "总分 < 0 → 卖出 1 手",
+        "不交易": "总分 = 0 / D 日无龙虎榜数据 / D 日与下一个交易日之间缺行情 / 有夜盘品种缺 D 日夜盘数据",
+        "开仓价（有夜盘品种）": "D 日夜盘第一根 1 分钟线（21:01）的开盘价，与榜单同一天",
+        "开仓价（无夜盘品种）": "D+1 日早盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
+        "平仓价": "D+1 日午盘（日盘最后一根 1 分钟线）收盘价（多数品种 15:00，国债 15:15）",
+        "止盈止损": "无",
+        "手数": "固定 1 手（不使用页面的「每笔手数」）",
+    },
+    managed=True,
+)
+def strategy_lhb_short_retail(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """龙虎榜·做空散户：按信号日 D 三家散户席位的总分定方向。lots 参数不参与。
+
+    买卖点同 strategy_lhb_eastmoney（见 _lhb_entry_plans）：有夜盘 D 日夜盘开盘买、D+1 日午盘收盘卖；无夜盘 D+1 日早盘开盘买、午盘收盘卖。
+    """
+    scores = _lhb_retail_score_by_day(ctx.symbol)
+    if not scores:
+        return []
+    tick = ctx.tick_size
+    fills: list[dict] = []
+    for p in _lhb_entry_plans(bars, ctx.symbol):
+        day = p["signal_day"]
+        got = scores.get(day)
+        if not got or got[0] == 0:
+            continue
+        total, parts = got
+        entry, exit_ = bars[p["entry"]]["open"], bars[p["exit"]]["close"]
+        if not entry or entry <= 0 or not exit_ or exit_ <= 0:
+            continue
+        detail = "、".join(f"{n[:2]}{v:+d}" for n, v in parts.items())
+        fills.append({
+            "side": "long" if total > 0 else "short",
+            "entryIndex": p["entry"], "entryPrice": _snap(entry, tick),
+            "exitIndex": p["exit"], "exitPrice": _snap(exit_, tick), "lots": 1,
+            "reason": "收盘平仓" if _hhmm(bars[p["exit"]]["time"]) == p["close_hhmm"] else "强制平仓",
+            "signal": (f"龙虎榜·做空散户{day[5:]}总分{total:+d}（{detail}）→{'做多' if total > 0 else '做空'}，"
+                       f"{'夜盘' if p['night'] else '早盘'}开盘入"),
+        })
+    return fills
+
+
+# ---------------------------------------------------------------------------
+# 龙虎榜（不做夜盘版）：改成「夜盘开盘买入」之前的原始买卖点——只做日盘，昨天的榜单、今天日盘开盘进、日盘收盘出。
+# 与上面两个策略用同一份信号，只有买卖点不同，方便对比夜盘对结果的影响。
+# ---------------------------------------------------------------------------
+def _lhb_day_only_fills(bars: list[dict], symbol: str, signal_of, tick: float) -> list[dict]:
+    """不做夜盘的买卖点：每个交易日的日盘，按「昨天」（行情里的上一个交易日）的龙虎榜信号定方向，
+    今天日盘第一根 1 分钟线的开盘价进、日盘最后一根 1 分钟线的收盘价出（数据在收盘前结束则按最后一根强平）。
+
+    signal_of(昨天) -> (side, 说明) 或 None（不交易）。
+    只用日盘 K 线（成交量 > 0 且在日盘时段内；夜盘 / 集合竞价单点 / 收盘后尾笔都不算）；
+    昨天必须就是行情里的上一个交易日，龙虎榜缺一天时那天不做，避免拿更早的信号交易。
+    """
+    day_rounds = [r for r in _Rounds(symbol).plan if not r["night"]]
+    if not day_rounds:
+        return []
+    day_from, day_to = day_rounds[0]["first"], day_rounds[-1]["close"]
+    days: dict[str, list[int]] = {}
+    for k, b in enumerate(bars):
+        hhmm = _hhmm(b["time"])
+        if not b.get("volume") or not (day_from <= hhmm <= day_to):
+            continue
+        days.setdefault(_trading_day_of_bar(b["time"]), []).append(k)
+    order = sorted(days)
+
+    fills: list[dict] = []
+    for pos, day in enumerate(order):
+        if pos == 0:
+            continue                                   # 第一个交易日没有「昨天」的行情日，无法确认上一个交易日
+        prev_day = order[pos - 1]
+        sig = signal_of(prev_day)
+        if sig is None:
+            continue
+        side, text = sig
+        idx = days[day]
+        first_i, last_i = idx[0], idx[-1]
+        entry, exit_ = bars[first_i]["open"], bars[last_i]["close"]
+        if not entry or entry <= 0 or not exit_ or exit_ <= 0:
+            continue
+        fills.append({
+            "side": side, "entryIndex": first_i, "entryPrice": _snap(entry, tick),
+            "exitIndex": last_i, "exitPrice": _snap(exit_, tick), "lots": 1,
+            "reason": "收盘平仓" if _hhmm(bars[last_i]["time"]) == day_to else "强制平仓",
+            "signal": text,
+        })
+    return fills
+
+
+@register(
+    id="lhb_eastmoney_day",
+    created="2026-12-09 13:20",
+    name="龙虎榜·东方财富反向（不做夜盘）",
+    description=(
+        "「龙虎榜·东方财富反向」改成夜盘买点之前的原始版本，只做日盘，用来和夜盘版对比。"
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        "看该合约昨天龙虎榜里东方财富席位的净持仓量变化（净持仓变化 = 多头变动 − 空头变动）："
+        "昨天东方财富净持仓减少 → 今天日盘开盘做多；昨天净持仓增加 → 今天日盘开盘做空；"
+        "每个交易日只做一次，收盘（日盘最后一根）全部平仓。"
+        "交易所只公布多、空头各前 20 名：昨天东方财富只要有一侧（多单榜或空单榜）不在榜上，就算不出真实的净持仓变化，"
+        "当天不开仓；昨天没有龙虎榜数据或净持仓变化为 0 同样不开仓。"
+        "只做日盘，不做夜盘，夜盘收盘时点（23:00 / 01:00 / 02:30）与本策略无关。"
+    ),
+    category="龙虎榜",
+    period="1",
+    params={
+        "席位": "东方财富（不含「东方财富（代客）」）",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "信号": "昨天（上一个有龙虎榜数据的交易日）净持仓变化 net_change = 多头变动 − 空头变动",
+        "做多": "昨天净持仓减少（net_change < 0）→ 今天日盘开盘价买入 1 手",
+        "做空": "昨天净持仓增加（net_change > 0）→ 今天日盘开盘价卖出 1 手",
+        "不交易": "昨天东方财富多单榜或空单榜任一侧不在前 20 名 / 净持仓变化为 0 / 昨天不是上一个交易日（缺数据）",
+        "开仓价": "今天日盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
+        "平仓价": "今天日盘最后一根 1 分钟线收盘价（多数品种 15:00，国债 15:15）",
+        "止盈止损": "无",
+        "手数": "固定 1 手（不使用页面的「每笔手数」）",
+    },
+    managed=True,
+)
+def strategy_lhb_eastmoney_day(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """龙虎榜·东方财富（不做夜盘版）：昨天东方财富净持仓减少做多、增加做空，今天日盘开盘进、日盘收盘出。lots 参数不参与。"""
+    net = _lhb_net_change_by_day(ctx.symbol)
+    if not net:
+        return []
+
+    def signal_of(prev_day: str):
+        chg = net.get(prev_day)
+        if not chg:                                    # 没数据 / 变化为 0
+            return None
+        word = "减少→做多" if chg < 0 else "增加→做空"
+        return ("long" if chg < 0 else "short"), f"龙虎榜·东方财富{prev_day[5:]}净持仓{chg:+g}（{word}）"
+
+    return _lhb_day_only_fills(bars, ctx.symbol, signal_of, ctx.tick_size)
+
+
+@register(
+    id="lhb_short_retail_day",
+    created="2026-12-09 13:21",
+    name="龙虎榜·做空散户（不做夜盘）",
+    description=(
+        "「龙虎榜·做空散户」改成夜盘买点之前的原始版本，只做日盘，用来和夜盘版对比。"
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
         "把平安期货、徽商期货、东方财富期货视为散户的代表，看这三家昨天龙虎榜里的净持仓变化（净持仓变化 = 多头变动 − 空头变动）："
         "每家净持仓变化为正记 +1 分，为负记 −1 分；某家那天没有同时上多头榜和空头榜（或变化为 0）记 0 分。"
         "三家得分相加得到总分：总分 > 0（如 3 分）→ 今天日盘开盘做多，总分 < 0 → 开盘做空，总分 = 0 → 不操作；"
         "每个交易日只做一次，收盘（日盘最后一根）全部平仓。"
-        "龙虎榜在收盘后才公布，所以只做日盘，不做夜盘（夜盘开盘时当天的榜单还没出来，那样做会用到未来数据），"
-        "夜盘收盘时点（23:00 / 01:00 / 02:30）与本策略无关；"
+        "只做日盘，不做夜盘，夜盘收盘时点（23:00 / 01:00 / 02:30）与本策略无关；"
         "昨天不是行情里的上一个交易日（龙虎榜缺一天）则不交易。"
     ),
     category="龙虎榜",
@@ -1101,51 +1289,22 @@ def _lhb_retail_score_by_day(symbol: str) -> dict[str, tuple[int, dict[str, int]
     },
     managed=True,
 )
-def strategy_lhb_short_retail(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
-    """龙虎榜·做空散户：按「昨天」三家散户席位的总分定方向，今天日盘开盘进、收盘出。lots 参数不参与。
-
-    「昨天」必须就是行情里的上一个交易日（见 strategy_lhb_eastmoney）；只用日盘 K 线。
-    """
-    day_rounds = [r for r in _Rounds(ctx.symbol).plan if not r["night"]]
-    if not day_rounds:
-        return []
-    day_from, day_to = day_rounds[0]["first"], day_rounds[-1]["close"]
+def strategy_lhb_short_retail_day(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """龙虎榜·做空散户（不做夜盘版）：按昨天三家散户席位总分定方向，今天日盘开盘进、日盘收盘出。lots 参数不参与。"""
     scores = _lhb_retail_score_by_day(ctx.symbol)
     if not scores:
         return []
-    tick = ctx.tick_size
 
-    days: dict[str, list[int]] = {}
-    for k, b in enumerate(bars):
-        hhmm = _hhmm(b["time"])
-        if not b.get("volume") or not (day_from <= hhmm <= day_to):
-            continue
-        days.setdefault(_trading_day_of_bar(b["time"]), []).append(k)
-    order = sorted(days)
-
-    fills: list[dict] = []
-    for pos, day in enumerate(order):
-        if pos == 0:
-            continue
-        prev_day = order[pos - 1]
+    def signal_of(prev_day: str):
         got = scores.get(prev_day)
         if not got or got[0] == 0:
-            continue
+            return None
         total, parts = got
-        idx = days[day]
-        first_i, last_i = idx[0], idx[-1]
-        entry, exit_ = bars[first_i]["open"], bars[last_i]["close"]
-        if not entry or entry <= 0 or not exit_ or exit_ <= 0:
-            continue
         detail = "、".join(f"{n[:2]}{v:+d}" for n, v in parts.items())
-        fills.append({
-            "side": "long" if total > 0 else "short",
-            "entryIndex": first_i, "entryPrice": _snap(entry, tick),
-            "exitIndex": last_i, "exitPrice": _snap(exit_, tick), "lots": 1,
-            "reason": "收盘平仓" if _hhmm(bars[last_i]["time"]) == day_to else "强制平仓",
-            "signal": f"龙虎榜·做空散户{prev_day[5:]}总分{total:+d}（{detail}）→{'做多' if total > 0 else '做空'}",
-        })
-    return fills
+        return ("long" if total > 0 else "short"), \
+            f"龙虎榜·做空散户{prev_day[5:]}总分{total:+d}（{detail}）→{'做多' if total > 0 else '做空'}"
+
+    return _lhb_day_only_fills(bars, ctx.symbol, signal_of, ctx.tick_size)
 
 
 def _snap(price: float, tick: float) -> float:

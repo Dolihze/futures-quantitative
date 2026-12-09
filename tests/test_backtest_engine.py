@@ -521,8 +521,8 @@ def test_anti_grid_parameters_are_ticks_not_percent():
 
 def test_strategies_sorted_by_created_newest_first():
     ids = [s["id"] for s in be.list_strategies()]
-    assert ids[:7] == ["lhb_short_retail", "lhb_eastmoney", "open_chase_long", "judged_grid_mr", "judged_grid",
-                       "anti_grid_short", "anti_martingale"]   # 最新的在最前
+    assert ids[:9] == ["lhb_short_retail_day", "lhb_eastmoney_day", "lhb_short_retail", "lhb_eastmoney",
+                       "open_chase_long", "judged_grid_mr", "judged_grid", "anti_grid_short", "anti_martingale"]   # 最新的在最前
     assert "trend_swing" not in ids and "trend_swing" not in be.STRATEGIES  # 三波段趋势跟随已移除
     assert ids[-1] == "reversal"                                           # 反转信号(11-13) 现在是最旧的
     created = [s["created"] for s in be.list_strategies()]
