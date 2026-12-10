@@ -18,6 +18,7 @@
     </div>
 
     <template #footer>
+      <el-button size="small" @click="visible = false">取消</el-button>
       <el-button size="small" type="primary" @click="visible = false">完成</el-button>
     </template>
   </el-dialog>

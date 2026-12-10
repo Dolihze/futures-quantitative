@@ -5500,6 +5500,18 @@
             ],
             "default": null,
             "title": "Password Saved"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Warning"
           }
         },
         "required": [

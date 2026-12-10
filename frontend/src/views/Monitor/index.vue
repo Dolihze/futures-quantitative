@@ -129,37 +129,37 @@
           <!-- 跟单（策略 id 沿用 reverse；方向由 follow_mode 决定） -->
           <el-form v-if="configId === 'reverse'" label-position="top" size="small" @submit.prevent>
             <el-form-item label="跟单方向" class="inline-field">
-              <el-select v-model="cfg.strategies.reverse.follow_mode" :disabled="running">
+              <el-select v-model="draft.follow_mode" :disabled="running">
                 <el-option label="反向跟单" value="reverse" />
                 <el-option label="正向跟单" value="forward" />
               </el-select>
             </el-form-item>
             <el-form-item label="手数模式" class="inline-field">
-              <el-select v-model="cfg.strategies.reverse.size_mode" :disabled="running">
+              <el-select v-model="draft.size_mode" :disabled="running">
                 <el-option label="固定倍数" value="multiple" />
                 <el-option label="固定手数" value="fixed" />
               </el-select>
             </el-form-item>
-            <el-form-item v-if="cfg.strategies.reverse.size_mode !== 'fixed'" label="倍数" class="inline-field">
-              <el-input-number v-model="cfg.strategies.reverse.multiplier" :min="0.01" :max="100" :step="0.1" :precision="2"
+            <el-form-item v-if="draft.size_mode !== 'fixed'" label="倍数" class="inline-field">
+              <el-input-number v-model="draft.multiplier" :min="0.01" :max="100" :step="0.1" :precision="2"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
             <el-form-item v-else label="每笔固定手数" class="inline-field">
-              <el-input-number v-model="cfg.strategies.reverse.fixed_volume" :min="1" :max="10000" :step="1" :precision="0"
+              <el-input-number v-model="draft.fixed_volume" :min="1" :max="10000" :step="1" :precision="0"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
             <el-form-item label="下单方式" class="inline-field">
-              <el-select v-model="cfg.strategies.reverse.order_type" :disabled="running">
+              <el-select v-model="draft.order_type" :disabled="running">
                 <el-option label="市价下单" value="market" />
                 <el-option label="限价下单" value="limit" />
               </el-select>
             </el-form-item>
-            <el-form-item v-if="cfg.strategies.reverse.order_type !== 'market'" label="开仓偏移（跳）" class="inline-field">
-              <el-input-number v-model="cfg.strategies.reverse.price_offset_ticks" :min="0" :max="100" :step="1" :precision="0"
+            <el-form-item v-if="draft.order_type !== 'market'" label="开仓偏移（跳）" class="inline-field">
+              <el-input-number v-model="draft.price_offset_ticks" :min="0" :max="100" :step="1" :precision="0"
                                controls-position="right" align="left" :disabled="running" />
             </el-form-item>
             <el-form-item label="品种白名单">
-              <el-select v-model="cfg.strategies.reverse.symbol_whitelist" multiple filterable allow-create default-first-option
+              <el-select v-model="draft.symbol_whitelist" multiple filterable allow-create default-first-option
                          :disabled="running" placeholder="不选 = 全部品种" style="width: 100%"
                          popper-class="monitor-broker-popper">
                 <el-option v-for="p in FUTURES_PRODUCTS" :key="p.value" :value="p.value"
@@ -169,7 +169,8 @@
           </el-form>
 
           <template #footer>
-            <el-button size="small" type="primary" @click="configVisible = false">完成</el-button>
+            <el-button size="small" @click="configVisible = false">取消</el-button>
+            <el-button size="small" type="primary" @click="confirmConfig">保存</el-button>
           </template>
         </el-dialog>
 
@@ -481,9 +482,22 @@ const enabledStrategyText = computed(() =>
 const configVisible = ref(false)
 const configId = ref('')
 const currentDef = computed(() => STRATEGY_DEFS.find(s => s.id === configId.value))
+// 弹窗里编辑的是草稿副本，只有点「保存」才写回 cfg（并触发自动保存）；
+// 直接关闭弹窗（右上角 ×、Esc、点遮罩）则丢弃草稿，配置保持不变
+/** @type {import('vue').Ref<Record<string, any>>} */
+const draft = ref({})
 const openConfig = (id) => {
   configId.value = id
+  draft.value = JSON.parse(JSON.stringify(cfg.strategies[id]))
   configVisible.value = true
+}
+const confirmConfig = () => {
+  if (!running.value && configId.value) {
+    const id = configId.value
+    // enabled 由弹窗外的开关控制，不被草稿覆盖
+    cfg.strategies[id] = { ...draft.value, enabled: cfg.strategies[id].enabled }
+  }
+  configVisible.value = false
 }
 
 const buildConfig = () => JSON.parse(JSON.stringify({ strategies: cfg.strategies }))

@@ -62,6 +62,7 @@ class SavedCredentials(_Model):
 class LoginResult(ApiResult):
     data: Optional[Any] = None
     password_saved: Optional[bool] = None
+    warning: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
