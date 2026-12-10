@@ -195,12 +195,110 @@ def _read_text(path):
         return f.read()
 
 
-def export_zip():
-    """把全部日志打成 zip，返回 bytes；没有任何日志文件返回 None。
+def parse_dates(raw):
+    """解析导出接口的 ?dates=2026-12-01,2026-12-03。
+
+    没传（None）= 不过滤，返回 None；传了就返回合法日期列表（去重、保序），格式不对的项忽略，
+    全部不合法得到空列表（调用方据此导出空结果，不会退化成「全部」）。运行日志与应用日志导出共用。"""
+    if raw is None:
+        return None
+    out = []
+    for part in str(raw).split(','):
+        part = part.strip()
+        try:
+            time.strptime(part, "%Y-%m-%d")
+        except ValueError:
+            continue
+        if part not in out:
+            out.append(part)
+    return out
+
+
+def _valid_day(s):
+    try:
+        time.strptime(s, "%Y-%m-%d")
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+def parse_range(start, end):
+    """解析导出接口的 ?start=YYYY-MM-DD&end=YYYY-MM-DD（含两端）。
+
+    两个都没传（None / 空串）= 不按范围过滤，返回 None；只传一端 = 另一端不设限；
+    传了但格式不对 / 开始晚于结束 = 返回 ("", "")，调用方据此导出空结果（不会退化成「全部」）。
+    返回 (start, end)，不限的一端是 None。"""
+    start = (start or "").strip() or None
+    end = (end or "").strip() or None
+    if start is None and end is None:
+        return None
+    if (start is not None and not _valid_day(start)) or (end is not None and not _valid_day(end)):
+        return ("", "")
+    if start is not None and end is not None and start > end:
+        return ("", "")
+    return (start, end)
+
+
+def in_range(day, rng):
+    """'YYYY-MM-DD' 是否落在 parse_range 的结果里（None = 不限）。"""
+    if rng is None:
+        return True
+    lo, hi = rng
+    if lo == "" and hi == "":
+        return False
+    return (lo is None or day >= lo) and (hi is None or day <= hi)
+
+
+_FILE_DATE_RE = re.compile(rf"^{re.escape(LOG_PREFIX)}(\d{{4}})(\d{{2}})(\d{{2}}){re.escape(LOG_SUFFIX)}$")
+
+
+def _file_date(path):
+    """日志文件名 app_YYYYMMDD.log -> 'YYYY-MM-DD'；不是日志文件返回 None。"""
+    m = _FILE_DATE_RE.match(os.path.basename(path))
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else None
+
+
+def list_dates():
+    """有日志的日期列表 [{date: 'YYYY-MM-DD', size: 字节数}]，最新在前。供导出弹框选择日期。"""
+    out = []
+    for path in list_files():
+        d = _file_date(path)
+        if not d:
+            continue
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        out.append({"date": d, "size": size})
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return out
+
+
+def has_crash_log():
+    """是否存在非空的原生崩溃日志。"""
+    crash = os.path.join(data_dir(), CRASH_LOG_NAME)
+    try:
+        return os.path.getsize(crash) > 0
+    except OSError:
+        return False
+
+
+def export_zip(dates=None, date_range=None):
+    """把日志打成 zip，返回 bytes；没有可导出的日志文件返回 None。
+
+    dates：None = 不按离散日期过滤；传入 ['YYYY-MM-DD', ...] 只导出这些天的日志文件。
+    date_range：parse_range 的结果，(start, end) 含两端，None = 不限。两者同时给时取交集。
+    原生崩溃日志始终带上（它不分日期、体积很小、排查崩溃必需）。
+    选了日期 / 范围但其中都没有日志、也没有崩溃日志时返回 None。
 
     倒序：日期最新的文件排在 zip 最前面；每个日志文件里最新的记录在最上面。
     崩溃日志（faulthandler 的原生堆栈，多行成段、没有逐行时间戳）原样放入，不倒序，免得把堆栈读反。"""
     files = list_files()
+    if dates is not None or date_range is not None:
+        wanted = set(dates) if dates is not None else None
+        files = [p for p in files
+                 if os.path.basename(p) == CRASH_LOG_NAME
+                 or ((wanted is None or _file_date(p) in wanted) and in_range(_file_date(p) or "", date_range))]
     if not files:
         return None
     crash_name = CRASH_LOG_NAME

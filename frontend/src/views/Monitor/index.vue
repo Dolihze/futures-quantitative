@@ -183,6 +183,10 @@
         <!-- 异常提醒：掉线 / 暂停 / 退出时发短信，外加外部心跳兜底进程死亡（设置里的一项） -->
         <NotifyDialog v-model="notifyVisible" />
 
+        <!-- 导出运行日志：先选日期，只导出所选日期的日志 -->
+        <LogExportDialog v-model="logExportVisible" title="导出运行日志"
+                         :load-dates="loadLogDates" :format-meta="formatLogMeta" :do-export="doExportLogs" />
+
         <!-- 步骤 3：启动 -->
         <section class="control-panel start-panel">
           <div class="panel-head">
@@ -220,7 +224,7 @@
         <section class="control-panel logs-panel">
           <div class="panel-head">
             <h3>运行日志</h3>
-            <el-button size="small" :disabled="!logs.length" :loading="exportingLogs" @click="handleExportLogs">
+            <el-button size="small" :disabled="!logs.length" @click="logExportVisible = true">
               导出 Excel
             </el-button>
           </div>
@@ -403,10 +407,11 @@ import { getBrokers } from '@/api'
 import {
   monitorLogin, monitorLogout, getMonitorAccount, getMonitorStatus, getMonitorRecords,
   getMonitorCredentials, deleteMonitorCredential, startCopy, stopCopy, saveCopyConfig, resumeCopy,
-  exportMonitorLogs
+  exportMonitorLogs, getMonitorLogDates
 } from '@/api/monitor'
-import { isTauri } from '@/utils/backend'
+import { saveBlobAs, timestampForFilename } from '@/utils/saveFile'
 import { useUserStore } from '@/stores/user'
+import LogExportDialog from '@/components/LogExportDialog.vue'
 import RecordHistoryDialog from './RecordHistoryDialog.vue'
 import NotifyDialog from './NotifyDialog.vue'
 import SettingsDialog from './SettingsDialog.vue'
@@ -553,46 +558,24 @@ const orderStatusClass = (o) => {
 }
 const fmtPrice = (v) => (v === null || v === undefined || v === '' ? '--' : String(Number(Number(v).toFixed(6))))
 
-// ---- 导出运行日志为 Excel ----
-const exportingLogs = ref(false)
-const handleExportLogs = async () => {
-  exportingLogs.value = true
+// ---- 导出运行日志为 Excel：先在弹框里选日期，只导出所选日期 ----
+const logExportVisible = ref(false)
+const loadLogDates = async () => {
+  const res = await getMonitorLogDates()
+  return (res?.data?.dates || []).map((d) => ({ date: d.date, value: d.count }))
+}
+const formatLogMeta = (days, total) => `${total} 条`
+const compactDay = (s) => s.replaceAll('-', '')
+const doExportLogs = async ({ start, end }) => {
   try {
-    const d = new Date()
-    const p = (n) => String(n).padStart(2, '0')
-    const filename = `运行日志_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.xlsx`
-
-    if (isTauri()) {
-      // 桌面端：WebView2 的 <a download> 会静默存到系统下载文件夹，所以改用原生「另存为」对话框
-      const { core } = window.__TAURI__
-      const path = await core.invoke('plugin:dialog|save', {
-        options: { defaultPath: filename, filters: [{ name: 'Excel', extensions: ['xlsx'] }] },
-      })
-      if (!path) return   // 用户取消
-      const blob = await exportMonitorLogs()
-      const data = Array.from(new Uint8Array(await blob.arrayBuffer()))
-      await core.invoke('save_file', { path, data })
-      notify.success(`运行日志已导出：${path}`)
-      return
-    }
-
-    const blob = await exportMonitorLogs()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 10000)
-    notify.success('运行日志已导出')
+    const label = start === end ? compactDay(start) : `${compactDay(start)}-${compactDay(end)}`
+    const filename = `运行日志_${label}_${timestampForFilename()}.xlsx`
+    const saved = await saveBlobAs(await exportMonitorLogs({ start, end }), filename, { name: 'Excel', extensions: ['xlsx'] })
+    if (saved) notify.success(`运行日志已导出：${saved}`)
   } catch (e) {
     notify.error('导出运行日志失败')
-  } finally {
-    exportingLogs.value = false
   }
 }
-
 // 盈利价差 = 每手赚（亏）了多少个价格点：多头 = 最新价 − 开仓均价，空头 = 开仓均价 − 最新价（与下单交易页一致）。
 // 盈利为正、亏损为负；拿不到最新价或开仓均价时显示 --
 const priceDiff = (p) => {

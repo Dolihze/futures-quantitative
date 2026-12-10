@@ -1,4 +1,4 @@
-﻿"""运行日志持久化（SQLite）测试：python -m pytest tests/test_log_store.py -q"""
+"""运行日志持久化（SQLite）测试：python -m pytest tests/test_log_store.py -q"""
 import io
 import os
 import sys
@@ -145,3 +145,94 @@ def test_export_only_contains_current_account_logs(as_account):
     r = app.test_client().get("/api/monitor/logs/export")
     rows = [[c.value for c in row] for row in load_workbook(io.BytesIO(r.data)).active.iter_rows()]
     assert [row[2] for row in rows[1:]] == ["u2 的日志"]
+
+
+# ---- 按日期导出 ----
+
+def _ts(day, hms="12:00:00"):
+    return time.mktime(time.strptime(f"{day} {hms}", "%Y-%m-%d %H:%M:%S"))
+
+
+def _export_rows(query=""):
+    app.config["TESTING"] = True
+    r = app.test_client().get("/api/monitor/logs/export" + query)
+    return [[c.value for c in row] for row in load_workbook(io.BytesIO(r.data)).active.iter_rows()][1:]
+
+
+def test_dates_with_logs_and_filtered_all_logs(as_account):
+    as_account("simnow", "u1")
+    log_store.add(_ts("2026-12-01"), "info", "d1", "simnow", "u1")
+    log_store.add(_ts("2026-12-01", "23:59:59"), "info", "d1-late", "simnow", "u1")
+    log_store.add(_ts("2026-12-02"), "info", "d2", "simnow", "u1")
+    log_store.add(_ts("2026-12-03"), "info", "d3", "simnow", "u1")
+    log_store.add(_ts("2026-12-02"), "info", "别人的", "simnow", "u2")
+    assert log_store.dates_with_logs("simnow", "u1") == [
+        {"date": "2026-12-03", "count": 1}, {"date": "2026-12-02", "count": 1}, {"date": "2026-12-01", "count": 2}]
+    got = log_store.all_logs("simnow", "u1", ["2026-12-01", "2026-12-03"])
+    assert [r["msg"] for r in got] == ["d1", "d1-late", "d3"]         # 含当天 23:59:59，不含 12-02 和别的账号
+    assert log_store.all_logs("simnow", "u1", []) == []                # 空选择不是「全部」
+    assert log_store.all_logs("simnow", "u1", ["bad"]) == []
+
+
+def test_export_route_filters_by_dates_and_dates_route(as_account):
+    as_account("simnow", "u1")
+    log_store.add(_ts("2026-12-01"), "info", "d1", "simnow", "u1")
+    log_store.add(_ts("2026-12-02"), "info", "d2", "simnow", "u1")
+    app.config["TESTING"] = True
+    body = app.test_client().get("/api/monitor/logs/dates").get_json()
+    assert [d["date"] for d in body["data"]["dates"]] == ["2026-12-02", "2026-12-01"]
+    assert [r[2] for r in _export_rows("?dates=2026-12-02")] == ["d2"]
+    assert _export_rows("?dates=2030-01-01") == []                     # 选了没日志的日期：空表，不退回内存日志
+
+
+def test_dates_route_empty_when_not_logged_in(as_account):
+    app.config["TESTING"] = True
+    assert app.test_client().get("/api/monitor/logs/dates").get_json()["data"]["dates"] == []
+
+
+# ---- 监控账号的日志归属：记在当前交易账号名下，文案带期货公司 ----
+
+def test_monitor_connect_log_belongs_to_trading_account(as_account, monkeypatch):
+    from backend.core import ctp_service
+    as_account("simnow", "u1")
+    monkeypatch.setattr(ctp_service, "monitor_login", lambda *a, **k: {"success": True})
+    app.config["TESTING"] = True
+    app.test_client().post("/api/monitor/login", json={"broker": "simnow", "username": "m1", "password": "x"})
+    msgs = [r["msg"] for r in log_store.recent(10, "simnow", "u1")]
+    assert msgs == ["监控账号 simnow/m1 已连接"]
+    as_account("simnow", "u2")
+    assert log_store.recent(10, "simnow", "u2") == []                   # 别的交易账号看不到
+
+
+# ---- 按日期范围导出 ----
+
+def test_all_logs_by_range_includes_both_ends(as_account):
+    as_account("simnow", "u1")
+    for day in ("2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"):
+        log_store.add(_ts(day, "00:00:00"), "info", day + "-early", "simnow", "u1")
+        log_store.add(_ts(day, "23:59:59"), "info", day + "-late", "simnow", "u1")
+    got = [r["msg"] for r in log_store.all_logs("simnow", "u1", date_range=("2026-12-02", "2026-12-03"))]
+    assert got == ["2026-12-02-early", "2026-12-02-late", "2026-12-03-early", "2026-12-03-late"]
+    assert len(log_store.all_logs("simnow", "u1", date_range=("2026-12-03", None))) == 4   # 只给开始
+    assert len(log_store.all_logs("simnow", "u1", date_range=(None, "2026-12-01"))) == 2   # 只给结束
+    assert log_store.all_logs("simnow", "u1", date_range=("", "")) == []                    # 无效范围 = 空
+
+
+def test_all_logs_with_many_discrete_dates_does_not_hit_sqlite_variable_limit(as_account):
+    as_account("simnow", "u1")
+    log_store.add(_ts("2026-12-02"), "info", "命中", "simnow", "u1")
+    log_store.add(_ts("2026-12-03"), "info", "没选", "simnow", "u1")
+    days = [time.strftime("%Y-%m-%d", time.localtime(_ts("2020-01-01") + i * 86400)) for i in range(1500)]   # 2020 ~ 2024，远离测试数据
+    assert "2026-12-03" not in days
+    days.append("2026-12-02")
+    assert [r["msg"] for r in log_store.all_logs("simnow", "u1", days)] == ["命中"]
+
+
+def test_monitor_export_route_by_range(as_account):
+    as_account("simnow", "u1")
+    log_store.add(_ts("2026-12-01"), "info", "d1", "simnow", "u1")
+    log_store.add(_ts("2026-12-02"), "info", "d2", "simnow", "u1")
+    log_store.add(_ts("2026-12-03"), "info", "d3", "simnow", "u1")
+    assert [r[2] for r in _export_rows("?start=2026-12-02&end=2026-12-03")] == ["d2", "d3"]
+    assert _export_rows("?start=2030-01-01&end=2030-01-02") == []              # 范围内没有：空表，不退回内存日志
+    assert _export_rows("?start=bad") == []                                     # 无效范围：空表，不是全部

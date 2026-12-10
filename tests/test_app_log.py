@@ -218,3 +218,93 @@ def test_export_route(logdir):
     assert "filename*=UTF-8''" in resp.headers["Content-Disposition"]
     zf = zipfile.ZipFile(io.BytesIO(resp.data))
     assert "route test line" in zf.read(zf.namelist()[0]).decode("utf-8")
+
+
+# ---------- 按日期导出 ----------
+
+def _seed_days(logdir):
+    sys.stdout = io.StringIO()
+    app_log.install()
+    for day in ("20261201", "20261203", "20261205"):
+        (logdir / f"app_{day}.log").write_text(f"[{day[:4]}-{day[4:6]}-{day[6:]} 09:00:00.000] line-{day}\n", encoding="utf-8")
+
+
+def test_list_dates_newest_first(logdir):
+    _seed_days(logdir)
+    (logdir / "notes.txt").write_text("x", encoding="utf-8")
+    dates = [d["date"] for d in app_log.list_dates() if d["date"] <= "2026-12-05"]    # install() 会写出今天的文件，排除掉
+    assert dates == ["2026-12-05", "2026-12-03", "2026-12-01"]
+    assert all(d["size"] >= 0 for d in app_log.list_dates())
+
+
+def test_export_zip_only_selected_dates_but_keeps_crash_log(logdir):
+    _seed_days(logdir)
+    (logdir.parent / app_log.CRASH_LOG_NAME).write_text("crash!", encoding="utf-8")
+    zf = zipfile.ZipFile(io.BytesIO(app_log.export_zip(["2026-12-03"])))
+    assert sorted(zf.namelist()) == sorted(["app_20261203.log", app_log.CRASH_LOG_NAME])
+
+
+def test_export_zip_selected_dates_without_logs_returns_none(logdir):
+    _seed_days(logdir)
+    assert app_log.export_zip(["2020-01-01"]) is None                 # 没有这天的日志、也没有崩溃日志
+    assert app_log.export_zip([]) is None                             # 空选择不会退化成「全部」
+
+
+def test_parse_dates():
+    assert app_log.parse_dates(None) is None
+    assert app_log.parse_dates("2026-12-01, 2026-12-03,2026-12-01") == ["2026-12-01", "2026-12-03"]
+    assert app_log.parse_dates("bad,2026-13-40") == []
+    assert app_log.parse_dates("") == []
+
+
+def test_dates_and_export_routes(logdir):
+    from backend.app import app
+    client = app.test_client()
+    _seed_days(logdir)
+    body = client.get("/api/logs/dates").get_json()
+    assert body["success"]
+    assert [d["date"] for d in body["data"]["dates"] if d["date"] <= "2026-12-05"] == ["2026-12-05", "2026-12-03", "2026-12-01"]
+    assert body["data"]["crash"] is False
+    resp = client.get("/api/logs/export?dates=2026-12-05,2026-12-01")
+    names = zipfile.ZipFile(io.BytesIO(resp.data)).namelist()
+    assert names == ["app_20261205.log", "app_20261201.log"]
+    assert client.get("/api/logs/export?dates=2020-01-01").status_code == 404
+
+
+# ---------- 按日期范围导出（日志很多天时用 start / end，而不是逐天列出） ----------
+
+def test_parse_range():
+    assert app_log.parse_range(None, None) is None
+    assert app_log.parse_range("", "  ") is None
+    assert app_log.parse_range("2026-12-01", "2026-12-05") == ("2026-12-01", "2026-12-05")
+    assert app_log.parse_range("2026-12-01", None) == ("2026-12-01", None)       # 只给一端：另一端不设限
+    assert app_log.parse_range(None, "2026-12-05") == (None, "2026-12-05")
+    assert app_log.parse_range("bad", "2026-12-05") == ("", "")                   # 无效 -> 空结果，不退化成「全部」
+    assert app_log.parse_range("2026-12-06", "2026-12-05") == ("", "")            # 开始晚于结束
+
+
+def test_in_range():
+    assert app_log.in_range("2026-12-03", None)
+    assert app_log.in_range("2026-12-03", ("2026-12-03", "2026-12-03"))           # 两端都含
+    assert not app_log.in_range("2026-12-04", ("2026-12-01", "2026-12-03"))
+    assert app_log.in_range("2099-01-01", ("2026-12-01", None))
+    assert not app_log.in_range("2026-12-03", ("", ""))
+
+
+def test_export_zip_by_range_includes_both_ends_and_crash(logdir):
+    _seed_days(logdir)                                                            # 1 / 3 / 5 日
+    (logdir.parent / app_log.CRASH_LOG_NAME).write_text("crash!", encoding="utf-8")
+    zf = zipfile.ZipFile(io.BytesIO(app_log.export_zip(date_range=("2026-12-01", "2026-12-03"))))
+    assert sorted(zf.namelist()) == sorted(["app_20261203.log", "app_20261201.log", app_log.CRASH_LOG_NAME])
+    zf = zipfile.ZipFile(io.BytesIO(app_log.export_zip(date_range=("2026-12-04", "2026-12-05"))))
+    assert "app_20261205.log" in zf.namelist() and "app_20261203.log" not in zf.namelist()
+
+
+def test_export_route_by_range(logdir):
+    from backend.app import app
+    client = app.test_client()
+    _seed_days(logdir)
+    names = zipfile.ZipFile(io.BytesIO(client.get("/api/logs/export?start=2026-12-02&end=2026-12-05").data)).namelist()
+    assert names == ["app_20261205.log", "app_20261203.log"]
+    assert client.get("/api/logs/export?start=2020-01-01&end=2020-01-02").status_code == 404
+    assert client.get("/api/logs/export?start=bad&end=2026-12-05").status_code == 404   # 无效范围不会导出全部

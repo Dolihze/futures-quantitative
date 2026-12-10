@@ -7,7 +7,7 @@ from flask import Blueprint, Response, jsonify, request
 from openpyxl import Workbook
 from openpyxl.styles import Font
 
-from backend.core import copy_trading, credential_store, ctp_service, log_store, notifier, record_store
+from backend.core import app_log, copy_trading, credential_store, ctp_service, log_store, notifier, record_store
 
 bp = Blueprint('monitor', __name__)
 
@@ -15,6 +15,11 @@ XLSX_MIMETYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.she
 LOG_LEVEL_TEXT = {"info": "信息", "warn": "警告", "error": "错误"}
 
 MONITOR_CRED_SLOT = "monitor"   # 被监控账号的凭据槽位（见 credential_store）
+
+
+def _monitor_label(broker, username):
+    """日志里显示监控账号：期货公司/账号（同名账号在不同期货公司下也能分清）。"""
+    return f"{broker}/{username}" if broker else str(username)
 
 
 @bp.route('/api/monitor/login', methods=['POST'])
@@ -32,8 +37,11 @@ def monitor_login():
         return jsonify({"success": False, "message": "跟单运行中，请先停止跟单再更换被监控账号"})
     result = ctp_service.monitor_login(broker, username, password,
                                        copy_trading.engine.on_source_trade)
+    # 归属约定：监控账号的连接 / 断开日志属于「当前登录的交易账号」（engine.log 按交易账号入库），
+    # 因为监控账号只是交易账号的跟单对象；文案里带上期货公司，同名账号才分得清
+    label = _monitor_label(broker, username)
     if result.get("success"):
-        copy_trading.engine.log(f"监控账号 {username} 已连接")
+        copy_trading.engine.log(f"监控账号 {label} 已连接")
         # 「记住账号密码」：只在登录成功后才保存（避免存下输错的密码）。
         # 取消勾选只删除「这个期货公司下的这个账号」的记录，不影响其它已保存的账号（与登录页一致）。
         # 存在独立槽位，不影响登录页记住的交易账号
@@ -44,7 +52,7 @@ def monitor_login():
             credential_store.remove(broker, username, slot=MONITOR_CRED_SLOT)
         result = {**result, "password_saved": password_saved}
     else:
-        copy_trading.engine.log(f"监控账号 {username} 连接失败：{result.get('message') or '未知原因'}", "warn")
+        copy_trading.engine.log(f"监控账号 {label} 连接失败：{result.get('message') or '未知原因'}", "warn")
     return jsonify(result)
 
 
@@ -81,7 +89,7 @@ def monitor_logout():
     copy_trading.engine.stop("断开被监控账号")
     ctp_service.monitor_logout()
     if user:
-        copy_trading.engine.log(f"监控账号 {user[1]} 已断开")
+        copy_trading.engine.log(f"监控账号 {_monitor_label(*user)} 已断开")
     return jsonify({"success": True})
 
 
@@ -172,14 +180,33 @@ def build_logs_xlsx(logs):
     return buf.getvalue()
 
 
+@bp.route('/api/monitor/logs/dates')
+def monitor_logs_dates():
+    """当前交易账号的运行日志有哪些日期可导出（最新在前），供「导出」弹框选择。
+    data.dates: [{date: 'YYYY-MM-DD', count: 条数}]；没登录交易账号时为空。"""
+    acc = copy_trading.engine._account()
+    dates = log_store.dates_with_logs(acc[0], acc[1]) if copy_trading.engine._logged_in(acc) else []
+    return jsonify({"success": True, "data": {"dates": dates}})
+
+
 @bp.route('/api/monitor/logs/export')
 def monitor_logs_export():
-    """导出运行日志为 Excel（.xlsx），时间正序"""
-    # 导出数据库里保留期内的全部历史日志（不只是界面显示的最近 300 条）
+    """导出运行日志为 Excel（.xlsx），时间正序。
+
+    ?start=YYYY-MM-DD&end=YYYY-MM-DD 导出日期范围（含两端，可只传一端）；
+    ?dates=YYYY-MM-DD,YYYY-MM-DD 导出离散的几天；都不传导出保留期内的全部日期。"""
+    dates = app_log.parse_dates(request.args.get('dates'))
+    date_range = app_log.parse_range(request.args.get('start'), request.args.get('end'))
+    # 导出数据库里保留期内的历史日志（不只是界面显示的最近 300 条）
     acc = copy_trading.engine._account()
-    history = log_store.all_logs(acc[0], acc[1]) if copy_trading.engine._logged_in(acc) else []
-    # build_logs_xlsx 接收「最新在前」的列表；数据库读不出来（异常 / 空）时退回内存里的日志
-    logs = list(reversed(history)) if history else copy_trading.engine.get_logs()
+    history = (log_store.all_logs(acc[0], acc[1], dates, date_range)
+               if copy_trading.engine._logged_in(acc) else [])
+    if dates is not None or date_range is not None:
+        # 选了日期就严格按所选导出，不退回内存日志（否则会混进没选的日期）
+        logs = list(reversed(history))
+    else:
+        # build_logs_xlsx 接收「最新在前」的列表；数据库读不出来（异常 / 空）时退回内存里的日志
+        logs = list(reversed(history)) if history else copy_trading.engine.get_logs()
     data = build_logs_xlsx(logs)
     filename = f"运行日志_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"
     # filename* 用 RFC 5987 编码，中文文件名在各浏览器 / WebView 里都不会乱码

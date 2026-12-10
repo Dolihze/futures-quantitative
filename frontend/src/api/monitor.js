@@ -74,10 +74,26 @@ export function purgeMonitorRecords(before) {
   return http({ url: '/api/monitor/records/purge', method: 'post', data: { before }, silent: true })
 }
 
-// 导出运行日志为 Excel：返回 xlsx 二进制（Blob），不是 JSON
-/** @returns {Promise<Blob>} */
-export function exportMonitorLogs() {
-  return http({ url: '/api/monitor/logs/export', method: 'get', responseType: 'blob', silent: true })
+// 当前交易账号的运行日志有哪些日期可导出（最新在前）：{ success, data: { dates: [{ date, count }] } }
+/** @returns {Promise<{ success: boolean, data?: { dates: { date: string, count: number }[] } }>} */
+export function getMonitorLogDates() {
+  return http({ url: '/api/monitor/logs/dates', method: 'get', silent: true })
+}
+
+// 导出运行日志为 Excel：返回 xlsx 二进制（Blob），不是 JSON。
+// range（{ start, end }，YYYY-MM-DD，含两端）只导出这段日期；不传导出保留期内的全部日期
+/**
+ * @param {{ start?: string, end?: string }} [range]
+ * @returns {Promise<Blob>}
+ */
+export function exportMonitorLogs(range) {
+  return http({
+    url: '/api/monitor/logs/export',
+    method: 'get',
+    params: range,
+    responseType: 'blob',
+    silent: true
+  })
 }
 
 /**

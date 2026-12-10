@@ -56,11 +56,10 @@
 
         <div
           class="user-menu-item"
-          :class="{ 'is-disabled': exportingLogs }"
           role="menuitem"
-          @click="handleExportLogs"
+          @click="openExportLogs"
         >
-          {{ exportingLogs ? '导出中…' : '导出日志' }}
+          导出日志
         </div>
 
         <div class="user-menu-divider"></div>
@@ -79,6 +78,15 @@
         </div>
       </div>
     </el-popover>
+
+    <!-- 导出日志：先选日期，再导出所选日期的日志（崩溃日志始终附带） -->
+    <LogExportDialog
+      v-model="logDialogVisible"
+      title="导出应用日志"
+      :load-dates="loadLogDates"
+      :format-meta="formatLogMeta"
+      :do-export="doExportLogs"
+    />
   </div>
 </template>
 
@@ -87,7 +95,8 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import { notify } from '@/utils/notify'
-import { logout, exportAppLogs } from '@/api'
+import { logout, exportAppLogs, getAppLogDates } from '@/api'
+import LogExportDialog from '@/components/LogExportDialog.vue'
 import { saveBlobAs, timestampForFilename } from '@/utils/saveFile'
 import { useUserStore } from '@/stores/user'
 import { THEMES, useThemeStore } from '@/stores/theme'
@@ -121,20 +130,36 @@ const selectTheme = (value) => {
 }
 
 // ---------- 导出日志 ----------
-const exportingLogs = ref(false)
+const logDialogVisible = ref(false)
 
-const handleExportLogs = async () => {
-  if (exportingLogs.value) return
+const openExportLogs = () => {
   closeMenu()
-  exportingLogs.value = true
+  logDialogVisible.value = true
+}
+
+const formatSize = (bytes) => {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+const loadLogDates = async () => {
+  const res = await getAppLogDates()
+  return (res?.data?.dates || []).map((d) => ({ date: d.date, value: d.size }))
+}
+
+const formatLogMeta = (days, total) => formatSize(total)
+
+const compactDay = (s) => s.replaceAll('-', '')
+
+const doExportLogs = async ({ start, end }) => {
   try {
-    const filename = `应用日志_${timestampForFilename()}.zip`
-    const saved = await saveBlobAs(await exportAppLogs(), filename, { name: 'ZIP', extensions: ['zip'] })
+    const label = start === end ? compactDay(start) : `${compactDay(start)}-${compactDay(end)}`
+    const filename = `应用日志_${label}_${timestampForFilename()}.zip`
+    const saved = await saveBlobAs(await exportAppLogs({ start, end }), filename, { name: 'ZIP', extensions: ['zip'] })
     if (saved) notify.success(`日志已导出：${saved}`)
   } catch (error) {
-    notify.error(error?.response?.status === 404 ? '暂无日志文件' : '导出日志失败')
-  } finally {
-    exportingLogs.value = false
+    notify.error(error?.response?.status === 404 ? '所选日期没有日志文件' : '导出日志失败')
   }
 }
 

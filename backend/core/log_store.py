@@ -83,12 +83,92 @@ def recent(limit, broker=None, username=None):
         return []
 
 
-def all_logs(broker=None, username=None):
-    """保留期内的全部日志，时间正序（旧 -> 新），用于导出。传了 broker / username 只取该交易账号的。失败返回 []。"""
-    sql, args = "SELECT ts, level, msg FROM run_logs", []
+def _day_ranges(dates):
+    """['YYYY-MM-DD', ...] -> [(当天 0 点时间戳, 次日 0 点时间戳)]（本地时区，与界面显示的日期一致）。忽略格式不对的项。"""
+    out = []
+    for d in dates or []:
+        try:
+            start = time.mktime(time.strptime(d, "%Y-%m-%d"))
+        except (ValueError, OverflowError):
+            continue
+        t = time.strptime(d, "%Y-%m-%d")
+        # 次日 0 点用 mktime 归一化（月底 / 年底进位、夏令时都由它处理）
+        nxt = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+        out.append((start, nxt))
+    return out
+
+
+def dates_with_logs(broker=None, username=None):
+    """有日志的日期 [{date: 'YYYY-MM-DD', count: 条数}]，最新在前（本地时区）。传了 broker / username 只统计该交易账号的。失败返回 []。"""
+    sql, args = "SELECT ts FROM run_logs", []
     if broker is not None and username is not None:
         sql += " WHERE broker = ? AND username = ?"
         args += [broker, username]
+    try:
+        with _lock:
+            rows = _connect().execute(sql, args).fetchall()
+    except (sqlite3.Error, OSError) as e:
+        print(f"[Copy] 日志读取失败: {e}")
+        return []
+    counts = {}
+    for (ts,) in rows:
+        d = time.strftime("%Y-%m-%d", time.localtime(ts))
+        counts[d] = counts.get(d, 0) + 1
+    return [{"date": d, "count": counts[d]} for d in sorted(counts, reverse=True)]
+
+
+def _range_bounds(date_range):
+    """parse_range 的结果 (start, end)（含两端，None = 不限）-> (起始时间戳或 None, 结束时间戳（不含）或 None)。
+    ("", "") 这种「无效范围」由调用方先处理。"""
+    lo = hi = None
+    start, end = date_range
+    if start:
+        lo = time.mktime(time.strptime(start, "%Y-%m-%d"))
+    if end:
+        t = time.strptime(end, "%Y-%m-%d")
+        hi = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+    return lo, hi
+
+
+def all_logs(broker=None, username=None, dates=None, date_range=None):
+    """保留期内的全部日志，时间正序（旧 -> 新），用于导出。传了 broker / username 只取该交易账号的。失败返回 []。
+
+    dates：['YYYY-MM-DD', ...] 只取这些天的；None = 不限；传了但没有一项有效 = 空结果（不会退化成「全部」）。
+    date_range：app_log.parse_range 的结果 (start, end)，含两端，一端为 None 表示不限；("", "") = 无效范围 = 空结果。
+    两者同时给时取交集。"""
+    sql, args = "SELECT ts, level, msg FROM run_logs", []
+    where = []
+    if broker is not None and username is not None:
+        where.append("broker = ? AND username = ?")
+        args += [broker, username]
+    if date_range is not None:
+        if date_range == ("", ""):
+            return []
+        lo, hi = _range_bounds(date_range)
+        if lo is not None:
+            where.append("ts >= ?")
+            args.append(lo)
+        if hi is not None:
+            where.append("ts < ?")
+            args.append(hi)
+    if dates is not None:
+        ranges = _day_ranges(dates)
+        if not ranges:
+            return []
+        # 离散日期很多时分批会让 SQL 变形；这里直接取出后在内存里按日期筛，避免超过 SQLite 的变量个数上限
+        if len(ranges) > 200:
+            ranges_all = ranges
+            rows = _fetch(sql, where, args)
+            return [r for r in rows if any(lo <= r["ts"] < hi for lo, hi in ranges_all)]
+        where.append("(" + " OR ".join("(ts >= ? AND ts < ?)" for _ in ranges) + ")")
+        for lo, hi in ranges:
+            args += [lo, hi]
+    return _fetch(sql, where, args)
+
+
+def _fetch(sql, where, args):
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY ts ASC, id ASC"
     try:
         with _lock:
@@ -97,7 +177,6 @@ def all_logs(broker=None, username=None):
     except (sqlite3.Error, OSError) as e:
         print(f"[Copy] 日志读取失败: {e}")
         return []
-
 
 def purge_old(days=RETENTION_DAYS):
     """删除 days 天前的日志，返回删除条数。失败返回 0。"""

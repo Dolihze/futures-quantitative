@@ -136,12 +136,25 @@ def logout():
     return jsonify({"success": True})
 
 
+@bp.route('/api/logs/dates')
+def logs_dates():
+    """应用日志有哪些日期可导出（最新在前），供「导出日志」弹框选择。不要求已登录（登录页也能导出）。
+
+    data.dates: [{date: 'YYYY-MM-DD', size: 字节数}]；data.crash: 是否有原生崩溃日志（导出时始终附带）。"""
+    return jsonify({"success": True, "data": {"dates": app_log.list_dates(), "crash": app_log.has_crash_log()}})
+
+
 @bp.route('/api/logs/export')
 def logs_export():
-    """导出应用日志（最近 14 天的后端日志 + 原生崩溃日志）为 zip。
+    """导出应用日志（后端日志 + 原生崩溃日志）为 zip。
 
+    ?start=YYYY-MM-DD&end=YYYY-MM-DD 导出日期范围（含两端，可只传一端）；
+    ?dates=YYYY-MM-DD,YYYY-MM-DD 导出离散的几天（日期很多时用 start / end，避免地址过长）；
+    都不传导出保留期内的全部日期。
     登录页也要能导出（登录失败时最需要日志），所以不要求已登录。日志里不含密码（见 app_log）。"""
-    data = app_log.export_zip()
+    dates = app_log.parse_dates(request.args.get('dates'))
+    date_range = app_log.parse_range(request.args.get('start'), request.args.get('end'))
+    data = app_log.export_zip(dates, date_range)
     if data is None:
         return jsonify({"success": False, "message": "暂无日志文件"}), 404
     filename = f"应用日志_{time.strftime('%Y%m%d_%H%M%S')}.zip"

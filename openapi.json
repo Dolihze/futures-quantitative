@@ -1456,10 +1456,41 @@
         }
       }
     },
+    "/api/logs/dates": {
+      "get": {
+        "operationId": "get_account_logs_dates",
+        "summary": "应用日志有哪些日期可导出（最新在前），供「导出日志」弹框选择。不要求已登录（登录页也能导出）。",
+        "tags": [
+          "account"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/logs/export": {
       "get": {
         "operationId": "get_account_logs_export",
-        "summary": "导出应用日志（最近 14 天的后端日志 + 原生崩溃日志）为 zip。",
+        "summary": "导出应用日志（后端日志 + 原生崩溃日志）为 zip。",
         "tags": [
           "account"
         ],
@@ -1702,10 +1733,41 @@
         }
       }
     },
+    "/api/monitor/logs/dates": {
+      "get": {
+        "operationId": "get_monitor_monitor_logs_dates",
+        "summary": "当前交易账号的运行日志有哪些日期可导出（最新在前），供「导出」弹框选择。",
+        "tags": [
+          "monitor"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/monitor/logs/export": {
       "get": {
         "operationId": "get_monitor_monitor_logs_export",
-        "summary": "导出运行日志为 Excel（.xlsx），时间正序",
+        "summary": "导出运行日志为 Excel（.xlsx），时间正序。",
         "tags": [
           "monitor"
         ],

@@ -27,13 +27,24 @@ export function login(data) {
   })
 }
 
-// 导出应用日志（最近 14 天后端日志 + 崩溃日志）：返回 zip 二进制（Blob），不是 JSON。
+// 应用日志有哪些日期可导出（最新在前）：{ success, data: { dates: [{ date, size }], crash } }
+/** @returns {Promise<{ success: boolean, data?: { dates: { date: string, size: number }[], crash: boolean } }>} */
+export function getAppLogDates() {
+  return http({ url: '/api/logs/dates', method: 'get', silent: true })
+}
+
+// 导出应用日志（后端日志 + 崩溃日志）：返回 zip 二进制（Blob），不是 JSON。
+// range（{ start, end }，YYYY-MM-DD，含两端）只导出这段日期；不传导出保留期内的全部日期。
 // 没有日志时后端返回 404 + JSON，调用方从 error.response 里取不到文本（blob），统一当「暂无日志」处理
-/** @returns {Promise<Blob>} */
-export function exportAppLogs() {
+/**
+ * @param {{ start?: string, end?: string }} [range]
+ * @returns {Promise<Blob>}
+ */
+export function exportAppLogs(range) {
   return http({
     url: '/api/logs/export',
     method: 'get',
+    params: range,
     responseType: 'blob',
     silent: true
   })
