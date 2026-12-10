@@ -270,3 +270,49 @@ def test_redo_queries_resends_unanswered(gw_cls, g_module, monkeypatch):
     assert len(api.sent) >= 1
     assert all(p == params for p, _ in api.sent)
     assert len(api.sent) <= 3
+
+
+# ---- 资金查询被柜台拒收时记录返回码（排查登录后权益迟迟不到的问题）----
+
+def _account_api(gw_cls, g_module, rcs):
+    api = make_api(gw_cls, g_module)
+    calls = []
+    codes = list(rcs)
+
+    def fake(params, rid):
+        calls.append(rid)
+        return codes.pop(0) if codes else 0
+
+    api.reqQryTradingAccount = fake
+    api.calls = calls
+    return api
+
+
+def test_query_account_sends_once_and_never_retries(gw_cls, g_module):
+    """与 vnpy 原版一致：每次调用只发一条，被拒收也不重试、不等待。"""
+    api = _account_api(gw_cls, g_module, [-2])
+    api.query_account()
+    assert len(api.calls) == 1
+
+
+def test_query_account_logs_reject_code(gw_cls, g_module):
+    api = _account_api(gw_cls, g_module, [-3])
+    api.query_account()
+    assert any("返回码 -3" in m for m in api.logs)
+
+
+def test_query_account_success_logs_nothing(gw_cls, g_module):
+    api = _account_api(gw_cls, g_module, [0])
+    api.query_account()
+    assert api.logs == []
+
+
+def test_query_account_reject_log_is_rate_limited(gw_cls, g_module, monkeypatch):
+    """同一返回码在限频间隔内只记一条，不同返回码各记一条。"""
+    monkeypatch.setattr(cs, "_ACCOUNT_REJECT_LOG_INTERVAL", 60)
+    api = _account_api(gw_cls, g_module, [-2, -2, -2, -3])
+    for _ in range(4):
+        api.query_account()
+    assert len(api.calls) == 4
+    assert sum("返回码 -2" in m for m in api.logs) == 1
+    assert sum("返回码 -3" in m for m in api.logs) == 1

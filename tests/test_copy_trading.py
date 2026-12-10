@@ -50,7 +50,7 @@ class FakeCtp:
     def monitor_ready(self):
         if not self.monitor_ok:
             return False, "请先登录被监控账号"
-        return (True, "") if self.data_ready else (False, "被监控账号权益尚未加载完成，请稍候再试")
+        return (True, "") if self.data_ready else (False, "被监控账号信息尚未加载完成，请稍后重试")
     def my_ready(self): return (True, "") if self.trade_ok else (False, "当前交易账号未连接，无法跟单")
     def my_open_positions(self):
         if not self.position_synced:

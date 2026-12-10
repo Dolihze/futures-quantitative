@@ -82,6 +82,8 @@ _CONTRACT_QUERY_INTERVAL = 1.0
 # 整体合约查询兜底放行后，对仍未应答的查询后台重发：最多重发几轮、每轮间隔秒数
 _QUERY_REDO_ROUNDS = 3
 _QUERY_REDO_INTERVAL = 20
+# 资金查询被柜台拒收（返回码非 0）时，同一个返回码最多每隔多少秒记一次日志（排查用，避免刷屏）
+_ACCOUNT_REJECT_LOG_INTERVAL = 10
 
 
 def _product_cache_path():
@@ -387,6 +389,21 @@ def _build_gateway_class():
             self._deferred_lock = threading.Lock()
             self._deferred_running = False   # 已有补查线程在处理暂存回报
             self._pos_missing = set()   # 当前这轮持仓应答里合约表缺失的合约
+            self._acct_reject_log = {}  # 返回码 -> 上次记日志的时间（资金查询被拒收的排查日志限频）
+
+        # ---- 资金查询（仅记录被拒收的返回码，不改变发送行为）----
+
+        def query_account(self):
+            """与 vnpy 原版一致：每次定时器只发一条资金查询，不重试、不等待。
+            唯一区别：柜台拒收（返回码非 0）时把返回码写进日志，用来判断是「未处理请求超限」(-2)
+            还是「每秒请求数超限」(-3)。同一返回码每 _ACCOUNT_REJECT_LOG_INTERVAL 秒最多记一条。"""
+            self.reqid += 1
+            n = self.reqQryTradingAccount({}, self.reqid)
+            if n != 0:
+                now = time.time()
+                if now - self._acct_reject_log.get(n, 0) >= _ACCOUNT_REJECT_LOG_INTERVAL:
+                    self._acct_reject_log[n] = now
+                    self.gateway.write_log(f"资金查询被柜台拒收，返回码 {n}（-2 未处理请求超限，-3 每秒请求数超限）")
 
         # ---- 按需补查合约 ----
 
@@ -1246,7 +1263,7 @@ def monitor_ready():
     if not s or s.closed or not monitor_connected():
         return False, "请先登录被监控账号"
     if not s.engine.get_all_accounts():
-        return False, "被监控账号权益尚未加载完成，请稍候再试"
+        return False, "被监控账号信息尚未加载完成，请稍后重试"
     if not s.contracts_ready:
         return False, "被监控账号合约信息加载中，请稍候再试"
     if not s.history_ready:
