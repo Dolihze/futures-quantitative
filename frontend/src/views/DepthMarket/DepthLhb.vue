@@ -1,6 +1,6 @@
 <template>
   <div class="lhb-container">
-    <!-- 筛选：日期 + 品种 -->
+    <!-- 筛选：日期 + 席位 / 合约搜索 -->
     <div class="lhb-filter">
       <span class="lhb-label">日期</span>
       <el-date-picker
@@ -18,24 +18,6 @@
       <el-button size="small" :disabled="!prevDate" @click="shiftDate(prevDate)">◀ 前一交易日</el-button>
       <el-button size="small" :disabled="!nextDate" @click="shiftDate(nextDate)">后一交易日 ▶</el-button>
 
-      <span class="lhb-label">品种</span>
-      <el-select
-        v-model="product"
-        size="small"
-        filterable
-        clearable
-        placeholder="全部品种"
-        class="lhb-product"
-        @change="onProductChange"
-      >
-        <el-option
-          v-for="p in productOptions"
-          :key="p.product"
-          :label="`${p.name}（${p.product}）`"
-          :value="p.product"
-        />
-      </el-select>
-
       <el-input
         v-model="seatKeyword"
         size="small"
@@ -46,38 +28,45 @@
       <span class="lhb-count">{{ date || '—' }} · 共 {{ filteredRows.length }} 条</span>
     </div>
 
-    <!-- 品种 / 合约 / 席位：表头下拉多选（filter-method 只管当前页，所以用 filter-change 自己对全量过滤）；
+    <!-- 品种 / 合约 / 席位：表头下拉多选，对全量数据过滤后再分页；
          五个数值列：自定义排序，作用于全量再分页 -->
     <div class="lhb-card">
     <el-table
-      ref="tableRef"
       :data="pagedRows"
       v-loading="loading"
       class="lhb-table"
       height="100%"
       :row-class-name="rowClass"
       :empty-text="emptyText"
-      @filter-change="onFilterChange"
       @sort-change="onSortChange"
     >
-      <el-table-column
-        column-key="product"
-        label="品种"
-        width="150"
-        :filters="productFilters"
-        filter-placement="bottom-start"
-        filter-class-name="lhb-col-filter"
-      >
+      <!-- 品种 / 合约 / 席位：自定义筛选弹层（搜索框 + 多选），搜索为前端模糊匹配 -->
+      <el-table-column prop="product" label="品种" width="150">
+        <template #header>
+          品种
+          <LhbColumnFilter
+            v-model="colFilters.product"
+            :options="productFilters"
+            :recent="recentProducts"
+            label="品种"
+            search-placeholder="搜索品种（支持模糊匹配）"
+            @confirm="recordRecentProducts"
+          />
+        </template>
         <template #default="{ row }">{{ productName(row.product) }}（{{ row.product }}）</template>
       </el-table-column>
-      <el-table-column
-        column-key="contract"
-        label="合约"
-        min-width="90"
-        :filters="contractFilters"
-        filter-placement="bottom-start"
-        filter-class-name="lhb-col-filter"
-      >
+      <!-- 合约：只有在「品种」列选了具体品种后才出现筛选，选项为所选品种的合约 -->
+      <el-table-column prop="contract" label="合约" min-width="90">
+        <template #header>
+          合约
+          <LhbColumnFilter
+            v-if="contractFilterEnabled"
+            v-model="colFilters.contract"
+            :options="contractFilters"
+            label="合约"
+            search-placeholder="搜索合约（支持模糊匹配）"
+          />
+        </template>
         <template #default="{ row }">
           <span v-if="row.contract" class="lhb-contract">{{ row.contract }}</span>
           <el-tag v-else size="small" type="info">品种级汇总</el-tag>
@@ -141,18 +130,16 @@ import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 import LhbColumnFilter from './LhbColumnFilter.vue'
 
 // 龙虎榜：展示某个交易日的席位持仓排名。数据来自「数据库管理 -> 龙虎榜」导入的 CSV（lhb_seat.db），
-// 这里只读。日期默认最新有数据的交易日，品种默认全部；切换后向后端重新取数，席位 / 合约搜索只在前端过滤当天结果。
+// 这里只读。日期默认最新有数据的交易日；切换日期后向后端重新取数，品种 / 合约 / 席位筛选与搜索只在前端过滤当天结果。
 
 const PAGE_SIZES = [20, 50, 100]
 const NAMES = Object.fromEntries(FUTURES_PRODUCTS.map((p) => [p.value.toUpperCase(), p.label]))
 const productName = (code) => NAMES[code] || code
 
 const date = ref('')
-const product = ref('')
 const seatKeyword = ref('')
 const rows = ref([])
 const dates = ref([])        // 有数据的全部交易日，新到旧
-const products = ref([])     // 有数据的品种
 const loading = ref(false)
 const loaded = ref(false)
 
@@ -167,35 +154,37 @@ const dateIndex = computed(() => dates.value.indexOf(date.value))
 const prevDate = computed(() => (dateIndex.value >= 0 ? dates.value[dateIndex.value + 1] : ''))
 const nextDate = computed(() => (dateIndex.value > 0 ? dates.value[dateIndex.value - 1] : ''))
 
-const productOptions = computed(() => {
-  const seen = new Set()
-  return products.value
-    .filter((p) => !seen.has(p.product) && seen.add(p.product))
-    .map((p) => ({ product: p.product, name: productName(p.product) }))
-})
-
 // ---------- 表头下拉筛选：品种 / 合约 / 席位 ----------
-// 选项取当天全量数据里出现过的值（不是当前页）。el-table 内置的 filter-method 只会过滤当前传入的一页，
-// 所以这里不用它，监听 filter-change 记下选中的值，自己对全量数据过滤后再分页。
-const tableRef = ref(null)
+// 选项取当天全量数据里出现过的值（不是当前页），选中后对全量数据过滤再分页。
 const colFilters = ref({ product: [], contract: [], seat: [] })
 
 // 品种级汇总行的合约是空串，选项里显示为「品种级汇总」
 const uniqSorted = (vals) => [...new Set(vals)].sort((a, b) => String(a).localeCompare(String(b)))
 const productFilters = computed(() =>
   uniqSorted(rows.value.map((r) => r.product)).map((p) => ({ text: `${productName(p)}（${p}）`, value: p })))
-const contractFilters = computed(() =>
-  uniqSorted(rows.value.map((r) => r.contract)).map((c) => ({ text: c || '品种级汇总', value: c })))
+// 合约下拉：默认不出现，只有「品种」列选了具体品种才出现，且只列所选品种的合约
+const contractFilterEnabled = computed(() => colFilters.value.product.length > 0)
+const contractFilters = computed(() => {
+  const ps = colFilters.value.product
+  if (!ps.length) return []
+  return uniqSorted(rows.value.filter((r) => ps.includes(r.product)).map((r) => r.contract))
+    .map((c) => ({ text: c || '品种级汇总', value: c }))
+})
 const seatFilters = computed(() => uniqSorted(rows.value.map((r) => r.seat)).map((s) => ({ text: s, value: s })))
 
-function onFilterChange(filters) {
-  // filters 形如 { product: ['MA'] }，只包含本次变化的那一列（席位列用自定义弹层，不走这里）
-  for (const key of Object.keys(filters)) colFilters.value = { ...colFilters.value, [key]: filters[key] || [] }
-}
-function resetColumnFilters() {
-  colFilters.value = { product: [], contract: [], seat: [] }
-  tableRef.value?.clearFilter?.(['product', 'contract'])
-}
+// 品种选择变了：合约筛选只对所选品种有意义，清掉不再属于所选品种的合约（品种清空则合约筛选整体清空）
+watch(() => colFilters.value.product, (ps) => {
+  if (!colFilters.value.contract.length) return
+  if (!ps.length) {
+    colFilters.value = { ...colFilters.value, contract: [] }
+    return
+  }
+  const valid = new Set(rows.value.filter((r) => ps.includes(r.product)).map((r) => r.contract))
+  const kept = colFilters.value.contract.filter((c) => valid.has(c))
+  if (kept.length !== colFilters.value.contract.length) {
+    colFilters.value = { ...colFilters.value, contract: kept }
+  }
+})
 
 // 席位「最近使用」（最新在前，最多 5 个，存 localStorage）：每次在席位下拉里点「确定」时，
 // 把本次勾选的席位按所选顺序整体提到最前，原有的顺延，去重后截断。写法同「数据库管理」里的品种下拉
@@ -214,6 +203,24 @@ function recordRecentSeats(list) {
   if (!list.length) return
   recentSeats.value = [...list, ...recentSeats.value.filter((s) => !list.includes(s))].slice(0, RECENT_SEATS_MAX)
   try { localStorage.setItem(RECENT_SEATS_KEY, JSON.stringify(recentSeats.value)) } catch { /* 存储不可用：本次会话内仍有效 */ }
+}
+
+// 品种「最近使用」：规则同席位（最新在前，最多 5 个，存 localStorage，点「确定」时记录，值为品种代码）
+const RECENT_PRODUCTS_KEY = 'depth.lhb.recentProducts'
+const RECENT_PRODUCTS_MAX = 5
+function loadRecentProducts() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(RECENT_PRODUCTS_KEY) || '[]')
+    return Array.isArray(arr) ? arr.filter((s) => typeof s === 'string').slice(0, RECENT_PRODUCTS_MAX) : []
+  } catch {
+    return []
+  }
+}
+const recentProducts = ref(loadRecentProducts())
+function recordRecentProducts(list) {
+  if (!list.length) return
+  recentProducts.value = [...list, ...recentProducts.value.filter((s) => !list.includes(s))].slice(0, RECENT_PRODUCTS_MAX)
+  try { localStorage.setItem(RECENT_PRODUCTS_KEY, JSON.stringify(recentProducts.value)) } catch { /* 存储不可用：本次会话内仍有效 */ }
 }
 
 // ---------- 排序：多头 / 空头持仓与变动、净持仓变动 ----------
@@ -279,17 +286,16 @@ function errorText(error) {
 }
 
 let seq = 0
-// useDefaultDate=true 时不传日期，由后端取（所选品种的）最新交易日
+// useDefaultDate=true 时不传日期，由后端取最新交易日
 async function load(useDefaultDate = false) {
   const mySeq = ++seq
   loading.value = true
   try {
-    const res = await getLhbSeatRanking({ date: useDefaultDate === true ? '' : date.value, product: product.value })
+    const res = await getLhbSeatRanking({ date: useDefaultDate === true ? '' : date.value })
     if (mySeq !== seq) return
-    resetColumnFilters()    // 列筛选项来自当天数据，换日期 / 品种后旧选项可能不存在，清掉
+    // 换日期时保留表头筛选（品种 / 合约 / 席位）和排序，不重置
     rows.value = res.rows || []
     dates.value = res.dates || []
-    products.value = res.products || []
     date.value = res.date || ''
     loaded.value = true
   } catch (error) {
@@ -306,13 +312,6 @@ function shiftDate(d) {
   date.value = d
   load()
 }
-// 切换品种：当前日期该品种没有数据时，自动跳到该品种最新有数据的交易日
-async function onProductChange(v) {
-  product.value = v || ''
-  await load()
-  if (product.value && !rows.value.length && loaded.value) await load(true)
-}
-
 defineExpose({ reload: () => load(true) })
 load(true)
 </script>
@@ -344,10 +343,6 @@ load(true)
 
 .lhb-date {
   width: 150px;
-}
-
-.lhb-product {
-  width: 200px;
 }
 
 .lhb-search {
@@ -427,17 +422,5 @@ load(true)
 
 .lhb-table :deep(.lhb-total-row) {
   font-weight: 600;
-}
-</style>
-
-<!-- 品种 / 合约列筛选弹层挂在 body 下，scoped 命中不了，单独用非 scoped 写；类名由 filter-class-name 带上，不影响其它页面 -->
-<style>
-/* 底部按钮默认是「筛选 重置」，对调成「重置 筛选」：row-reverse 只改视觉顺序，DOM（Tab 顺序）不变；
-   row-reverse 下 flex-end 对应视觉上的左侧，保持原来的左对齐 */
-.lhb-col-filter .el-table-filter__bottom {
-  display: flex;
-  flex-direction: row-reverse;
-  justify-content: flex-end;
-  gap: 6px;
 }
 </style>
