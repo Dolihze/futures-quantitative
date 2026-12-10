@@ -297,6 +297,14 @@ fn download_to_file(state: State<Backend>, url_path: String, path: String) -> Re
 }
 
 fn main() {
+    // 开发模式使用独立的 WebView2 用户数据目录，避免与已安装版本（同 identifier）
+    // 共用目录而因浏览器参数不一致导致白屏。
+    #[cfg(all(debug_assertions, windows))]
+    {
+        let dir = std::env::temp_dir().join("futures-quantitative-dev-webview2");
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir);
+    }
+
     bind_children_to_app_lifetime();
 
     let port = pick_port();
