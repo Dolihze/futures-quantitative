@@ -547,7 +547,7 @@ function renderScore() {
             <div style="margin-top:4px">总分：<b style="color:${scoreColor(p.total)}">${p.total > 0 ? '+' : ''}${p.total}</b></div>`
         }
       },
-      grid: { left: 70, right: 40, top: 20, bottom: 40 },
+      grid: { left: 70, right: 40, top: 40, bottom: 40 },
       xAxis: {
         type: 'category',
         data: pts.map((p) => p.date),
@@ -558,7 +558,9 @@ function renderScore() {
       yAxis: {
         type: 'value',
         name: '总分',
-        nameTextStyle: { color: c.axisLabel },
+        nameLocation: 'end',
+        nameGap: 14,
+        nameTextStyle: { color: c.axisLabel, align: 'right' },
         min: -3,
         max: 3,
         interval: 1,
