@@ -147,4 +147,10 @@ def backtest_run():
     result.update(success=True, days=days, period=sdef.period, kline=bars,
                   symbolName=backtest_engine.contract_name(symbol),
                   coverage=backtest_engine.data_coverage(all_bars, days))
+    if sdef.score_series is not None:
+        # 策略自带每日打分（如龙虎榜·做空散户）：只给 K 线覆盖的日期范围，详情页画在 K 线下方
+        series = sdef.score_series(symbol)
+        first, last = bars[0]['time'][:10], bars[-1]['time'][:10]
+        series['points'] = [p for p in series['points'] if first <= p['date'] <= last]
+        result['scoreSeries'] = series
     return jsonify(result)

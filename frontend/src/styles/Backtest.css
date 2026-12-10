@@ -367,6 +367,11 @@
   margin-bottom: 10px;
 }
 
+.detail-score {
+  width: 100%;
+  height: clamp(180px, 26vh, 320px);
+}
+
 .detail-equity {
   width: 100%;
   height: clamp(200px, 31vh, 400px);   /* 900px 窗口 ≈ 280px */

@@ -227,3 +227,19 @@ def test_czce_ignores_other_year_and_other_month_contracts():
               czce_row("2026-09-17", HS, 100, 50, 100, 0, contract="MA2801"))    # 别的年份
     bars = day_bars("2026-09-17", 3000, 3000) + day_bars("2026-09-18", 3010, 3030)
     assert run(bars, symbol="MA2701")["stats"]["tradeCount"] == 0
+
+
+def test_score_series_gives_daily_total_and_per_seat_parts():
+    lhb("2026-10-19", pa=-10, hs=5, df=0)                         # +1 -1 0 = 0
+    lhb("2026-10-20", pa=-10, hs=-5, df=-1)                       # +1 +1 +1 = +3
+    s = be.STRATEGIES["lhb_short_retail"].score_series(SYMBOL)
+    assert s["seats"] == [PA, HS, DF]
+    assert s["points"] == [
+        {"date": "2026-10-19", "total": 0, "parts": {PA: 1, HS: -1, DF: 0}},
+        {"date": "2026-10-20", "total": 3, "parts": {PA: 1, HS: 1, DF: 1}},
+    ]
+
+
+def test_score_series_registered_on_both_retail_strategies_only():
+    assert be.STRATEGIES["lhb_short_retail"].score_series is be.STRATEGIES["lhb_short_retail_day"].score_series
+    assert be.STRATEGIES["lhb_eastmoney_day"].score_series is None

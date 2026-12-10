@@ -281,13 +281,17 @@ class StrategyDef:
     managed: bool = False
     # 策略创建日期 'YYYY-MM-DD HH:MM'：策略列表按它由新到旧排序（新策略排最前）
     created: str = ""
+    # 可选：每日打分序列 score_series(symbol) -> {"title", "seats", "points": [{date, total, parts}]}，
+    # 详情页在 K 线下方画「总分」图（如龙虎榜·做空散户）；None 表示该策略没有打分图
+    score_series: Optional[Callable[[str], dict]] = None
 
 
 STRATEGIES: dict[str, StrategyDef] = {}
 
 
 def register(id: str, name: str, description: str, category: str = "趋势", period: str = "5",
-             params: Optional[dict] = None, managed: bool = False, created: str = ""):
+             params: Optional[dict] = None, managed: bool = False, created: str = "",
+             score_series: Optional[Callable[[str], dict]] = None):
     """策略注册装饰器。
 
     created 必填（'YYYY-MM-DD HH:MM'，写新策略时的当前时间）：总览页和策略列表按它由新到旧排，
@@ -297,7 +301,8 @@ def register(id: str, name: str, description: str, category: str = "趋势", per
         raise ValueError(f"策略 {id} 必须填写 created 创建日期（'YYYY-MM-DD HH:MM'），列表按它由新到旧排序")
 
     def deco(fn):
-        STRATEGIES[id] = StrategyDef(id, name, description, category, fn, period, params, managed, created)
+        STRATEGIES[id] = StrategyDef(id, name, description, category, fn, period, params, managed, created,
+                                     score_series)
         return fn
 
     return deco
@@ -1194,6 +1199,18 @@ def _lhb_retail_score_by_day(symbol: str) -> dict[str, tuple[int, dict[str, int]
     return out
 
 
+def _lhb_retail_score_series(symbol: str) -> dict:
+    """详情页「总分」图的数据：该合约每个有龙虎榜数据的交易日三家散户席位的总分和各家得分。
+
+    -> {"title": 图标题, "seats": [席位名...], "points": [{"date", "total", "parts": {席位: 得分}}, ...]}（按日期升序）"""
+    scores = _lhb_retail_score_by_day(symbol)
+    return {
+        "title": "龙虎榜总分",
+        "seats": list(LHB_RETAIL_SEATS),
+        "points": [{"date": d, "total": total, "parts": parts} for d, (total, parts) in sorted(scores.items())],
+    }
+
+
 @register(
     id="lhb_short_retail",
     created="2026-12-09 10:00",
@@ -1225,6 +1242,7 @@ def _lhb_retail_score_by_day(symbol: str) -> dict[str, tuple[int, dict[str, int]
         "手数": "固定 1 手（不使用页面的「每笔手数」）",
     },
     managed=True,
+    score_series=_lhb_retail_score_series,
 )
 def strategy_lhb_short_retail(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
     """龙虎榜·做空散户：按信号日 D 三家散户席位的总分定方向。lots 参数不参与。
@@ -1380,6 +1398,7 @@ def strategy_lhb_eastmoney_day(bars: list[dict], ctx: StrategyContext, lots: int
         "手数": "固定 1 手（不使用页面的「每笔手数」）",
     },
     managed=True,
+    score_series=_lhb_retail_score_series,
 )
 def strategy_lhb_short_retail_day(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
     """龙虎榜·做空散户（不做夜盘版）：按昨天三家散户席位总分定方向，今天日盘开盘进、日盘收盘出。lots 参数不参与。"""

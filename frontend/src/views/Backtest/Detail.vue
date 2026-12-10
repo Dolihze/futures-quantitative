@@ -129,6 +129,16 @@
           <div ref="klineRef" class="detail-kline"></div>
         </section>
 
+        <!-- 每日总分（仅带打分的策略，如龙虎榜·做空散户）：横轴日期，纵轴三家总分之和，悬浮看各家得分 -->
+        <section v-if="scoreSeries" class="detail-card">
+          <div class="detail-card-head">
+            <h3>{{ scoreSeries.title }}</h3>
+            <span class="detail-card-sub">{{ scoreSeries.seats.join(' + ') }} 三家得分之和，鼠标悬浮查看当天各家得分</span>
+          </div>
+          <div v-if="!scoreSeries.points.length" class="detail-card-sub">该时间范围内没有龙虎榜数据</div>
+          <div v-show="scoreSeries.points.length" ref="scoreRef" class="detail-score"></div>
+        </section>
+
         <!-- 盈利曲线 -->
         <section class="detail-card">
           <div class="detail-card-head">
@@ -285,8 +295,11 @@ const pagedTrades = computed(() => sortedTrades.value.slice((page.value - 1) * P
 
 const klineRef = ref(null)
 const equityRef = ref(null)
+const scoreRef = ref(null)
 let klineChart = null
 let equityChart = null
+let scoreChart = null
+const scoreSeries = computed(() => result.value?.scoreSeries || null)
 
 // ---------- K 线显示周期 ----------
 // 回测始终按策略自己的周期跑；这里只决定图上画哪个周期的 K 线。
@@ -412,9 +425,14 @@ function ensureCharts() {
     equityChart.dispose()
     equityChart = null
   }
-  const created = (klineRef.value && !klineChart) || (equityRef.value && !equityChart)
+  if (scoreChart && scoreChart.getDom() !== scoreRef.value) {
+    scoreChart.dispose()
+    scoreChart = null
+  }
+  const created = (klineRef.value && !klineChart) || (equityRef.value && !equityChart) || (scoreRef.value && !scoreChart)
   if (klineRef.value && !klineChart) klineChart = echarts.init(klineRef.value)
   if (equityRef.value && !equityChart) equityChart = echarts.init(equityRef.value)
+  if (scoreRef.value && !scoreChart) scoreChart = echarts.init(scoreRef.value)
   if (created) observeCharts()   // 图表容器（重新）创建后，让它们的尺寸变化也能触发 resize
 }
 
@@ -423,6 +441,73 @@ function renderAll() {
   ensureCharts()
   renderKline()
   renderEquity()
+  renderScore()
+}
+
+// 每日总分：柱状图，总分 > 0 红（偏多）、< 0 绿（偏空）、= 0 灰；悬浮显示当天各家得分。
+// 用日期做类目轴（只有有龙虎榜数据的交易日，休市日不占位）
+function renderScore() {
+  const s = scoreSeries.value
+  if (!scoreChart || !s || !s.points.length) return
+  const c = chartColors()
+  const pts = s.points
+  const scoreColor = (v) => (v > 0 ? UP : v < 0 ? DOWN : c.muted)
+  scoreChart.setOption(
+    {
+      animation: false,
+      backgroundColor: c.bg,
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: c.tooltipBg,
+        borderColor: c.accent,
+        textStyle: { color: c.tooltipText },
+        formatter: (ps) => {
+          const p = pts[ps[0].dataIndex]
+          const rows = s.seats
+            .map((n) => `<div>${n}：<b style="color:${scoreColor(p.parts[n])}">${p.parts[n] > 0 ? '+' : ''}${p.parts[n]}</b></div>`)
+            .join('')
+          return `<div style="font-weight:bold;margin-bottom:4px">${p.date}</div>${rows}
+            <div style="margin-top:4px">总分：<b style="color:${scoreColor(p.total)}">${p.total > 0 ? '+' : ''}${p.total}</b></div>`
+        }
+      },
+      grid: { left: 70, right: 40, top: 20, bottom: 40 },
+      xAxis: {
+        type: 'category',
+        data: pts.map((p) => p.date),
+        axisLine: { lineStyle: { color: c.axisLine } },
+        axisTick: { show: false },
+        axisLabel: { color: c.axisLabel, hideOverlap: true }
+      },
+      yAxis: {
+        type: 'value',
+        name: '总分',
+        nameTextStyle: { color: c.axisLabel },
+        min: -3,
+        max: 3,
+        interval: 1,
+        axisLine: { lineStyle: { color: c.axisLine } },
+        axisLabel: { color: c.axisLabel },
+        splitLine: { lineStyle: { color: c.splitLine } }
+      },
+      dataZoom: [{ type: 'inside' }],
+      series: [
+        {
+          type: 'bar',
+          data: pts.map((p) => ({ value: p.total, itemStyle: { color: scoreColor(p.total) } })),
+          // 总分为 0 的日子柱子高度为 0 看不见，用细线标出
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            label: { show: false },
+            lineStyle: { color: c.muted, type: 'dashed' },
+            data: [{ yAxis: 0 }]
+          }
+        }
+      ]
+    },
+    true
+  )
 }
 
 // 开仓三角：尖朝上 = 多头，尖朝下 = 空头；平仓圆点。颜色都按这笔交易的方向（多红空绿），
@@ -649,6 +734,7 @@ function focusTrade(row) {
 function handleResize() {
   klineChart?.resize()
   equityChart?.resize()
+  scoreChart?.resize()
 }
 
 onThemeChange(() => renderAll())
@@ -662,6 +748,7 @@ function observeCharts() {
   resizeObserver = new ResizeObserver(handleResize)
   if (klineRef.value) resizeObserver.observe(klineRef.value)
   if (equityRef.value) resizeObserver.observe(equityRef.value)
+  if (scoreRef.value) resizeObserver.observe(scoreRef.value)
 }
 
 // 进页面只取策略元数据（名称 / 周期 / 说明），不回测；回测由用户点「开始回测」触发
@@ -733,7 +820,8 @@ onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
   klineChart?.dispose()
   equityChart?.dispose()
-  klineChart = equityChart = null
+  scoreChart?.dispose()
+  klineChart = equityChart = scoreChart = null
 })
 </script>
 
