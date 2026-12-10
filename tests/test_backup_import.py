@@ -81,11 +81,11 @@ def test_roundtrip_restores_everything_on_a_blank_machine(tmp_path):
 
     result = bs.import_backup(pkg, mode=bs.MERGE)
 
-    assert settings_store.get("depth.watchlist") == ["rb2610", "hc2610"]
+    assert settings_store.get("depth.watchlist") == ["RB2610", "HC2610"]
     assert settings_store.get("trading.settings")["guard"] == {"enabled": True, "stopLossTicks": 7, "takeProfitTicks": 9}
     assert rec_messages() == [f"A{i}" for i in range(5)]
     assert [r["msg"] for r in log_store.all_logs()] == ["A 机日志"]
-    assert recent_store.recent("backtest_symbol") == ["rb2610"]
+    assert recent_store.recent("backtest_symbol") == ["RB2610"]
     assert (tmp_path / "review_files" / "a.xlsx").read_bytes() == b"EXCEL-A"
     assert (tmp_path / "depth_files" / "store" / "rb2610_20261001.npz").read_bytes() == b"NPZ-A" * 50
     assert result["files"] == {"reviewWritten": 1, "reviewSkipped": 0, "depthWritten": 1, "depthSkipped": 0}
@@ -128,7 +128,7 @@ def test_merge_keeps_local_only_data_and_package_wins_on_conflict(tmp_path):
     record_store.add(9000.0, "2026-12-02", "b", "u", {"symbol": "L", "status": "ok", "message": "LOCAL-REC"})
     (tmp_path / "review_files" / "local_only.xlsx").write_bytes(b"MINE")
     bs.import_backup(pkg, mode=bs.MERGE)
-    assert settings_store.get("depth.watchlist") == ["rb2610", "hc2610"]       # 冲突以导出包为准
+    assert settings_store.get("depth.watchlist") == ["RB2610", "HC2610"]       # 冲突以导出包为准
     assert settings_store.get("local.only") == {"keep": True}                  # 本机独有的保留
     assert "LOCAL-REC" in rec_messages() and "A0" in rec_messages()
     assert (tmp_path / "review_files" / "local_only.xlsx").read_bytes() == b"MINE"
@@ -186,7 +186,7 @@ def test_local_data_is_backed_up_before_import_and_backup_is_restorable(tmp_path
     pkg = make_package(tmp_path)
     settings_store.set("depth.watchlist", ["BEFORE-IMPORT"])
     r = bs.import_backup(pkg, mode=bs.REPLACE)
-    assert settings_store.get("depth.watchlist") == ["rb2610", "hc2610"]
+    assert settings_store.get("depth.watchlist") == ["RB2610", "HC2610"]
     m = bs.read_manifest(r["backupPath"])                                      # 备份本身是合法的导出包
     assert not m["includesDepth"]
     with zipfile.ZipFile(r["backupPath"]) as z:

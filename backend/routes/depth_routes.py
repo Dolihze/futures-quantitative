@@ -231,7 +231,8 @@ def depth_contracts():
 
 def _find_contract(symbol, message):
     contracts, _ = svc.scan()
-    c = next((x for x in contracts if x["symbol"] == symbol), None)
+    key = str(symbol or '').strip().upper()      # 合约代码库里统一全大写；旧链接 / 旧客户端传小写也能找到
+    c = next((x for x in contracts if x["symbol"] == key), None)
     if c is None:
         raise not_found(message, fileMissing=True)
     return c

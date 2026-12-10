@@ -26,10 +26,10 @@ def _clean_watchlist(value):
     for s in value:
         if not isinstance(s, str):
             raise bad_request('参数错误：自选合约里只能是合约代码字符串')
-        s = s.strip()
+        s = s.strip().upper()              # 行情库里合约代码统一全大写（见 depth_market.normalize_symbol）
         if not s or len(s) > MAX_SYMBOL_LEN:
             raise bad_request('参数错误：合约代码为空或过长')
-        if s not in seen:                  # 去重，保留先后顺序（界面按加入先后展示）
+        if s not in seen:                  # 去重（含仅大小写不同的），保留先后顺序（界面按加入先后展示）
             seen.add(s)
             out.append(s)
     if len(out) > MAX_WATCHLIST:

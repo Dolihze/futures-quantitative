@@ -154,7 +154,8 @@ def warmup(symbols):
     """
     wanted = []
     for s in symbols or []:
-        if isinstance(s, str) and s and s not in wanted:
+        s = s.strip().upper() if isinstance(s, str) else ''     # 库里合约代码统一全大写
+        if s and s not in wanted:
             wanted.append(s)
     wanted = wanted[:WARMUP_MAX]
     if not wanted or migration_status()["running"]:

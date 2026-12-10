@@ -45,7 +45,7 @@ def test_export_inspect_import_roundtrip(tmp_path, capsys):
 
     settings_store.set("depth.watchlist", ["CHANGED"])
     assert cli.main(["import", pkg, "--yes"]) == 0
-    assert settings_store.get("depth.watchlist") == ["rb2610"]
+    assert settings_store.get("depth.watchlist") == ["RB2610"]
     assert "已备份到" in capsys.readouterr().out
 
 
@@ -96,7 +96,7 @@ def test_import_asks_for_confirmation_and_cancel_changes_nothing(tmp_path, monke
     assert settings_store.get("depth.watchlist") == ["KEEP"]
     monkeypatch.setattr("builtins.input", lambda prompt="": "YES")
     assert cli.main(["import", pkg]) == 0
-    assert settings_store.get("depth.watchlist") == ["rb2610"]
+    assert settings_store.get("depth.watchlist") == ["RB2610"]
 
 
 def test_bad_package_is_reported_not_crashed(tmp_path, capsys):

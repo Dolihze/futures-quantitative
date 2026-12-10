@@ -52,6 +52,16 @@ def czce_full_symbol(symbol: str, day: str, exchange: str = None) -> str:
     return f'{product}{full_year % 100:02d}{month:02d}'
 
 
+def normalize_symbol(symbol: str, day: str = '') -> str:
+    """行情库里合约代码的统一写法：去空白 + 全大写 + 郑商所 3 位补 4 位。
+
+    CSV 里的合约代码大小写不统一（fu2701 / AP2701 混着来），库里按精确字符串当合约，
+    不统一的话同一个合约会被当成两个。导入时（parse / peek_meta）一律走这里。
+    """
+    s = str(symbol or '').strip().upper()
+    return czce_full_symbol(s, day) if s else s
+
+
 # K 线周期（分钟）。1440 = 日线（按交易日聚合）
 PERIODS = (1, 5, 15, 30, 60, 1440)
 MAX_LEVELS = 5
@@ -363,7 +373,7 @@ def parse(content: bytes, filename: str = '') -> TickData:
     name = str(df[c_name].iloc[0]).strip() if c_name else ''
     if not symbol:
         symbol = re.sub(r'\.[^.]+$', '', filename or '') or '未知合约'
-    symbol = czce_full_symbol(symbol, min(days.tolist()) if len(days) else '')   # 郑商所 MA701 -> MA2701（和龙虎榜库一致）
+    symbol = normalize_symbol(symbol, min(days.tolist()) if len(days) else '')   # 全大写；郑商所 MA701 -> MA2701（和龙虎榜库一致）
     if len(set(df[c_sym].astype(str))) > 1 if c_sym else False:
         warnings.append('文件里有多个合约的 tick，K 线会混在一起；建议每个文件只放一个合约')
 
@@ -804,7 +814,7 @@ def peek_meta(content: bytes, filename: str = '') -> dict:
     if not symbol:
         symbol = re.sub(r'\.[^.]+$', '', filename or '') or '未知合约'
     all_days = sorted(set(days.tolist()))
-    symbol = czce_full_symbol(symbol, all_days[0])   # 郑商所 MA701 -> MA2701（和龙虎榜库一致）
+    symbol = normalize_symbol(symbol, all_days[0])   # 全大写；郑商所 MA701 -> MA2701（和龙虎榜库一致）
     return {
         'symbol': symbol,
         'name': str(df[c_name].iloc[0]).strip() if c_name else '',

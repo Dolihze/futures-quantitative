@@ -344,7 +344,9 @@ function readWatchSummary() {
   try {
     const list = JSON.parse(localStorage.getItem(WATCH_SUMMARY_KEY) || '[]')
     return Array.isArray(list)
-      ? list.filter((c) => c && typeof c.symbol === 'string' && typeof c.start === 'string' && typeof c.end === 'string')
+      ? list
+        .filter((c) => c && typeof c.symbol === 'string' && typeof c.start === 'string' && typeof c.end === 'string')
+        .map((c) => ({ ...c, symbol: c.symbol.toUpperCase() }))   // 旧摘要里的小写合约代码
       : []
   } catch {
     return []
@@ -432,8 +434,10 @@ const keyword = ref('')
 const WATCH_KEY = 'depth.watchlist'   // 自选合约代码列表：存后端数据库，localStorage 只作本地副本
 
 // 只认字符串数组；undefined 表示本地没有（区别于「用户清空了自选」的 []）
+// 合约代码统一全大写（和行情库一致）：旧版本存下的小写自选（fu2701）在这里转成大写并去重
 function normalizeWatch(v) {
-  return Array.isArray(v) ? v.filter((s) => typeof s === 'string') : []
+  if (!Array.isArray(v)) return []
+  return [...new Set(v.filter((s) => typeof s === 'string').map((s) => s.trim().toUpperCase()).filter(Boolean))]
 }
 function readLocalWatch() {
   try {
@@ -457,7 +461,9 @@ const watchSync = createBackendSetting({
 })
 watch(watchlist, () => watchSync.save(), { deep: true })
 
-const isWatched = (symbol) => watchlist.value.includes(symbol)
+// 合约代码全大写（URL ?symbol= 等外部来源可能是小写）
+const upper = (s) => String(s || '').trim().toUpperCase()
+const isWatched = (symbol) => watchlist.value.includes(upper(symbol))
 // 只展示台账里仍存在的自选合约（合约被删除后自动不显示，但保留在列表里，重新导入后恢复），顺序按加入先后
 const cachedWatch = readWatchSummary()
 const watchContracts = computed(() => {
@@ -511,6 +517,7 @@ watch(filteredContracts, (list) => {
 // 自选上限：10 个。只统计库里仍存在的合约；已被删除的残留项在新增时顺手清掉
 const MAX_WATCH = 10
 function addWatch(symbol) {
+  symbol = upper(symbol)
   if (isWatched(symbol)) return true
   const alive = new Set(contracts.value.map((c) => c.symbol))
   const kept = watchlist.value.filter((s) => alive.has(s))
@@ -550,7 +557,7 @@ watch(scope, (v) => {
 function openDefault() {
   const list = watchContracts.value
   if (!list.length) return
-  const q = route.query.symbol
+  const q = upper(route.query.symbol)
   const want = q && list.some((c) => c.symbol === q) ? q : list[0].symbol
   return openContract(want)
 }
@@ -563,8 +570,8 @@ async function autoOpen() {
   // 先和后端对账再选默认合约：否则会按本地旧自选打开，随后后端自选到达又被覆盖，界面跳一下
   const [list] = await Promise.all([loadContracts(), watchSync.start()])
   if (!list.length) return
-  const q = route.query.symbol
-  if (q && list.some((c) => c.symbol === q)) addWatch(String(q))
+  const q = upper(route.query.symbol)
+  if (q && list.some((c) => c.symbol === q)) addWatch(q)
   warmupWatch()   // 后端自选可能和本地不同：对账后再补一次（已排队 / 已缓存的后端会自动跳过）
   await openDefault()
 }
@@ -572,7 +579,7 @@ async function autoOpen() {
 // 预热顺序：URL 指定的 > 自选列表顺序（第一个就是默认打开的），让用户最可能点开的合约先解析
 function warmupWatch() {
   const q = route.query.symbol
-  const order = [typeof q === 'string' ? q : '', ...watchlist.value]
+  const order = [typeof q === 'string' ? upper(q) : '', ...watchlist.value]
   // URL 指定的会被 autoOpen 自动加入自选，直接算
   const symbols = [...new Set(order.filter(Boolean))]
   if (symbols.length) warmupDepthContracts(symbols).catch(() => {})
@@ -580,7 +587,8 @@ function warmupWatch() {
 
 // 从数据库管理跳回来时 query 可能变化（同一个组件实例复用），跟着切换
 watch(() => route.query.symbol, (sym) => {
-  if (sym && contracts.value.some((c) => c.symbol === sym)) enterWatch(String(sym))
+  const s = upper(sym)
+  if (s && contracts.value.some((c) => c.symbol === s)) enterWatch(s)
 })
 
 const compactNum = (n) => (n >= 10000 ? `${(n / 10000).toFixed(n >= 100000 ? 0 : 1)} 万` : String(n))

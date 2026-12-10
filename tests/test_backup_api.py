@@ -170,7 +170,7 @@ def test_full_roundtrip_over_http(client, tmp_path):
     t = wait_task(client, imp["taskId"])
     assert t["status"] == "done", t
     assert t["result"]["credentialsNotice"] and os.path.isfile(t["result"]["backupPath"])
-    assert settings_store.get("depth.watchlist") == ["rb2610"]                  # 冲突以导出包为准
+    assert settings_store.get("depth.watchlist") == ["RB2610"]                  # 冲突以导出包为准
     assert sorted(r["message"] for r in record_store.recent(10)) == ["R1", "R2"]  # 合并：两边都在
 
 

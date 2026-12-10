@@ -48,15 +48,22 @@ def test_unknown_key_is_rejected_for_read_and_write(client):
 # 自选合约
 # ---------------------------------------------------------------------------
 def test_watchlist_roundtrip_keeps_order(client):
-    r = put(client, WATCH, ["rb2610.SHFE", "hc2610", "fu2611"])
-    assert r.status_code == 200 and r.get_json()["value"] == ["rb2610.SHFE", "hc2610", "fu2611"]
+    r = put(client, WATCH, ["RB2610.SHFE", "HC2610", "FU2611"])
+    assert r.status_code == 200 and r.get_json()["value"] == ["RB2610.SHFE", "HC2610", "FU2611"]
     assert client.get(WATCH).get_json() == {"success": True, "exists": True,
-                                            "value": ["rb2610.SHFE", "hc2610", "fu2611"]}
+                                            "value": ["RB2610.SHFE", "HC2610", "FU2611"]}
+
+
+def test_watchlist_symbols_are_uppercased(client):
+    """行情库里合约代码统一全大写：自选存下来也要是大写，大小写不同的同一合约只留一个（保留先后顺序）。"""
+    r = put(client, WATCH, ["rb2610", "Hc2610", "RB2610", "fu2611"])
+    assert r.get_json()["value"] == ["RB2610", "HC2610", "FU2611"]
+    assert client.get(WATCH).get_json()["value"] == ["RB2610", "HC2610", "FU2611"]
 
 
 def test_watchlist_is_deduplicated_and_trimmed(client):
-    r = put(client, WATCH, [" rb2610 ", "hc2610", "rb2610"])
-    assert r.get_json()["value"] == ["rb2610", "hc2610"]
+    r = put(client, WATCH, [" RB2610 ", "HC2610", "RB2610"])
+    assert r.get_json()["value"] == ["RB2610", "HC2610"]
 
 
 def test_empty_watchlist_is_a_real_saved_value(client):
@@ -67,10 +74,10 @@ def test_empty_watchlist_is_a_real_saved_value(client):
 
 @pytest.mark.parametrize("bad", ["rb2610", {"a": 1}, None, 5, [1, 2], ["ok", None], [""], ["  "], ["x" * 65]])
 def test_watchlist_rejects_bad_shapes(client, bad):
-    put(client, WATCH, ["keep"])
+    put(client, WATCH, ["KEEP"])
     r = put(client, WATCH, bad)
     assert r.status_code == 400 and r.get_json()["success"] is False
-    assert client.get(WATCH).get_json()["value"] == ["keep"]               # 旧值没被破坏
+    assert client.get(WATCH).get_json()["value"] == ["KEEP"]               # 旧值没被破坏
 
 
 def test_watchlist_rejects_too_many(client):

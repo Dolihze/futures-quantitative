@@ -1,4 +1,4 @@
-"""合约代码规范化：郑商所 3 位年月合约（MA701）-> 4 位（MA2701），和龙虎榜库的写法一致。
+"""合约代码规范化：全大写（fu2701 -> FU2701）+ 郑商所 3 位年月合约（MA701）-> 4 位（MA2701），和龙虎榜库的写法一致。
 
 运行：python -m pytest tests/test_symbol_migration.py -q
 覆盖：规则函数、导入时（parse / peek_meta）规范化、对已有行情库的一次性迁移（npz / 台账 / 自选 / 最近使用 / 旧龙虎榜）。
@@ -66,6 +66,19 @@ def test_non_czce_products_are_untouched():
         assert dm.czce_full_symbol(s, "2026-09-17") == s
 
 
+@pytest.mark.parametrize("symbol,day,expect", [
+    ("fu2701", "2026-09-17", "FU2701"),
+    ("AP2701", "2026-09-17", "AP2701"),
+    ("  au2611 ", "2026-09-17", "AU2611"),
+    ("ma701", "2026-09-17", "MA2701"),           # 全大写 + 郑商所补 4 位
+    ("a2607.xdce", "2026-09-17", "A2607.XDCE"),
+    ("", "2026-09-17", ""),
+    (None, "2026-09-17", ""),
+])
+def test_normalize_symbol_uppercases(symbol, day, expect):
+    assert dm.normalize_symbol(symbol, day) == expect
+
+
 def test_bad_day_returns_unchanged():
     assert dm.czce_full_symbol("MA701", "") == "MA701"
     assert dm.czce_full_symbol("MA701", "bad") == "MA701"
@@ -88,9 +101,19 @@ def test_parse_and_peek_meta_normalize_czce_symbol():
     assert dm.canonical_name(content, "a.csv", ".csv", meta) == "MA2701_20260917.csv"
 
 
-def test_parse_keeps_other_exchanges_symbol():
-    assert dm.parse(csv_bytes("fu2701", "20260917"), "a.csv").symbol == "fu2701"
-    assert dm.peek_meta(csv_bytes("fu2701", "20260917"), "a.csv")["symbol"] == "fu2701"
+def test_parse_uppercases_symbol():
+    assert dm.parse(csv_bytes("fu2701", "20260917"), "a.csv").symbol == "FU2701"
+    assert dm.peek_meta(csv_bytes("fu2701", "20260917"), "a.csv")["symbol"] == "FU2701"
+    assert dm.parse(csv_bytes("AP2701", "20260917"), "a.csv").symbol == "AP2701"
+    content = csv_bytes("fu2701", "20260917")
+    assert dm.canonical_name(content, "a.csv") == "FU2701_20260917.csv"
+
+
+def test_parse_uppercases_symbol_taken_from_filename():
+    """CSV 里没有合约列时，合约代码取自文件名，同样要大写。"""
+    content = "time,current,volume\n20260917090000000,3000,10\n20260917090001000,3001,15".encode("utf-8")
+    assert dm.parse(content, "fu2701.csv").symbol == "FU2701"
+    assert dm.peek_meta(content, "fu2701.csv")["symbol"] == "FU2701"
 
 
 def test_night_session_uses_trading_day_for_year():
@@ -106,17 +129,21 @@ def test_migrate_renames_npz_meta_ledger_and_files(base):
     put(base, "MA701", "20261104")
     put(base, "MA607", "20260602")
     put(base, "fu2701", "20261104")
+    put(base, "AP2701", "20261104")                  # 已是规范写法，不动
     res = sm.migrate_tick_store(base)
-    assert res["renamed"] == 2 and res["symbols"] == {"MA701": "MA2701", "MA607": "MA2607"}
+    assert res["renamed"] == 3 and res["symbols"] == {"MA701": "MA2701", "MA607": "MA2607", "fu2701": "FU2701"}
     assert res["conflicts"] == [] and res["failed"] == []
 
-    assert sorted(tick_store.entries(base)) == ["MA2607_20260602", "MA2701_20261104", "fu2701_20261104"]
-    assert not os.path.exists(os.path.join(base, "store", "MA701_20261104.npz"))
+    assert sorted(tick_store.entries(base)) == ["AP2701_20261104", "FU2701_20261104", "MA2607_20260602", "MA2701_20261104"]
+    assert sorted(n[:-4] for n in os.listdir(os.path.join(base, "store")) if n.endswith(".npz")) == \
+        ["AP2701_20261104", "FU2701_20261104", "MA2607_20260602", "MA2701_20261104"]   # 磁盘上的文件名也是大写
     ent = tick_store.get_entry(base, "MA2701_20261104")
     assert ent["symbol"] == "MA2701"
     assert tick_store.read_unit(base, "MA2701_20261104").symbol == "MA2701"   # npz 里的 _meta 也改了
     assert tick_store.covered_days(base, "MA2701") and not tick_store.covered_days(base, "MA701")
-    assert tick_store.get_entry(base, "fu2701_20261104")["symbol"] == "fu2701"
+    assert tick_store.get_entry(base, "FU2701_20261104")["symbol"] == "FU2701"
+    assert tick_store.read_unit(base, "FU2701_20261104").symbol == "FU2701"
+    assert [e["symbol"] for e in tick_store.entries(base).values() if e["symbol"].lower() == "fu2701"] == ["FU2701"]
 
 
 def test_ledger_rebuild_keeps_new_symbol(base):
@@ -178,10 +205,11 @@ def test_run_updates_watchlist_and_recent(base):
     recent_store.touch(recent_store.KIND_BACKTEST_SYMBOL, "MA701")
 
     res = sm.run(base)
-    assert res["renamed"] == 1 and res["watchlist"] == 2 and res["recent"] == 1
+    assert res["renamed"] == 1 and res["watchlist"] == 4 and res["recent"] == 2
 
-    assert settings_store.get(settings_store.KEY_DEPTH_WATCHLIST) == ["fu2701", "MA2701", "ma2701", "au2611"]
-    assert recent_store.recent(recent_store.KIND_BACKTEST_SYMBOL) == ["MA2701", "bu2701"]    # 最近使用顺序不变
+    # 全部大写；MA701 / ma701 都指向 MA2701，合并成一个
+    assert settings_store.get(settings_store.KEY_DEPTH_WATCHLIST) == ["FU2701", "MA2701", "AU2611"]
+    assert recent_store.recent(recent_store.KIND_BACKTEST_SYMBOL) == ["MA2701", "BU2701"]    # 最近使用顺序不变
 
 
 def test_watchlist_dedup_when_both_forms_present(base):
@@ -192,7 +220,66 @@ def test_watchlist_dedup_when_both_forms_present(base):
 
 
 def test_run_without_changes_touches_nothing(base):
-    put(base, "fu2701", "20261104")
-    settings_store.set(settings_store.KEY_DEPTH_WATCHLIST, ["fu2701"])
+    put(base, "FU2701", "20261104")
+    settings_store.set(settings_store.KEY_DEPTH_WATCHLIST, ["FU2701"])
     res = sm.run(base)
     assert res["renamed"] == 0 and res["watchlist"] == 0 and res["recent"] == 0
+
+
+def test_watchlist_uppercased_even_when_store_already_uppercase(base):
+    """行情库早就是大写、只有自选里还留着小写（比如只做过一半迁移）：也要改过来。"""
+    put(base, "FU2701", "20261104")
+    settings_store.set(settings_store.KEY_DEPTH_WATCHLIST, ["fu2701", "ag2607"])
+    recent_store.touch(recent_store.KIND_BACKTEST_SYMBOL, "au2611")
+    res = sm.run(base)
+    assert res["renamed"] == 0 and res["watchlist"] == 2 and res["recent"] == 1
+    assert settings_store.get(settings_store.KEY_DEPTH_WATCHLIST) == ["FU2701", "AG2607"]
+    assert recent_store.recent(recent_store.KIND_BACKTEST_SYMBOL) == ["AU2611"]
+
+
+def test_watchlist_dedups_case_variants_without_store_changes(base):
+    settings_store.set(settings_store.KEY_DEPTH_WATCHLIST, ["fu2701", "FU2701", "Fu2701"])
+    sm.run(base)
+    assert settings_store.get(settings_store.KEY_DEPTH_WATCHLIST) == ["FU2701"]
+
+
+# ---------------------------------------------------------------------------
+# 只有大小写不同的改名（大小写不敏感的文件系统上新旧是同一个文件）
+# ---------------------------------------------------------------------------
+def test_case_only_rename_keeps_data_and_is_idempotent(base):
+    name = put(base, "fu2701", "20261104")
+    td = tick_store.read_unit(base, name)
+    sm.migrate_tick_store(base)
+    new = tick_store.read_unit(base, "FU2701_20261104")
+    assert new.symbol == "FU2701" and new.count == td.count          # 数据一条没丢
+    assert list(new.ts) == list(td.ts)
+    files = [n for n in os.listdir(os.path.join(base, "store"))]
+    assert files == ["FU2701_20261104.npz"], files                    # 没有残留的 .writing / 旧文件
+    again = sm.migrate_tick_store(base)
+    assert again["renamed"] == 0 and again["symbols"] == {}
+
+
+def test_case_only_rename_failure_keeps_original(base, monkeypatch):
+    put(base, "fu2701", "20261104")
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(sm, "_write_with_symbol", boom)
+    res = sm.migrate_tick_store(base)
+    assert res["renamed"] == 0 and len(res["failed"]) == 1
+    assert os.listdir(os.path.join(base, "store")) == ["fu2701_20261104.npz"]
+    assert tick_store.read_unit(base, "fu2701_20261104").symbol == "fu2701"   # 原文件完好
+
+
+def test_case_only_multi_day_unit_renamed(base):
+    put(base, "fu2701", "20261104", name="fu2701_20261104-20261105")
+    assert sm.migrate_tick_store(base)["renamed"] == 1
+    assert "FU2701_20261104-20261105" in tick_store.entries(base)
+
+
+def test_ledger_rebuild_keeps_uppercase(base):
+    put(base, "fu2701", "20261104")
+    sm.migrate_tick_store(base)
+    os.remove(tick_store.ledger_path(base))
+    tick_store.reset_state()
+    assert [e["symbol"] for e in tick_store.entries(base).values()] == ["FU2701"]

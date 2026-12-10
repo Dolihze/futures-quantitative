@@ -127,7 +127,7 @@ ROWS_B = [
 
 def test_new_format_parse():
     td = dm.parse(csv_bytes(ROWS_B, HEADER_B), "a2611.csv")
-    assert td.count == 10 and td.symbol == "a2611" and td.levels == 1
+    assert td.count == 10 and td.symbol == "A2611" and td.levels == 1
     assert td.days == ["2026-09-17"]
     # 首笔累计 71845 是文件之前的成交，不能算进首根 K 线：增量记 0
     assert list(td.vol) == [0, 29, 79, 67, 133, 58, 4, 83, 105, 17]
@@ -310,7 +310,7 @@ def test_merge_keeps_per_file_volume_increments():
     assert list(m.vol) == [10] * 10
     # 乱序传入也按时间合并
     m2 = dm.merge([b, a])
-    assert list(m2.ts) == list(m.ts) and m2.symbol == "fu2701"
+    assert list(m2.ts) == list(m.ts) and m2.symbol == "FU2701"
     assert [x["time"][:10] for x in dm.build_kline(m, 1440)["bars"]] == ["2026-09-17", "2026-09-18"]
 
 
@@ -479,11 +479,11 @@ def test_contracts_index_open_and_delete():
 
     j = _contracts_after_migration_allow_failed()
     by = {c["symbol"]: c for c in j["contracts"]}
-    assert set(by) == {"fu2701", "a2611"}
-    fu = by["fu2701"]
+    assert set(by) == {"FU2701", "A2611"}
+    fu = by["FU2701"]
     assert fu["fileCount"] == 2 and fu["tickCount"] == 10 and fu["dayCount"] == 2 and fu["hasBs"] is True
     assert fu["days"] == ["2026-09-17", "2026-09-18"]
-    assert [f["name"] for f in fu["files"]] == ["fu2701_20260917", "fu2701_20260918"]   # 导入时按文件内容改名（单元名，不带扩展名）；按开始时间升序
+    assert [f["name"] for f in fu["files"]] == ["FU2701_20260917", "FU2701_20260918"]   # 导入时按文件内容改名（单元名，不带扩展名）；按开始时间升序
     # 手工放进文件夹的无法识别文件：保留原处并在「无法识别」里列出；认得出的会被迁移进库
     assert [x["name"] for x in j["unrecognized"]] == ["junk.csv"]
     assert os.path.exists(os.path.join(_TMP_DIR, "junk.csv"))
@@ -499,14 +499,14 @@ def test_contracts_index_open_and_delete():
 
     # 文件被改动后索引随之更新（缓存按大小 / 修改时间失效）
     assert _upload(csv_bytes(_day_rows("fu2701", "2026-9-17", 0, n=7), HEADER_B), "fu_0917.csv").status_code == 200
-    fu2 = {c["symbol"]: c for c in client.get("/api/depth/contracts").get_json()["contracts"]}["fu2701"]
+    fu2 = {c["symbol"]: c for c in client.get("/api/depth/contracts").get_json()["contracts"]}["FU2701"]
     assert fu2["tickCount"] == 7 + 5
 
     # 删除合约：只删它名下的文件
     d = client.delete("/api/depth/contracts", json={"symbol": "fu2701"}).get_json()
-    assert d["success"] and sorted(d["deleted"]) == ["fu2701_20260917", "fu2701_20260918"]
+    assert d["success"] and sorted(d["deleted"]) == ["FU2701_20260917", "FU2701_20260918"]
     left = {c["symbol"] for c in client.get("/api/depth/contracts").get_json()["contracts"]}
-    assert left == {"a2611"} and _data_files() == ["a2611_20260917.csv"]
+    assert left == {"A2611"} and _data_files() == ["A2611_20260917.csv"]
     assert client.delete("/api/depth/contracts", json={"symbol": "fu2701"}).status_code == 404
     _clear_depth_files()
 
@@ -657,11 +657,11 @@ def test_archive_import_by_product():
     j = r.get_json()
     assert j["products"] == ["fu"] and j["perProduct"] == {"fu": 3} and j["matched"] == 3
     assert j["imported"] == 3 and j["failed"] == 0 and j["skipped"] == 0
-    assert j["contracts"] == ["fu2611", "fu2701"]
-    assert sorted(_data_files()) == ["fu2611_20261102.csv", "fu2611_20261103.csv", "fu2701_20261102.csv"]
+    assert j["contracts"] == ["FU2611", "FU2701"]
+    assert sorted(_data_files()) == ["FU2611_20261102.csv", "FU2611_20261103.csv", "FU2701_20261102.csv"]
     # 数据库管理里能按合约合并出来
     cs = client.get("/api/depth/contracts").get_json()["contracts"]
-    fu = next(c for c in cs if c["symbol"] == "fu2611")
+    fu = next(c for c in cs if c["symbol"] == "FU2611")
     assert fu["fileCount"] == 2 and fu["dayCount"] == 2
 
     # 再导一次：默认跳过；overwrite=1 覆盖
@@ -679,7 +679,7 @@ def test_archive_nested_zip_layers():
     month = _archive({"20261104.zip": day})
     outer = _archive({"202611.zip": month})
     j = _upload_archive(outer, "fu").get_json()
-    assert j["imported"] == 1 and _data_files() == ["fu2611_20261104.csv"]
+    assert j["imported"] == 1 and _data_files() == ["FU2611_20261104.csv"]
     _clear_depth_files()
 
 
@@ -692,7 +692,7 @@ def test_archive_bad_member_reported_not_fatal():
     })
     j = _upload_archive(arc, "fu").get_json()
     assert j["matched"] == 3 and j["imported"] == 1 and j["failed"] == 2
-    assert _data_files() == ["fu2611_20261102.csv"]
+    assert _data_files() == ["FU2611_20261102.csv"]
     _clear_depth_files()
 
 
@@ -722,14 +722,14 @@ def test_archive_multiple_products():
     assert j["products"] == ["fu", "ag", "zz"]
     assert j["perProduct"] == {"fu": 1, "ag": 2, "zz": 0}
     assert j["matched"] == 3 and j["imported"] == 3 and j["failed"] == 0
-    assert j["contracts"] == ["ag2612", "fu2611"]
-    assert sorted(_data_files()) == ["ag2612_20261102.csv", "ag2612_20261103.csv", "fu2611_20261102.csv"]
+    assert j["contracts"] == ["AG2612", "FU2611"]
+    assert sorted(_data_files()) == ["AG2612_20261102.csv", "AG2612_20261103.csv", "FU2611_20261102.csv"]
     _clear_depth_files()
 
     # 同时选 a 和 ag：ag2612 归 ag，不能被算进 a；a2701 归 a
     j = _upload_archive(_multi_archive(), ["a", "ag"]).get_json()
     assert j["perProduct"] == {"a": 1, "ag": 2} and j["matched"] == 3
-    assert j["contracts"] == ["a2701", "ag2612"]
+    assert j["contracts"] == ["A2701", "AG2612"]
     _clear_depth_files()
 
     # 逗号分隔的单个字段也兼容；全部都没有 -> 400；任一项非法 -> 400
@@ -885,15 +885,15 @@ def test_import_stores_unit_and_keeps_no_csv_and_ledger_records_it():
     _clear_depth_files()
     _simulate_restart()
     j = _upload(csv_bytes(_day_rows("fu2701", "2026-9-17", 0), HEADER_B), "x.csv").get_json()
-    assert j["saved"] and j["savedName"] == "fu2701_20260917"
-    assert _data_files() == ["fu2701_20260917.csv"]
+    assert j["saved"] and j["savedName"] == "FU2701_20260917"
+    assert _data_files() == ["FU2701_20260917.csv"]
     assert [n for n in os.listdir(_TMP_DIR) if n.lower().endswith(".csv")] == []      # 不保留 CSV
     led = json.load(open(_ledger_file(), encoding="utf-8"))                            # 台账在导入时就落盘
-    ent = led["units"]["fu2701_20260917"]
-    assert ent["symbol"] == "fu2701" and ent["days"] == ["2026-09-17"] and ent["source"] == "x.csv" and ent["importedAt"] > 0
+    ent = led["units"]["FU2701_20260917"]
+    assert ent["symbol"] == "FU2701" and ent["days"] == ["2026-09-17"] and ent["source"] == "x.csv" and ent["importedAt"] > 0
     with _CountPeek() as p, _CountParse() as c:
         cs = client.get("/api/depth/contracts").get_json()["contracts"]
-    assert p.n == 0 and c.n == 0 and [x["symbol"] for x in cs] == ["fu2701"]          # 列表只读台账
+    assert p.n == 0 and c.n == 0 and [x["symbol"] for x in cs] == ["FU2701"]          # 列表只读台账
     assert cs[0]["files"][0]["source"] == "x.csv" and cs[0]["files"][0]["importedAt"] > 0
     _clear_depth_files()
 
@@ -906,7 +906,7 @@ def test_duplicate_import_is_detected_from_the_ledger():
     assert _upload(body, "first.csv", overwrite=False).status_code == 200
     _simulate_restart()                                                              # 重启后仍能识别
     r = _upload(body, "other_name.csv", overwrite=False)                              # 换个文件名也一样（按合约+交易日判断）
-    assert r.status_code == 409 and r.get_json()["exists"] and r.get_json()["name"] == "fu2701_20260917"
+    assert r.status_code == 409 and r.get_json()["exists"] and r.get_json()["name"] == "FU2701_20260917"
     r2 = _upload(csv_bytes(_day_rows("fu2701", "2026-9-17", 0, n=9), HEADER_B), "again.csv", overwrite=True)
     assert r2.status_code == 200 and r2.get_json()["overwritten"] is True
     assert client.get("/api/depth/contracts").get_json()["contracts"][0]["tickCount"] == 9
@@ -944,7 +944,7 @@ def test_ledger_rebuilt_from_unit_files_when_lost_or_corrupt():
                 f.write(garbage)
         _simulate_restart()
         got = client.get("/api/depth/contracts").get_json()["contracts"]
-        assert len(got) == 1 and got[0]["symbol"] == "fu2701" and got[0]["tickCount"] == ref["tickCount"], garbage
+        assert len(got) == 1 and got[0]["symbol"] == "FU2701" and got[0]["tickCount"] == ref["tickCount"], garbage
         assert got[0]["files"][0]["source"] == "a.csv"                                # 来源、导入时间也在 npz 里，重建后不丢
         assert json.load(open(_ledger_file(), encoding="utf-8"))["version"] == tick_store.LEDGER_VERSION
     _clear_depth_files()
@@ -959,7 +959,7 @@ def test_ledger_follows_unit_files_added_or_removed_outside():
     os.remove(os.path.join(_TMP_DIR, "store", "fu2701_20260918.npz"))                # 有人手工删了一个库文件
     j = client.get("/api/depth/contracts").get_json()
     assert j["contracts"][0]["fileCount"] == 1
-    assert sorted(json.load(open(_ledger_file(), encoding="utf-8"))["units"]) == ["fu2701_20260917"]
+    assert sorted(json.load(open(_ledger_file(), encoding="utf-8"))["units"]) == ["FU2701_20260917"]
     _clear_depth_files()
 
 
@@ -974,12 +974,12 @@ def test_legacy_csv_is_migrated_into_store_and_removed():
     with open(os.path.join(_TMP_DIR, "junk.csv"), "wb") as f:
         f.write(b"x,y\n1,2\n")
     j = _contracts_after_migration_allow_failed()
-    assert [c["symbol"] for c in j["contracts"]] == ["fu2701"] and j["contracts"][0]["fileCount"] == 2
+    assert [c["symbol"] for c in j["contracts"]] == ["FU2701"] and j["contracts"][0]["fileCount"] == 2
     assert [x["name"] for x in j["unrecognized"]] == ["junk.csv"]
     assert sorted(n for n in os.listdir(_TMP_DIR) if n.endswith(".csv")) == ["junk.csv"]   # 迁移成功的 CSV 已删除
-    assert _data_files() == ["fu2701_20260917.csv", "fu2701_20260918.csv"]
+    assert _data_files() == ["FU2701_20260917.csv", "FU2701_20260918.csv"]
     led = json.load(open(_ledger_file(), encoding="utf-8"))["units"]
-    assert led["fu2701_20260917"]["source"] == "old_a.csv"                              # 来源文件名记进台账
+    assert led["FU2701_20260917"]["source"] == "old_a.csv"                              # 来源文件名记进台账
     # 迁移后的数据和直接解析 CSV 完全一致
     o = client.post("/api/depth/open-contract", json={"symbol": "fu2701"}).get_json()
     assert o["tickCount"] == 10 and o["days"] == ["2026-09-17", "2026-09-18"]
@@ -1047,14 +1047,14 @@ def test_migration_does_not_overwrite_data_imported_during_parse():
         assert gate.wait(10)                      # 迁移线程已经过了「库里没有」的检查，正卡在 parse
         depth_market_mod.parse = orig
         td_new = orig(csv_bytes(_day_rows("fu2701", "2026-9-17", 0, n=9), HEADER_B), "new.csv")
-        depth_service.save_unit("fu2701_20260917", td_new, source="user-import")   # 用户此刻导入了同一天 9 笔
+        depth_service.save_unit("FU2701_20260917", td_new, source="user-import")   # 用户此刻导入了同一天 9 笔
     finally:
         depth_market_mod.parse = orig
         release.set()
         t.join(15)
-    ent = tick_store.get_entry(_TMP_DIR, "fu2701_20260917")
+    ent = tick_store.get_entry(_TMP_DIR, "FU2701_20260917")
     assert ent["tickCount"] == 9 and ent["source"] == "user-import", ent          # 新导入的没被旧数据盖掉
-    assert tick_store.read_unit(_TMP_DIR, "fu2701_20260917").count == 9           # 磁盘上的文件也一样
+    assert tick_store.read_unit(_TMP_DIR, "FU2701_20260917").count == 9           # 磁盘上的文件也一样
     assert os.path.exists(os.path.join(_TMP_DIR, "old.csv")), "没写入的 CSV 要留着，不能当作已迁移而删掉"
     _clear_depth_files()
 
@@ -1077,7 +1077,7 @@ def test_duplicate_detected_by_trading_day_coverage_not_just_name():
     _simulate_restart()
     two = csv_bytes(_day_rows("fu2701", "2026-9-17", 0, n=3) + _day_rows("fu2701", "2026-9-18", 0, n=3), HEADER_B)
     r = _upload(two, "two.csv")
-    assert r.status_code == 200 and r.get_json()["savedName"] == "fu2701_20260917-20260918"
+    assert r.status_code == 200 and r.get_json()["savedName"] == "FU2701_20260917-20260918"
     one = csv_bytes(_day_rows("fu2701", "2026-9-18", 0, n=4), HEADER_B)
     r2 = _upload(one, "one.csv", overwrite=False)
     assert r2.status_code == 409 and r2.get_json()["exists"] and "2026-09-18" in r2.get_json()["message"]
@@ -1156,7 +1156,7 @@ def test_corrupt_unit_never_turns_list_or_open_into_a_500():
     open(p, "wb").write(bytes(data))
     tick_cache.clear()
     r = client.post("/api/depth/open-contract", json={"symbol": "fu2701"})
-    assert r.status_code == 400 and "fu2701_20260917" in r.get_json()["message"]      # 指明是哪份数据坏了
+    assert r.status_code == 400 and "FU2701_20260917" in r.get_json()["message"]      # 指明是哪份数据坏了
     assert client.post("/api/depth/open-contract", json={"symbol": "ag2612"}).status_code == 200   # 别的合约不受影响
     assert client.get("/api/depth/contracts").status_code == 200
     _clear_depth_files()
@@ -1184,7 +1184,7 @@ def test_ledger_and_store_are_not_listed_as_data_files():
     _simulate_restart()
     assert _upload(csv_bytes(_day_rows("fu2701", "2026-9-17", 0), HEADER_B), "a.csv").status_code == 200
     names = [f["name"] for f in client.get("/api/depth/files").get_json()["files"]]
-    assert names == ["fu2701_20260917"]
+    assert names == ["FU2701_20260917"]
     assert client.get("/api/depth/contracts").get_json()["unrecognized"] == []
     _clear_depth_files()
 
@@ -1211,7 +1211,7 @@ def test_archive_import_parses_each_csv_once_and_writes_ledger_once():
     assert j["imported"] == 3 and c.n == 3, f"3 份 CSV 应只完整解析 3 次，实际 {c.n}"
     assert len(saves) == 1, f"3 份（不足一个落盘周期）应只在结束时写一次台账，实际 {len(saves)} 次"
     assert sorted(json.load(open(_ledger_file(), encoding="utf-8"))["units"]) == \
-        ["fu2611_20261102", "fu2611_20261103", "fu2701_20261102"]
+        ["FU2611_20261102", "FU2611_20261103", "FU2701_20261102"]
     _clear_depth_files()
 
 
@@ -1292,7 +1292,7 @@ def test_failed_legacy_csv_is_not_retried_until_it_changes():
     with open(junk, "wb") as f:                       # 用户修好了文件：下次打开列表会重新尝试并迁入
         f.write(csv_bytes(_day_rows("fu2701", "2026-9-17", 0), HEADER_B))
     j = _contracts_after_migration()
-    assert [c["symbol"] for c in j["contracts"]] == ["fu2701"] and j["unrecognized"] == [] and not os.path.exists(junk)
+    assert [c["symbol"] for c in j["contracts"]] == ["FU2701"] and j["unrecognized"] == [] and not os.path.exists(junk)
     _clear_depth_files()
 
 
@@ -1337,7 +1337,7 @@ def test_store_keeps_data_when_unit_file_is_unreadable_others_still_load():
         f.write(b"garbage")
     tick_cache.clear()
     r = client.post("/api/depth/open-contract", json={"symbol": "fu2701"})
-    assert r.status_code == 400 and "fu2701_20260917" in r.get_json()["message"]
+    assert r.status_code == 400 and "FU2701_20260917" in r.get_json()["message"]
     assert client.post("/api/depth/open-contract", json={"symbol": "ag2612"}).status_code == 200
     _clear_depth_files()
 
@@ -1478,7 +1478,7 @@ def test_cache_depth_and_backtest_share_one_parse():
         assert c.n == 2 and o2["depthId"] != o["depthId"] and o2["tickCount"] == o["tickCount"]
     assert tick_cache.get_handle(o["depthId"]) is tick_cache.get_handle(o2["depthId"])   # 句柄指向同一个对象
     st = tick_cache.stats()
-    assert st["contracts"] == ["fu2701"]
+    assert st["contracts"] == ["FU2701"]
     assert [h for h in (o["depthId"], o2["depthId"]) if tick_cache.get_handle(h) is not None] == [o["depthId"], o2["depthId"]]
     one = tick_cache.estimate_bytes(tick_cache.get_handle(o["depthId"]))
     assert st["usedBytes"] == one, "按对象去重：两个句柄 + 合约缓存只算一份内存"
@@ -1627,9 +1627,9 @@ def test_warmup_loads_contracts_into_cache_in_background():
     _seed_contract("fu2701")
     _seed_contract("fu2702", days=("2026-9-17",))
     tick_cache.clear()
-    r = client.post("/api/depth/warmup", json={"symbols": ["fu2701", "fu2702", "nope", "fu2701", 5, ""]})
-    assert r.status_code == 200 and r.get_json()["queued"] == ["fu2701", "fu2702", "nope"]   # 去重、丢掉非法项
-    assert _wait_until(lambda: set(tick_cache.stats()["contracts"]) == {"fu2701", "fu2702"})  # 不存在的合约被悄悄忽略
+    r = client.post("/api/depth/warmup", json={"symbols": ["fu2701", "fu2702", "nope", "FU2701", 5, ""]})
+    assert r.status_code == 200 and r.get_json()["queued"] == ["FU2701", "FU2702", "NOPE"]   # 去重、丢掉非法项
+    assert _wait_until(lambda: set(tick_cache.stats()["contracts"]) == {"FU2701", "FU2702"})  # 不存在的合约被悄悄忽略
     assert _wait_until(lambda: not depth_service._WARMUP["running"])
     with _CountLoad() as c:
         o = client.post("/api/depth/open-contract", json={"symbol": "fu2701"}).get_json()
@@ -1644,7 +1644,7 @@ def test_warmup_validates_and_limits():
     # 空列表合法：什么也不做
     assert client.post("/api/depth/warmup", json={"symbols": []}).get_json()["queued"] == []
     # 一次最多排 WARMUP_MAX 个
-    many = [f"zz{i}" for i in range(depth_service.WARMUP_MAX + 5)]
+    many = [f"ZZ{i}" for i in range(depth_service.WARMUP_MAX + 5)]
     q = client.post("/api/depth/warmup", json={"symbols": many}).get_json()["queued"]
     assert q == many[:depth_service.WARMUP_MAX]
     assert _wait_until(lambda: not depth_service._WARMUP["running"])
@@ -1675,7 +1675,7 @@ def test_warmup_skipped_while_migrating_and_failure_is_harmless():
     finally:
         depth_service.load_contract = orig_load
     assert client.post("/api/depth/warmup", json={"symbols": ["fu2701"]}).status_code == 200
-    assert _wait_until(lambda: tick_cache.stats()["contracts"] == ["fu2701"])
+    assert _wait_until(lambda: tick_cache.stats()["contracts"] == ["FU2701"])
     _clear_depth_files()
     tick_cache.clear()
 
@@ -1732,7 +1732,7 @@ def test_archive_rar_import():
     ])
     j = _upload_archive(rar, "fu", name="全量数据.rar").get_json()
     assert j["matched"] == 2 and j["imported"] == 2 and j["failed"] == 0, j
-    assert sorted(_data_files()) == ["fu2611_20261102.csv", "fu2611_20261103.csv"]
+    assert sorted(_data_files()) == ["FU2611_20261102.csv", "FU2611_20261103.csv"]
     assert j["archives"] == [{"name": "全量数据.rar", "matched": 2, "ok": True, "message": ""}]
     _clear_depth_files()
 
@@ -1857,7 +1857,7 @@ def test_archive_staged_upload_flow():
     c = _rar5_store([("202611/20261103/fu2611.zip", _inner_zip(_fu_csv("fu2611", "2026-11-03"), "fu2611.csv"))])
     j = _staged_import([(a, "a.zip"), (c, "c.rar")]).get_json()
     assert j["imported"] == 2 and j["matched"] == 2 and [x["name"] for x in j["archives"]] == ["a.zip", "c.rar"], j
-    assert sorted(_data_files()) == ["fu2611_20261102.csv", "fu2611_20261103.csv"]
+    assert sorted(_data_files()) == ["FU2611_20261102.csv", "FU2611_20261103.csv"]
     _clear_depth_files()
 
 

@@ -263,7 +263,7 @@ def test_kline_store_cache_invalidates_when_files_change(tmp_path, monkeypatch):
     bars = ks.fetch_bars("fu2611", "1")
     assert [b["time"][:10] for b in bars] == ["2026-10-20"] * 2 + ["2026-10-21"] * 2
     c = ks.list_contracts()
-    assert len(c) == 1 and c[0]["symbol"] == "fu2611" and c[0]["dayCount"] == 2 and c[0]["spanDays"] == 2
+    assert len(c) == 1 and c[0]["symbol"] == "FU2611" and c[0]["dayCount"] == 2 and c[0]["spanDays"] == 2
 
 
 def test_contract_span_days_matches_backtest_available_days(tmp_path, monkeypatch):
@@ -306,8 +306,8 @@ def test_backtest_api_uses_local_library_contracts(tmp_path, monkeypatch):
     client = backend.app.test_client()
 
     cs = client.get("/api/backtest/contracts").get_json()
-    assert cs["success"] and [c["symbol"] for c in cs["data"]] == ["au2612", "fu2611"] and cs["default"] == "au2612"
-    assert {c["symbol"]: c["label"] for c in cs["data"]} == {"au2612": "沪金 AU2612", "fu2611": "燃料油 FU2611"}
+    assert cs["success"] and [c["symbol"] for c in cs["data"]] == ["AU2612", "FU2611"] and cs["default"] == "AU2612"
+    assert {c["symbol"]: c["label"] for c in cs["data"]} == {"AU2612": "沪金 AU2612", "FU2611": "燃料油 FU2611"}
 
     k = client.get("/api/backtest/kline?symbol=fu2611&period=1&days=30").get_json()
     assert k["success"] and k["symbol"] == "fu2611" and k["symbolName"] == "燃料油 FU2611" and k["count"] == 3

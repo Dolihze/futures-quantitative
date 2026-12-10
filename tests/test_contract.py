@@ -99,12 +99,12 @@ def test_backtest_contracts(monkeypatch):
     csv = _tick_csv("fu2611", [("20261020090010", 100, 10), ("20261020090120", 101, 20)])
     assert _upload("/api/depth/upload", csv, "fu2611.csv").status_code == 200
     cs = _validate(schemas.BacktestContracts, client.get("/api/backtest/contracts").get_json())
-    assert [c.symbol for c in cs.data] == ["fu2611"] and cs.default == "fu2611" and cs.recent == []
+    assert [c.symbol for c in cs.data] == ["FU2611"] and cs.default == "FU2611" and cs.recent == []
     rec = _validate(schemas.BacktestRecentSymbol,
                     client.post("/api/backtest/recent-symbol", json={"symbol": "fu2611"}).get_json())
-    assert rec.recent == ["fu2611"]
+    assert rec.recent == ["FU2611"]
     cs = _validate(schemas.BacktestContracts, client.get("/api/backtest/contracts").get_json())
-    assert cs.recent == ["fu2611"] and cs.default == "fu2611"
+    assert cs.recent == ["FU2611"] and cs.default == "FU2611"
     _validate(schemas.BacktestKline, client.get("/api/backtest/kline?symbol=fu2611&period=5&days=30").get_json())
     st = _validate(schemas.BacktestStrategies, client.get("/api/backtest/strategies").get_json())
     assert st.data and all(s.id and s.period for s in st.data)

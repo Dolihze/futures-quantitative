@@ -126,7 +126,7 @@ def test_no_usage_yet_defaults_to_first_library_contract():
     for s in ("fu2611", "rb2610"):
         _import(s)
     j = _contracts()
-    assert j["recent"] == [] and j["default"] == "fu2611"     # 没有使用记录：退回库里第一个（按代码排序）
+    assert j["recent"] == [] and j["default"] == "FU2611"     # 没有使用记录：退回库里第一个（按代码排序）
 
 
 def test_default_is_most_recently_selected_contract():
@@ -135,8 +135,8 @@ def test_default_is_most_recently_selected_contract():
     for s in ("hc2610", "rb2610"):
         assert _record(s).get_json()["success"]
     j = _contracts()
-    assert j["recent"] == ["rb2610", "hc2610"] and j["default"] == "rb2610"   # 进页面加载最近的第一个
-    assert [c["symbol"] for c in j["data"]] == ["fu2611", "hc2610", "rb2610"]  # 全部合约列表不受影响
+    assert j["recent"] == ["RB2610", "HC2610"] and j["default"] == "RB2610"   # 进页面加载最近的第一个
+    assert [c["symbol"] for c in j["data"]] == ["FU2611", "HC2610", "RB2610"]  # 全部合约列表不受影响
 
 
 def test_record_returns_latest_list_and_caps_at_three():
@@ -145,17 +145,17 @@ def test_record_returns_latest_list_and_caps_at_three():
     last = None
     for s in ("fu2611", "rb2610", "hc2610", "ag2612"):
         last = _record(s).get_json()
-    assert last["recent"] == ["ag2612", "hc2610", "rb2610"]   # 4 个只留最近 3 个，fu2611 被挤掉
-    assert _contracts()["recent"] == ["ag2612", "hc2610", "rb2610"]
+    assert last["recent"] == ["AG2612", "HC2610", "RB2610"]   # 4 个只留最近 3 个，fu2611 被挤掉
+    assert _contracts()["recent"] == ["AG2612", "HC2610", "RB2610"]
 
 
 def test_record_matches_symbol_case_insensitively_and_stores_library_spelling():
     _import("fu2611")
     r = _record("FU2611").get_json()
-    assert r["success"] and r["recent"] == ["fu2611"]          # 大小写不敏感，存的是库里的写法
+    assert r["success"] and r["recent"] == ["FU2611"]          # 大小写不敏感，存的是库里的写法
     # 带交易所前缀的不是库里的写法：明确拒绝，也不写入
     assert _record("SHFE.fu2611").status_code == 404
-    assert _contracts()["recent"] == ["fu2611"]
+    assert _contracts()["recent"] == ["FU2611"]
 
 
 def test_record_rejects_unknown_or_blank_symbol():
@@ -172,14 +172,14 @@ def test_deleted_contract_disappears_from_recent_and_default():
         _import(s)
     _record("fu2611")
     _record("rb2610")
-    assert _contracts()["default"] == "rb2610"
+    assert _contracts()["default"] == "RB2610"
     # 走真实的「数据库管理 → 删除合约」接口，把 rb2610 从行情库里删掉
     r = client.delete("/api/depth/contracts", json={"symbol": "rb2610"})
     assert r.status_code == 200 and r.get_json()["success"], r.get_json()
     j = _contracts()
-    assert [c["symbol"] for c in j["data"]] == ["fu2611"]       # rb2610 确实已经不在库里
+    assert [c["symbol"] for c in j["data"]] == ["FU2611"]       # rb2610 确实已经不在库里
     # 已删除的合约不能留在 recent / default 里，否则默认会去加载一个不存在的合约
-    assert j["recent"] == ["fu2611"] and j["default"] == "fu2611"
+    assert j["recent"] == ["FU2611"] and j["default"] == "FU2611"
 
 
 def test_empty_library_still_works():
