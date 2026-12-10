@@ -311,6 +311,9 @@ def test_backtest_api_uses_local_library_contracts(tmp_path, monkeypatch):
 
     k = client.get("/api/backtest/kline?symbol=fu2611&period=1&days=30").get_json()
     assert k["success"] and k["symbol"] == "fu2611" and k["symbolName"] == "燃料油 FU2611" and k["count"] == 3
+    d = client.get("/api/backtest/kline?symbol=fu2611&period=1440&days=30").get_json()   # 日K：一个交易日一根
+    assert d["success"] and d["count"] == 1 and d["data"][0]["time"] == "2026-10-20 15:00:00"
+    assert d["data"][0]["high"] == 101 and d["data"][0]["low"] == 99
     r = client.get("/api/backtest/run?strategy=reversal&symbol=au2612&days=30").get_json()
     assert r["success"] and r["symbol"] == "au2612" and r["symbolName"] == "沪金 AU2612" and "product" not in r
     o = client.get("/api/backtest/overview?symbol=fu2611&days=30").get_json()

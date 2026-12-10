@@ -228,8 +228,10 @@ const PERIOD_OPTIONS = [
   { value: '5', label: '5分钟' },
   { value: '15', label: '15分钟' },
   { value: '30', label: '30分钟' },
-  { value: '60', label: '60分钟' }
+  { value: '60', label: '60分钟' },
+  { value: '1440', label: '日K' }
 ]
+const periodLabel = (p) => (String(p) === '1440' ? '日' : `${p}分钟`)
 
 // 成交明细每页条数
 const PAGE_SIZE = 10
@@ -327,7 +329,7 @@ async function loadViewBars() {
     viewBars.value = res.data
     const { hidden } = mapTrades(result.value.trades, res.data)
     if (hidden > 0) {
-      klineNotice.value = `${viewPeriod.value}分钟线数据范围有限，有 ${hidden} 笔交易发生在这段 K 线之外，图上没有显示（成交明细里仍有）。`
+      klineNotice.value = `${periodLabel(viewPeriod.value)}线数据范围有限，有 ${hidden} 笔交易发生在这段 K 线之外，图上没有显示（成交明细里仍有）。`
     }
   } catch (e) {
     if (my !== klineSeq) return
@@ -462,6 +464,8 @@ function renderKline() {
   const axisLabelFmt = (idx) => {
     const t = bars[idx]?.time
     if (!t) return ''
+    // 日K一根一天，只显示日期；分钟线显示 日期 + 时间
+    if (viewPeriod.value === '1440') return t.slice(0, 10)
     return `${t.slice(5, 10)}\n${t.slice(11, 16)}`
   }
 
@@ -480,7 +484,7 @@ function renderKline() {
           if (!k) return ''
           const b = bars[k.dataIndex]
           const here = trades.filter((t) => t.entryIndex === k.dataIndex || t.exitIndex === k.dataIndex)
-          let html = `<div style="font-weight:bold;margin-bottom:4px">${b.time}</div>
+          let html = `<div style="font-weight:bold;margin-bottom:4px">${viewPeriod.value === '1440' ? b.time.slice(0, 10) : b.time}</div>
             <div>开 ${b.open.toFixed(2)} · 高 ${b.high.toFixed(2)} · 低 ${b.low.toFixed(2)} · 收 ${b.close.toFixed(2)}</div>
             <div>成交量 ${b.volume}</div>`
           for (const t of here) {
@@ -497,7 +501,16 @@ function renderKline() {
         data: bars.map((_, i) => i),
         axisLine: { lineStyle: { color: c.axisLine } },
         axisTick: { show: false },
-        axisLabel: { color: c.axisLabel, formatter: axisLabelFmt, hideOverlap: true }
+        axisLabel: { color: c.axisLabel, formatter: axisLabelFmt, hideOverlap: true },
+        // 十字光标 X 轴标签：category 数据是索引，这里换成对应 K 线的时间
+        axisPointer: {
+          label: {
+            formatter: (p) => {
+              const t = bars[Math.round(Number(p.value))]?.time || ''
+              return viewPeriod.value === '1440' ? t.slice(0, 10) : t
+            }
+          }
+        }
       },
       yAxis: {
         type: 'value',

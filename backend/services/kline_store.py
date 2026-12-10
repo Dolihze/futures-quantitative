@@ -16,7 +16,9 @@ from backend.core import depth_market, review
 from backend.errors import bad_request, not_found
 from backend.services import depth_service, tick_cache
 
-KLINE_PERIODS = ('1', '5', '15', '30', '60')
+KLINE_PERIODS = ('1', '5', '15', '30', '60', '1440')   # 1440 = 日线（按交易日聚合）
+DAILY_PERIOD = '1440'
+DAILY_CLOSE_TIME = '15:00:00'   # 日线 time 取交易日收盘时刻：夜盘 / 日盘的成交都落在 >= 它的第一根，即所属交易日那根
 
 # 合约 tick 的解析缓存和分钟 K 线缓存都在 services/tick_cache.py（和深度行情共用，同一合约只解析一次，按内存预算淘汰）。
 # 缓存签名 = 该合约所有文件的 (名称, 大小, mtime_ns)，导入 / 删除 / 覆盖文件后自动失效。
@@ -84,7 +86,11 @@ def _load_ticks(contract):
 
 
 def _end_time(start_label, period):
-    """K 线开始时间 'YYYY-MM-DD HH:MM' + 周期分钟 -> 结束时间 'YYYY-MM-DD HH:MM:00'。"""
+    """K 线开始时间 'YYYY-MM-DD HH:MM' + 周期分钟 -> 结束时间 'YYYY-MM-DD HH:MM:00'。
+
+    日线（1440）的 label 是交易日 'YYYY-MM-DD'，结束时间固定为该交易日 15:00:00。"""
+    if period == 1440:
+        return f'{start_label[:10]} {DAILY_CLOSE_TIME}'
     t = datetime.strptime(start_label[:16], '%Y-%m-%d %H:%M') + timedelta(minutes=period)
     return t.strftime('%Y-%m-%d %H:%M:%S')
 
