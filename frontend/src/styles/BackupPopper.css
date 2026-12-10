@@ -85,10 +85,6 @@
   background: transparent;
 }
 
-.db-import-dialog .bk-row.selected {
-  background: rgba(var(--primary-rgb), 0.1);
-}
-
 .db-import-dialog .bk-row.disabled {
   cursor: not-allowed;
   opacity: 0.6;

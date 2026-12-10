@@ -2,7 +2,7 @@
 
 导出：
   GET  /api/backup/estimate                       各类数据的数量和大小（导出前给界面展示，决定要不要带行情）
-  POST /api/backup/export          {includeDepth}  启动后台导出，返回 taskId
+  POST /api/backup/export          {includeDepth, includeLhb, includeReview}  启动后台导出，返回 taskId（includeLhb / includeReview 默认 true）
   GET  /api/backup/task?id=                        任务进度（导出 / 导入共用）；不带 id 返回最近的任务
   GET  /api/backup/download?id=                    下载已完成的导出任务生成的 zip
 
@@ -67,9 +67,18 @@ def backup_export():
     include_depth = data.get('includeDepth')
     if include_depth is not None and not isinstance(include_depth, bool):
         raise bad_request('参数错误：includeDepth 必须是布尔值')
+    include_lhb = data.get('includeLhb')
+    if include_lhb is not None and not isinstance(include_lhb, bool):
+        raise bad_request('参数错误：includeLhb 必须是布尔值')
+    include_review = data.get('includeReview')
+    if include_review is not None and not isinstance(include_review, bool):
+        raise bad_request('参数错误：includeReview 必须是布尔值')
     if bs.has_running_task():
         raise ApiError("已有一个导出 / 导入任务正在进行，请等它完成", 409, busy=True)
-    task = bs.start_export_task(bool(include_depth))
+    # includeLhb / includeReview 不传时默认带上（兼容旧调用）
+    task = bs.start_export_task(bool(include_depth),
+                                True if include_lhb is None else include_lhb,
+                                True if include_review is None else include_review)
     return jsonify({"success": True, "taskId": task["id"], "fileName": task["fileName"]})
 
 

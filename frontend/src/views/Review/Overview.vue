@@ -41,7 +41,7 @@
           @change="loadOverview"
         />
         <span class="ov-spacer"></span>
-        <router-link to="/database" class="ov-link">导入 / 管理交易记录 →</router-link>
+        <router-link to="/database?tab=trades" class="ov-link">导入 / 管理交易记录 →</router-link>
         <a class="ov-link" :class="{ disabled: loading }" @click="loadOverview">刷新</a>
       </div>
 
@@ -57,7 +57,7 @@
         <div class="empty-desc">
           {{ fileCount ? '请换一个时间范围' : '请先到「数据库管理 → 交易记录」导入期货公司的成交明细' }}
         </div>
-        <router-link v-if="!fileCount" to="/database" class="ov-empty-btn">去导入</router-link>
+        <router-link v-if="!fileCount" to="/database?tab=trades" class="ov-empty-btn">去导入</router-link>
       </div>
 
       <!-- 三列卡片，整体占满窗口剩余高度。

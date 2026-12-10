@@ -18,10 +18,10 @@
 
     <div class="db-body">
       <div class="db-tabs" role="tablist">
-        <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'trades' }"
-                :aria-selected="tab === 'trades'" @click="tab = 'trades'">交易记录</button>
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'market' }"
                 :aria-selected="tab === 'market'" @click="tab = 'market'">历史行情</button>
+        <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'trades' }"
+                :aria-selected="tab === 'trades'" @click="tab = 'trades'">交易记录</button>
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'lhb' }"
                 :aria-selected="tab === 'lhb'" @click="tab = 'lhb'">龙虎榜</button>
         <button type="button" role="tab" class="db-tab" :class="{ active: tab === 'backup' }"
@@ -505,10 +505,10 @@ import LhbPanel from './LhbPanel.vue'
 import { usePager, PAGE_SIZES } from '@/utils/usePager'
 
 const route = useRoute()
-// 当前 Tab：trades = 交易记录，market = 历史行情，lhb = 龙虎榜，backup = 数据备份与迁移（可用 ?tab=market / ?tab=lhb / ?tab=backup 直达）
-const TABS = ['trades', 'market', 'lhb', 'backup']
+// 当前 Tab：market = 历史行情（默认），trades = 交易记录，lhb = 龙虎榜，backup = 数据备份与迁移（可用 ?tab=trades / ?tab=lhb / ?tab=backup 直达）
+const TABS = ['market', 'trades', 'lhb', 'backup']
 const queryTab = String(route.query.tab || '')     // ?tab= 可能是数组或空，统一成字符串再比较
-const tab = ref(TABS.includes(queryTab) ? queryTab : 'trades')
+const tab = ref(TABS.includes(queryTab) ? queryTab : 'market')
 const uploadRef = ref(null)
 const loading = ref(false)
 const dir = ref('depth_files')

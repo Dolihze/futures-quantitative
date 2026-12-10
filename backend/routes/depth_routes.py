@@ -3,7 +3,7 @@ import os
 
 from flask import Blueprint, jsonify, request
 
-from backend.core import depth_market, lhb_store
+from backend.core import depth_market
 from backend.core import trading_sessions
 from backend.errors import ApiError, bad_request, not_found, wrap_errors
 from backend.services import depth_archive as archive
@@ -292,7 +292,6 @@ def depth_contract_delete():
     if failed:
         raise bad_request(f"{len(failed)} 份数据删除失败（可能正被其它程序占用）：{failed[0]['name']}",
                           deleted=deleted, failed=failed)
-    lhb_store.remove_symbol(symbol)   # 合约的行情已全部删除，它的龙虎榜一并清理
     return jsonify({"success": True, "deleted": deleted})
 
 

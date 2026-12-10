@@ -12,11 +12,12 @@
     copy_logs.db       跟单运行日志
     recent.db          最近使用
     review_trades.db   复盘解析缓存（可由 review_files 重新解析，带上只是省去重新解析）
-    futures_lhb.db     期货龙虎榜（可联网重新抓取，但历史区间抓取较慢，带上省去重抓）
-    lhb_seat.db        龙虎榜席位历史数据（用户手动导入的 CSV，原文件不保留，丢了只能重新导入）
+    lhb_seat.db        龙虎榜席位历史数据（用户手动导入的 CSV，原文件不保留，丢了只能重新导入；导出时可单独取舍）
 【不导出什么】
     credentials.db     密码用 Windows DPAPI 加密，只有「同一台电脑的同一个 Windows 用户」能解开，换机器无意义；
                        明文导出又不安全。所以不导出，到新电脑重新登录即可（界面会提示）。
+    futures_lhb.db     旧版联网抓取的龙虎榜，已废弃（龙虎榜只依赖用户导入的 lhb_seat.db）；
+                       旧导出包里带着它时，导入会直接忽略。
     日志文件 / 崩溃日志 / 交易日历缓存 / .ledger.json   可重新生成。
 
 【导入】
@@ -39,7 +40,7 @@ import uuid
 import zipfile
 
 from backend.core import data_dirs, db
-from backend.core import (backup_record_store, copy_trading, lhb_seat_store, lhb_store, log_store, recent_store,
+from backend.core import (backup_record_store, copy_trading, lhb_seat_store, log_store, recent_store,
                           record_store, review_store, settings_store)
 
 FORMAT_VERSION = 1
@@ -55,9 +56,12 @@ BACKUP_DBS = {
     "copy_logs.db": (log_store, "跟单运行日志"),
     "recent.db": (recent_store, "最近使用"),
     "review_trades.db": (review_store, "复盘解析缓存"),
-    "futures_lhb.db": (lhb_store, "期货龙虎榜"),
     "lhb_seat.db": (lhb_seat_store, "龙虎榜席位历史数据（手动导入的 CSV，无法重新获取）"),
 }
+# 龙虎榜相关的库：导出时可单独取舍（默认带上）；导入只处理包里实际有的库，不带龙虎榜的包照常能导入
+LHB_DBS = ("lhb_seat.db",)
+# 已废弃的库：旧导出包里可能还带着，导入时直接忽略（不报错、不写入本机）
+OBSOLETE_DBS = ("futures_lhb.db",)
 # 明确不导出的数据库（写进 manifest，导入页据此提示）
 EXCLUDED_DBS = {
     "credentials.db": "登录凭据（密码与本机 Windows 账户绑定，换电脑无法使用，请在新电脑重新登录）",
@@ -154,11 +158,18 @@ def estimate_export():
     review = _list_review_files()
     depth = _list_depth_units()
     dbs = []
+    lhb = {"count": 0, "size": 0}
     for fname, (_store, label) in BACKUP_DBS.items():
         p = db.db_path(fname)
-        dbs.append({"name": fname, "label": label, "size": os.path.getsize(p) if os.path.exists(p) else 0})
+        size = os.path.getsize(p) if os.path.exists(p) else 0
+        if fname in LHB_DBS:
+            lhb["count"] += 1
+            lhb["size"] += size
+            continue            # 龙虎榜库单独成一项，不计入「设置与跟单数据」
+        dbs.append({"name": fname, "label": label, "size": size})
     return {
         "databases": dbs,
+        "lhb": lhb,
         "reviewFiles": {"count": len(review), "size": sum(os.path.getsize(p) for _n, p in review)},
         "depthFiles": {"count": len(depth), "size": sum(os.path.getsize(p) for _n, p in depth)},
         "excluded": [{"name": k, "reason": v} for k, v in EXCLUDED_DBS.items()],
@@ -168,13 +179,15 @@ def estimate_export():
 # ---------------------------------------------------------------------------
 # 导出
 # ---------------------------------------------------------------------------
-def export_backup(dest_path, include_depth=False, progress=None):
+def export_backup(dest_path, include_depth=False, progress=None, include_lhb=True, include_review=True):
     """把数据打成 zip 写到 dest_path（先写 .tmp 再原子改名，中途失败不会留下半个包）。返回 manifest 字典。
 
+    include_lhb=False 时不导出龙虎榜数据（默认带上）；include_review=False 时不导出复盘原文件（默认带上）。
     progress(done, total, label)：可选进度回调。"""
-    review = _list_review_files()
+    review = _list_review_files() if include_review else []
     depth = _list_depth_units() if include_depth else []
-    total = len(BACKUP_DBS) + len(review) + len(depth)
+    dbs = {k: v for k, v in BACKUP_DBS.items() if include_lhb or k not in LHB_DBS}
+    total = len(dbs) + len(review) + len(depth)
     done = 0
 
     def tick(label):
@@ -190,11 +203,12 @@ def export_backup(dest_path, include_depth=False, progress=None):
         manifest = {
             "app": APP_NAME, "formatVersion": FORMAT_VERSION, "appVersion": app_version(),
             "exportedAt": time.strftime("%Y-%m-%d %H:%M:%S"), "includesDepth": bool(include_depth),
+            "includesLhb": bool(include_lhb), "includesReview": bool(include_review),
             "databases": {}, "excluded": dict(EXCLUDED_DBS),
             "counts": {"reviewFiles": len(review), "depthFiles": len(depth)},
         }
         with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-            for fname, (store, label) in BACKUP_DBS.items():
+            for fname, (store, label) in dbs.items():
                 snap = os.path.join(tmp_dir, fname)
                 snapshot_db(store, snap)
                 manifest["databases"][fname] = {"label": label, "schemaVersion": _schema_version(snap),
@@ -276,6 +290,9 @@ def read_manifest(zip_path):
     dbs = manifest.get("databases")
     if not isinstance(dbs, dict):
         raise BackupError("导出包清单缺少数据库信息")
+    # 旧包里带着已废弃的库（如联网抓取的 futures_lhb.db）：从清单里剔除，后面的校验 / 导入都当它不存在
+    dbs = {k: v for k, v in dbs.items() if k not in OBSOLETE_DBS}
+    manifest["databases"] = dbs
     names = {i.filename for i in infos}
     for fname, info in dbs.items():
         if fname not in BACKUP_DBS:
@@ -301,6 +318,7 @@ def describe_package(zip_path):
     return {
         "manifest": manifest,
         "reviewFiles": {"count": len(review), "overlap": len([n for n in review if n in local_review])},
+        "includesLhb": _manifest_has_lhb(manifest),
         "depthFiles": {"count": len([n for n in names if n.startswith(DEPTH_STORE_DIR + "/")])},
         "running": bool(copy_trading.engine.running),
     }
@@ -378,7 +396,6 @@ _PLAN = {
     "settings.db": [("settings", "keyed")],
     "recent.db": [("recent_items", "keyed")],
     "review_trades.db": [("review_files", "keyed"), ("review_trades", "keyed")],
-    "futures_lhb.db": [("futures_lhb", "keyed"), ("futures_lhb_days", "keyed")],
     "lhb_seat.db": [("lhb_seat", "keyed")],
     "copy_records.db": [("copy_records", "autoinc",
                          ("ts", "day", "broker", "username", "symbol", "src_action", "src_volume", "src_price",
@@ -624,11 +641,12 @@ def public_task(task):
     return {k: v for k, v in task.items() if k != "path"}
 
 
-def start_export_task(include_depth):
+def start_export_task(include_depth, include_lhb=True, include_review=True):
     """后台导出：先打包到临时 zip，完成后前端用 taskId 下载。返回任务。"""
     os.makedirs(_task_dir(), exist_ok=True)
     name = f"futures-quantitative-backup_{time.strftime('%Y%m%d_%H%M%S')}.zip"
-    task = _new_task("export", includeDepth=bool(include_depth), fileName=name,
+    task = _new_task("export", includeDepth=bool(include_depth), includeLhb=bool(include_lhb),
+                     includeReview=bool(include_review), fileName=name,
                      path=os.path.join(_task_dir(), f"{uuid.uuid4().hex}.zip"))
 
     def on_progress(done, total, label):
@@ -636,7 +654,8 @@ def start_export_task(include_depth):
 
     def run():
         try:
-            manifest = export_backup(task["path"], include_depth=include_depth, progress=on_progress)
+            manifest = export_backup(task["path"], include_depth=include_depth, progress=on_progress,
+                                     include_lhb=include_lhb, include_review=include_review)
             task["result"] = {"manifest": manifest, "size": os.path.getsize(task["path"])}
             task["status"] = "done"
         except Exception as e:  # noqa: BLE001
@@ -645,6 +664,11 @@ def start_export_task(include_depth):
 
     threading.Thread(target=run, name=f"backup-export-{task['id'][:6]}", daemon=True).start()
     return task
+
+
+def _manifest_has_lhb(manifest):
+    """导出包里是否带龙虎榜库（以实际包含的库为准，旧版没有 includesLhb 字段的包也能判断）。"""
+    return any(k in LHB_DBS for k in (manifest.get("databases") or {}))
 
 
 def import_summary(result):
@@ -664,7 +688,8 @@ def _record_import(task, original_name, mode):
     detail = {}
     if ok:
         detail = {"exportedAt": manifest.get("exportedAt", ""), "appVersion": manifest.get("appVersion", ""),
-                  "includesDepth": bool(manifest.get("includesDepth")), "files": result.get("files", {})}
+                  "includesDepth": bool(manifest.get("includesDepth")),
+                  "includesLhb": _manifest_has_lhb(manifest), "files": result.get("files", {})}
     backup_record_store.add(
         started_at=task["startedAt"], finished_at=time.time(), file_name=original_name, mode=mode,
         status=backup_record_store.STATUS_DONE if ok else backup_record_store.STATUS_ERROR,

@@ -8,7 +8,6 @@
 - 行情库 store/<合约>_<日期>.npz：npz 里 _meta.symbol 改成 4 位，文件名也改（MA701_20261102.npz -> MA2701_20261102.npz）；
   台账 .ledger.json 的键和 symbol 随之改。npz 是唯一事实来源（台账丢了会从 npz 重建），所以必须改 npz 本身。
 - 自选合约（settings.db 的 depth.watchlist）、回测最近使用（recent.db）：库里存的是行情库合约代码，不改就会指向不存在的合约。
-- 旧版联网抓取的龙虎榜库（futures_lhb.db）：键是小写合约，同样改成 4 位，保持和行情库一致。
 
 幂等：已经是 4 位的不动，可重复执行。npz 先写新文件再删旧文件，中途失败不会丢数据（下次执行会接着做）。
 目标文件已存在（极少见：旧 3 位和新 4 位数据同时导入过）时不覆盖，保留旧文件并计入 conflicts 供人工处理。
@@ -16,11 +15,10 @@
 import json
 import os
 import re
-import sqlite3
 
 import numpy as np
 
-from backend.core import depth_market, lhb_store, recent_store, settings_store
+from backend.core import depth_market, recent_store, settings_store
 from backend.services import tick_cache, tick_store
 
 _PLAIN = re.compile(r'^([A-Za-z]+)(\d)(\d{2})$')
@@ -146,31 +144,10 @@ def migrate_recent(mapping):
     return changed
 
 
-def migrate_legacy_lhb(mapping):
-    """旧版联网抓取的龙虎榜库：futures_lhb / futures_lhb_days 的 symbol（小写）。新键已存在时保留新的、丢弃旧的。"""
-    if not mapping:
-        return 0
-    changed = 0
-    try:
-        with lhb_store._lock:
-            conn = lhb_store._connect()
-            with conn:
-                for old, new in mapping.items():
-                    o, n = old.lower(), new.lower()
-                    for table, key in (('futures_lhb', 'trade_date, member'), ('futures_lhb_days', 'trade_date')):
-                        cur = conn.execute(f'UPDATE OR IGNORE {table} SET symbol = ? WHERE symbol = ?', (n, o))
-                        changed += cur.rowcount
-                        conn.execute(f'DELETE FROM {table} WHERE symbol = ?', (o,))   # 冲突没改成的旧行
-    except (sqlite3.Error, OSError) as e:
-        print(f'[SymbolMigration] 旧版龙虎榜库迁移失败：{e}')
-    return changed
-
-
 def run(base):
-    """执行全部迁移，返回汇总。关联数据（自选 / 最近使用 / 旧龙虎榜）按本次行情库改名的映射一起改。"""
+    """执行全部迁移，返回汇总。关联数据（自选 / 最近使用）按本次行情库改名的映射一起改。"""
     res = migrate_tick_store(base)
     mapping = res['symbols']
     res['watchlist'] = migrate_watchlist(mapping)
     res['recent'] = migrate_recent(mapping)
-    res['legacyLhb'] = migrate_legacy_lhb(mapping)
     return res

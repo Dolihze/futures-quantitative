@@ -1,18 +1,17 @@
 """龙虎榜（席位持仓排名）历史数据的本地数据库（SQLite）：由用户在「数据库管理 -> 龙虎榜」里导入 CSV 得到。
 
-和 lhb_store（futures_lhb.db）是两套独立的数据，刻意分开：
-  * lhb_store 是导入行情时联网抓取的「合约 x 交易日 x 会员」，驱动 lhb_eastmoney 回测，删合约时会被一并清理；
-  * 本库是用户自己导入的历史龙虎榜原始数据，带「是否汇总 / 数据粒度」，可以是品种级也可以是合约级，
-    主键、口径都不同，混在一起会污染回测，也不应该因为删了某个合约的行情就丢掉。
+这是龙虎榜数据的唯一来源（驱动 lhb_eastmoney 等回测策略）：程序不联网抓取龙虎榜，旧版联网抓取的
+futures_lhb.db 已废弃。数据带「是否汇总 / 数据粒度」，可以是品种级也可以是合约级，
+也不会因为删了某个合约的行情就被清掉。
 
-库文件 = %LOCALAPPDATA%\\futures-quantitative\\lhb_seat.db（与 futures_lhb.db 等同目录）。
+库文件 = %LOCALAPPDATA%\\futures-quantitative\\lhb_seat.db。
 
 一张表：
   lhb_seat        一个「交易日 x 交易所 x 合约 x 席位 x 是否汇总 x 数据粒度」一行：多头 / 空头持仓及变动、净持仓。
 不记「导入过哪些文件」：行表不记来源文件，文件台账既不能据以删数据，也不比「品种 x 合约 x 交易日是否已有数据」
 更准确地判重（见 lhb_seat_service.overlap），只是多一份要同步维护的状态（v3 迁移已删除 lhb_seat_files 表）。
 
-原则同 lhb_store / review_store：读返回空、写返回 False / 0，数据库错误只打印不向外抛；
+原则同 review_store：读返回空、写返回 False / 0，数据库错误只打印不向外抛；
 但导入是用户主动操作，需要知道失败原因，所以 import_rows 在 sqlite 出错时抛 SeatStoreError。
 """
 import os

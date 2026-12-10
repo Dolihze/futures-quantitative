@@ -1,7 +1,7 @@
 """龙虎榜席位 CSV 导入测试：python -m pytest tests/test_lhb_seat.py -q
 
 覆盖：CSV 解析（表头 / 日期 / 代码 / 空值 / 编码）、整体校验（有坏行则一行都不入库）、入库与台账、
-重复导入 409 + 覆盖、品种汇总 / 合约明细、删除、与 futures_lhb 互不影响、备份导出导入带上新库。
+重复导入 409 + 覆盖、品种汇总 / 合约明细、删除、备份导出导入带上新库。
 """
 import io
 import os
@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from backend import app as backend  # noqa: E402
-from backend.core import lhb_seat_store, lhb_store  # noqa: E402
+from backend.core import lhb_seat_store  # noqa: E402
 from backend.services import lhb_seat_service as svc  # noqa: E402
 
 client = backend.app.test_client()
@@ -677,20 +677,6 @@ def test_migration_v3_drops_legacy_ledger(tmp_path):
     assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='lhb_seat_files'").fetchone()
     assert c.execute("SELECT COUNT(*) FROM lhb_seat").fetchone()[0] == 1
     c.close()
-
-
-# ---------------------------------------------------------------------------
-# 与自动抓取的 futures_lhb 隔离
-# ---------------------------------------------------------------------------
-def test_isolated_from_futures_lhb():
-    lhb_store.save_day("ma2005", "2020-03-18", [{"member": "甲", "long_position": 1, "short_position": 0}])
-    upload(SAMPLE)
-    assert len(lhb_store.query("ma2005")) == 1
-    client.delete("/api/lhb-seat/products", json={"product": "MA"})
-    assert len(lhb_store.query("ma2005")) == 1
-    lhb_store.remove_symbol("ma2005")
-    upload(SAMPLE, name="again.csv")
-    assert lhb_seat_store.summary()[0]["rows"] == 6
 
 
 # ---------------------------------------------------------------------------

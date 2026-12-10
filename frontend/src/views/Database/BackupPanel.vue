@@ -50,6 +50,9 @@
           </div>
           <div class="bk-pkg-tags">
             <span class="bk-tag">设置 / 跟单记录 / 跟单日志</span>
+            <span class="bk-tag" :class="{ off: !inspected.includesLhb }">
+              {{ inspected.includesLhb ? '龙虎榜数据' : '不含龙虎榜数据' }}
+            </span>
             <span class="bk-tag">
               复盘文件 {{ inspected.reviewFiles.count }} 个<template v-if="inspected.reviewFiles.overlap">（{{ inspected.reviewFiles.overlap }} 个本机已有）</template>
             </span>
@@ -107,31 +110,38 @@
 
         <div class="db-row db-row-item bk-row bk-static">
           <span class="c-check"><el-checkbox :model-value="true" disabled /></span>
-          <span class="c-symbol"><b>⚙ 设置与跟单数据</b><small>设置、跟单记录、跟单日志、最近使用、龙虎榜</small></span>
+          <span class="c-symbol"><b>🛠️ 设置与跟单数据</b><small>设置、跟单记录、跟单日志、最近使用</small></span>
           <span class="c-num">{{ (estimate.databases || []).length }} 个库</span>
           <span class="c-num">{{ formatSize(smallDbSize) }}</span>
         </div>
 
-        <div class="db-row db-row-item bk-row bk-static">
-          <span class="c-check"><el-checkbox :model-value="true" disabled /></span>
+        <div class="db-row db-row-item bk-row" @click="toggleReview">
+          <span class="c-check" @click.stop>
+            <el-checkbox v-model="includeReview" :disabled="exportBusy" />
+          </span>
           <span class="c-symbol"><b>📄 历史交易记录</b><small>复盘用的成交明细文件</small></span>
           <span class="c-num">{{ estimate.reviewFiles.count }} 个</span>
           <span class="c-num">{{ formatSize(estimate.reviewFiles.size) }}</span>
         </div>
 
-        <div class="db-row db-row-item bk-row" :class="{ selected: includeDepth, disabled: !estimate.depthFiles.count }"
+        <div class="db-row db-row-item bk-row" @click="toggleLhb">
+          <span class="c-check" @click.stop>
+            <el-checkbox v-model="includeLhb" :disabled="exportBusy" />
+          </span>
+          <span class="c-symbol"><b>🏆 龙虎榜数据</b><small>全量席位历史数据</small></span>
+          <span class="c-num">{{ estimate.lhb.count }} 个库</span>
+          <span class="c-num">{{ formatSize(estimate.lhb.size) }}</span>
+        </div>
+
+        <div class="db-row db-row-item bk-row" :class="{ disabled: !estimate.depthFiles.count }"
              @click="toggleDepth">
           <span class="c-check" @click.stop>
             <el-checkbox v-model="includeDepth" :disabled="exportBusy || !estimate.depthFiles.count" />
           </span>
-          <span class="c-symbol"><b>🗄 历史行情数据</b><small>{{ estimate.depthFiles.count ? '可选，体积通常很大' : '本机还没有行情数据' }}</small></span>
+          <span class="c-symbol"><b>📈 历史行情数据</b><small>{{ estimate.depthFiles.count ? '可选，体积通常很大' : '本机还没有行情数据' }}</small></span>
           <span class="c-num">{{ estimate.depthFiles.count }} 份</span>
           <span class="c-num">{{ formatSize(estimate.depthFiles.size) }}</span>
         </div>
-      </div>
-
-      <div v-if="includeDepth && estimate && estimate.depthFiles.size > 500 * 1048576" class="bk-banner warn">
-        行情数据较大，打包和保存会花一些时间，请耐心等待。
       </div>
 
       <div class="bk-banner">
@@ -224,6 +234,7 @@
             <div v-if="r.detail.exportedAt" class="bk-detail-line">
               <span>导出时间</span><b>{{ r.detail.exportedAt }}</b>
               <span>软件版本</span><b>{{ r.detail.appVersion || '--' }}</b>
+              <span>含龙虎榜</span><b>{{ r.detail.includesLhb ? '是' : '否' }}</b>
               <span>含行情数据</span><b>{{ r.detail.includesDepth ? '是' : '否' }}</b>
             </div>
             <div class="bk-detail-line">
@@ -383,16 +394,31 @@ const errText = (e, fallback) => e?.response?.data?.message || friendlyMessage(
 const exportVisible = ref(false)
 const estimate = ref(null)
 const estimateError = ref('')
-const includeDepth = ref(false)
-// 各小数据库的总大小（行情和复盘文件单独列）
+// 可选的导出项默认全部勾选（历史行情没有数据时不能勾，见 loadEstimate）
+const includeReview = ref(true)
+const includeLhb = ref(true)
+const includeDepth = ref(true)
+// 各小数据库的总大小（复盘文件、龙虎榜、行情单独列）
 const smallDbSize = computed(() => (estimate.value?.databases || []).reduce((s, d) => s + d.size, 0))
-// 本次将导出的项目数 / 预计大小（随「历史行情数据」勾选变化）
-const exportCount = computed(() => (estimate.value ? 2 + (includeDepth.value ? 1 : 0) : 0))
+// 本次将导出的项目数 / 预计大小（随各可选项的勾选变化）；「设置与跟单数据」固定导出
+const exportCount = computed(() => (estimate.value
+  ? 1 + (includeReview.value ? 1 : 0) + (includeLhb.value ? 1 : 0) + (includeDepth.value ? 1 : 0) : 0))
 const exportSize = computed(() => {
   const e = estimate.value
   if (!e) return 0
-  return smallDbSize.value + e.reviewFiles.size + (includeDepth.value ? e.depthFiles.size : 0)
+  return smallDbSize.value + (includeReview.value ? e.reviewFiles.size : 0) + (includeLhb.value ? e.lhb.size : 0)
+    + (includeDepth.value ? e.depthFiles.size : 0)
 })
+
+const toggleReview = () => {
+  if (exportBusy.value) return
+  includeReview.value = !includeReview.value
+}
+
+const toggleLhb = () => {
+  if (exportBusy.value) return
+  includeLhb.value = !includeLhb.value
+}
 
 const toggleDepth = () => {
   if (exportBusy.value || !estimate.value?.depthFiles.count) return
@@ -405,6 +431,7 @@ const loadEstimate = async () => {
     if (res?.success) {
       estimate.value = res
       estimateError.value = ''
+      if (!res.depthFiles?.count) includeDepth.value = false     // 没有行情数据：不能勾，也不会导出
     } else {
       estimateError.value = res?.message || '统计数据量失败'
     }
@@ -415,10 +442,16 @@ const loadEstimate = async () => {
 
 // 不 await：任务在 store 里跑，关闭对话框 / 离开页面不影响执行
 const startExport = () => {
-  task.startExport(includeDepth.value)
+  task.startExport(includeDepth.value, includeLhb.value, includeReview.value)
 }
 
 const openExport = () => {
+  // 导出进行中重新打开对话框：保留当时的勾选（它们决定了进度条对应的内容），否则恢复默认全选
+  if (!exportBusy.value) {
+    includeReview.value = true
+    includeLhb.value = true
+    includeDepth.value = true
+  }
   loadEstimate()      // 每次打开都重新统计（导入 / 新增数据后数量会变）
   exportVisible.value = true
 }

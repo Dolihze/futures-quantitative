@@ -132,11 +132,8 @@ def test_only_this_contracts_contract_level_rows_are_used():
     assert run(bars)["stats"]["tradeCount"] == 1
 
 
-def test_does_not_touch_network_or_old_fetch_db(monkeypatch):
-    # 策略只读导入的席位库：即使旧的联网抓取库（futures_lhb.db）里有数据也不用
-    from backend.core import lhb_store
-    lhb_store.save_day("fu2611", "2026-10-19", [{"member": "东方财富", "long_position": 100, "short_position": 100,
-                                                "long_change": -50, "short_change": 0}])
+def test_only_uses_imported_seat_data():
+    # 策略只读用户导入的席位库：没有导入数据就不交易，导入后才交易
     bars = day_bars("2026-10-19", 1000, 1000) + day_bars("2026-10-20", 1010, 1030)
     assert run(bars)["stats"]["tradeCount"] == 0
     lhb("2026-10-19", long_change=-50, short_change=0)

@@ -172,4 +172,75 @@ def test_estimate_reports_sizes_and_excluded(tmp_path):
     assert e["reviewFiles"] == {"count": 1, "size": len(b"EXCEL-A")}
     assert e["depthFiles"]["count"] == 1 and e["depthFiles"]["size"] == 300
     assert {x["name"] for x in e["excluded"]} == {"credentials.db"}
-    assert {d["name"] for d in e["databases"]} == set(bs.BACKUP_DBS)
+    # 龙虎榜库单独成一项（lhb），不计入「设置与跟单数据」
+    assert {d["name"] for d in e["databases"]} == set(bs.BACKUP_DBS) - set(bs.LHB_DBS)
+    assert e["lhb"]["count"] == len(bs.LHB_DBS) and e["lhb"]["size"] >= 0
+
+
+def test_export_can_exclude_lhb(tmp_path):
+    seed(tmp_path)
+    out = str(tmp_path / "no_lhb.zip")
+    m = bs.export_backup(out, include_lhb=False)
+    n = names(out)
+    assert not any(f"db/{f}" in n for f in bs.LHB_DBS)
+    assert set(m["databases"]) == set(bs.BACKUP_DBS) - set(bs.LHB_DBS)
+    assert m["includesLhb"] is False and not bs._manifest_has_lhb(m)
+    assert bs.read_manifest(out)["databases"].keys() == m["databases"].keys()   # 不带龙虎榜的包照样合法
+
+
+def test_export_can_exclude_review_files(tmp_path):
+    seed(tmp_path)
+    out = str(tmp_path / "no_review.zip")
+    m = bs.export_backup(out, include_review=False)
+    assert not any(x.startswith("review_files/") for x in names(out))
+    assert m["includesReview"] is False and m["counts"]["reviewFiles"] == 0
+    assert "db/settings.db" in names(out)                                      # 数据库照常导出
+    assert bs.read_manifest(out)["includesReview"] is False                     # 不带复盘文件的包照样合法
+
+
+def test_export_includes_review_files_by_default(tmp_path):
+    seed(tmp_path)
+    out = str(tmp_path / "with_review.zip")
+    m = bs.export_backup(out)
+    assert "review_files/a.xlsx" in names(out) and m["includesReview"] is True
+
+
+def test_futures_lhb_db_is_obsolete_and_never_exported(tmp_path):
+    seed(tmp_path)
+    out = str(tmp_path / "out.zip")
+    m = bs.export_backup(out)
+    assert "futures_lhb.db" not in m["databases"] and "db/futures_lhb.db" not in names(out)
+    assert "futures_lhb.db" not in bs.BACKUP_DBS and "futures_lhb.db" in bs.OBSOLETE_DBS
+
+
+def test_old_package_with_futures_lhb_db_still_imports(tmp_path):
+    """旧导出包里带着已废弃的 futures_lhb.db：校验通过、导入时直接忽略，不报错也不写进本机。"""
+    seed(tmp_path)
+    out = str(tmp_path / "base.zip")
+    m = bs.export_backup(out)
+    old = str(tmp_path / "old.zip")
+    snap = str(tmp_path / "futures_lhb.db")
+    conn = sqlite3.connect(snap)
+    conn.execute("CREATE TABLE futures_lhb (symbol TEXT)")
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+    conn.close()
+    with zipfile.ZipFile(out) as src, zipfile.ZipFile(old, "w") as dst:
+        for info in src.infolist():
+            if info.filename != "manifest.json":
+                dst.writestr(info, src.read(info.filename))
+        m["databases"]["futures_lhb.db"] = {"label": "期货龙虎榜", "schemaVersion": 1, "size": 1}
+        dst.write(snap, "db/futures_lhb.db")
+        dst.writestr("manifest.json", json.dumps(m))
+    got = bs.read_manifest(old)
+    assert "futures_lhb.db" not in got["databases"]
+    result = bs.import_backup(old, mode=bs.MERGE)
+    assert "futures_lhb.db" not in result["databases"]
+
+
+def test_export_includes_lhb_by_default(tmp_path):
+    seed(tmp_path)
+    out = str(tmp_path / "with_lhb.zip")
+    m = bs.export_backup(out)
+    assert all(f"db/{f}" in names(out) for f in bs.LHB_DBS)
+    assert m["includesLhb"] is True and bs._manifest_has_lhb(m)

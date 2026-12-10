@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from backend.core import depth_market as dm  # noqa: E402
-from backend.core import lhb_store, recent_store, settings_store  # noqa: E402
+from backend.core import recent_store, settings_store  # noqa: E402
 from backend.services import symbol_migration as sm  # noqa: E402
 from backend.services import tick_cache, tick_store  # noqa: E402
 
@@ -171,21 +171,17 @@ def test_migration_clears_parse_cache(base):
 # ---------------------------------------------------------------------------
 # 关联数据
 # ---------------------------------------------------------------------------
-def test_run_updates_watchlist_recent_and_legacy_lhb(base):
+def test_run_updates_watchlist_and_recent(base):
     put(base, "MA701", "20261104")
     settings_store.set(settings_store.KEY_DEPTH_WATCHLIST, ["fu2701", "MA701", "ma701", "au2611"])
     recent_store.touch(recent_store.KIND_BACKTEST_SYMBOL, "bu2701")
     recent_store.touch(recent_store.KIND_BACKTEST_SYMBOL, "MA701")
-    row = {"member": "东方财富", "long_position": 100, "short_position": 50, "long_change": 1, "short_change": 2}
-    lhb_store.save_day("ma701", "2026-11-04", [row], "CZCE")
 
     res = sm.run(base)
-    assert res["renamed"] == 1 and res["watchlist"] == 2 and res["recent"] == 1 and res["legacyLhb"] >= 1
+    assert res["renamed"] == 1 and res["watchlist"] == 2 and res["recent"] == 1
 
     assert settings_store.get(settings_store.KEY_DEPTH_WATCHLIST) == ["fu2701", "MA2701", "ma2701", "au2611"]
     assert recent_store.recent(recent_store.KIND_BACKTEST_SYMBOL) == ["MA2701", "bu2701"]    # 最近使用顺序不变
-    assert lhb_store.query("ma2701") and not lhb_store.query("ma701")
-    assert lhb_store.fetched_days("ma2701") and not lhb_store.fetched_days("ma701")
 
 
 def test_watchlist_dedup_when_both_forms_present(base):
@@ -199,4 +195,4 @@ def test_run_without_changes_touches_nothing(base):
     put(base, "fu2701", "20261104")
     settings_store.set(settings_store.KEY_DEPTH_WATCHLIST, ["fu2701"])
     res = sm.run(base)
-    assert res["renamed"] == 0 and res["watchlist"] == 0 and res["recent"] == 0 and res["legacyLhb"] == 0
+    assert res["renamed"] == 0 and res["watchlist"] == 0 and res["recent"] == 0

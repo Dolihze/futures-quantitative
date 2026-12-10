@@ -89,13 +89,15 @@ export const useBackupTaskStore = defineStore('backupTask', () => {
    * 开始导出：后台打包 -> 完成后弹「另存为」保存。返回的 Promise 在整个流程结束后 resolve（出错不 reject）。
    * 可以不 await，关闭对话框 / 离开页面不影响执行。
    * @param {boolean} includeDepth
+   * @param {boolean} [includeLhb] 是否带上龙虎榜数据（默认带上）
+   * @param {boolean} [includeReview] 是否带上历史交易记录（默认带上）
    */
-  async function startExport(includeDepth) {
+  async function startExport(includeDepth, includeLhb = true, includeReview = true) {
     if (busy.value || polling) return
     polling = true
     begin('export', '正在打包...')
     try {
-      const started = await startBackupExport(includeDepth)
+      const started = await startBackupExport(includeDepth, includeLhb, includeReview)
       const task = await waitTask(started.taskId, (t) => {
         percent.value = percentOf(t)
         text.value = t.current ? `正在打包：${t.current}` : '正在打包...'
