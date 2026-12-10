@@ -132,6 +132,14 @@ def test_seat_not_on_both_sides_scores_zero():
     assert t["side"] == "long" and "+2" in t["signal"]
 
 
+def test_zero_filled_side_is_not_on_the_board_scores_zero():
+    # 回归：导入数据里未上榜的多头一侧被填成 0（不是 NULL）。三家都只有空头榜（空头变动为负），
+    # 若把 0 当成「在榜」会算出 0-(-x)>0 -> 每家 -1、总分 -3；正确口径是三家都没上多头榜 -> 各 0 分、总分 0、不交易
+    save_rows(*(seat_row("2026-10-19", n, 0, -300, long_position=0, short_position=1000) for n in (PA, HS, DF)))
+    assert run()["stats"]["tradeCount"] == 0
+    assert be._lhb_retail_score_series(SYMBOL)["points"] == []
+
+
 def test_only_one_seat_on_both_sides_others_missing():
     only_long = seat_row("2026-10-19", HS, 50, None, long_position=100, short_position=None)
     save_rows(only_long, seat_row("2026-10-19", PA, 5, 0))

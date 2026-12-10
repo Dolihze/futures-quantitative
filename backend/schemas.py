@@ -90,6 +90,12 @@ class BacktestRecentSymbol(ApiResult):
     recent: list[str] = []       # 记录后的最新列表，最新在前
 
 
+class BacktestStrategyConfig(ApiResult):
+    strategy: str
+    saved: bool                  # 库里是否有该策略已保存的参数设置
+    options: dict[str, Any]      # 按策略声明校验补全后的完整取值（没保存过 = 默认值）
+
+
 class SessionDef(_Model):
     """品种的一个交易时段（北京时间）。nightTail=True 表示收盘在次日凌晨（跨零点）。"""
     key: str            # night / am1 / am2 / pm / am（中金所）
@@ -574,6 +580,9 @@ RESPONSES: dict[tuple[str, str], type[BaseModel]] = {
     ("POST", "/api/login"): LoginResult,
     ("GET", "/api/backtest/contracts"): BacktestContracts,
     ("POST", "/api/backtest/recent-symbol"): BacktestRecentSymbol,
+    ("GET", "/api/backtest/strategy-config/<strategy_id>"): BacktestStrategyConfig,
+    ("PUT", "/api/backtest/strategy-config/<strategy_id>"): BacktestStrategyConfig,
+    ("DELETE", "/api/backtest/strategy-config/<strategy_id>"): BacktestStrategyConfig,
     ("GET", "/api/backtest/kline"): BacktestKline,
     ("GET", "/api/backtest/strategies"): BacktestStrategies,
     ("GET", "/api/backtest/overview"): BacktestOverview,

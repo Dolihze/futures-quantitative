@@ -385,6 +385,7 @@ npm run backend:build
 | 设置（自选合约、交易设置、跟单参数） | `settings.db` |
 | 跟单记录（永久保留） / 跟单运行日志（30 天） | `copy_records.db` / `copy_logs.db` |
 | 复盘解析缓存 / 最近使用 | `review_trades.db` / `recent.db` |
+| 回测各策略的参数设置（详情配置） | `backtest_config.db` |
 | 登录凭据（密码用 Windows DPAPI 加密） | `credentials.db` |
 | 复盘导入的 Excel 原文件 | `review_files\` |
 | 历史行情库（tick 的 npz + 台账） | `depth_files\` |

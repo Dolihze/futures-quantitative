@@ -157,11 +157,41 @@ export function getBacktestOverview(params) {
  * @returns {Promise<ApiResult & Record<string, any>>}
  */
 export function runBacktest(params) {
+  const { options, ...rest } = params || {}
   return http({
     url: '/api/backtest/run',
     method: 'get',
-    params,
+    // options（策略「参数设置」）是对象，GET 里以 JSON 字符串传
+    params: options && Object.keys(options).length ? { ...rest, options: JSON.stringify(options) } : rest,
     timeout: 90000,
+    silent: true
+  })
+}
+
+// 量化回测：各策略的「参数设置」（详情配置）入库。进详情页读取、点「确定」保存，下次打开自动带出。
+// 没保存过时返回默认值（saved=false）。只是辅助体验，失败由调用方吞掉，不弹全局提示
+/**
+ * @param {string} strategyId
+ * @returns {Promise<ApiResult & { strategy: string, saved: boolean, options: Record<string, any> }>}
+ */
+export function getBacktestStrategyConfig(strategyId) {
+  return http({
+    url: `/api/backtest/strategy-config/${encodeURIComponent(strategyId)}`,
+    method: 'get',
+    silent: true
+  })
+}
+
+/**
+ * @param {string} strategyId
+ * @param {Record<string, any>} options
+ * @returns {Promise<ApiResult & { strategy: string, saved: boolean, options: Record<string, any> }>}
+ */
+export function saveBacktestStrategyConfig(strategyId, options) {
+  return http({
+    url: `/api/backtest/strategy-config/${encodeURIComponent(strategyId)}`,
+    method: 'put',
+    data: { options },
     silent: true
   })
 }

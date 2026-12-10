@@ -1093,3 +1093,25 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_backtest_run_api_accepts_strategy_options(tmp_path, monkeypatch):
+    """/api/backtest/run 的 options（JSON）：合法值回显到结果里并传给策略；非法值 / 非 JSON 返回 400；
+    不带 options 用策略默认值；没声明参数的策略忽略 options。"""
+    from backend import app as backend
+    _with_depth_dir(tmp_path, monkeypatch, {
+        "fu2611_20261020.csv": _tick_csv("fu2611", [("20261020", [("090010", 105, 10), ("090120", 106, 20)])]),
+    })
+    client = backend.app.test_client()
+    base = "/api/backtest/run?strategy=lhb_short_retail_day&symbol=fu2611&days=30"
+
+    assert client.get(base).get_json()["options"] == {"min_score": 1}
+    assert client.get(base + '&options={"min_score":3}').get_json()["options"] == {"min_score": 3}
+
+    for bad in ('{"min_score":5}', '{"min_score":"2"}', "not-json", "[1,2]"):
+        resp = client.get(base + "&options=" + bad)
+        assert resp.status_code == 400, bad
+        assert resp.get_json()["success"] is False
+
+    plain = client.get("/api/backtest/run?strategy=reversal&symbol=fu2611&days=30&options=%7B%22min_score%22%3A3%7D")
+    assert plain.get_json()["options"] == {}

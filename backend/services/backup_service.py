@@ -11,6 +11,7 @@
     copy_records.db    跟单记录
     copy_logs.db       跟单运行日志
     recent.db          最近使用
+    backtest_config.db 回测各策略的参数设置（详情配置）
     review_trades.db   复盘解析缓存（可由 review_files 重新解析，带上只是省去重新解析）
     lhb_seat.db        龙虎榜席位历史数据（用户手动导入的 CSV，原文件不保留，丢了只能重新导入；导出时可单独取舍）
 【不导出什么】
@@ -40,8 +41,8 @@ import uuid
 import zipfile
 
 from backend.core import data_dirs, db
-from backend.core import (backup_record_store, copy_trading, lhb_seat_store, log_store, recent_store,
-                          record_store, review_store, settings_store)
+from backend.core import (backtest_config_store, backup_record_store, copy_trading, lhb_seat_store, log_store,
+                          recent_store, record_store, review_store, settings_store)
 
 FORMAT_VERSION = 1
 APP_NAME = "futures-quantitative"
@@ -55,6 +56,7 @@ BACKUP_DBS = {
     "copy_records.db": (record_store, "跟单记录"),
     "copy_logs.db": (log_store, "跟单运行日志"),
     "recent.db": (recent_store, "最近使用"),
+    "backtest_config.db": (backtest_config_store, "回测策略参数设置"),
     "review_trades.db": (review_store, "复盘解析缓存"),
     "lhb_seat.db": (lhb_seat_store, "龙虎榜席位历史数据（手动导入的 CSV，无法重新获取）"),
 }
@@ -395,6 +397,7 @@ def _merge_autoinc(conn, table, key_cols, replace):
 _PLAN = {
     "settings.db": [("settings", "keyed")],
     "recent.db": [("recent_items", "keyed")],
+    "backtest_config.db": [("strategy_configs", "keyed")],
     "review_trades.db": [("review_files", "keyed"), ("review_trades", "keyed")],
     "lhb_seat.db": [("lhb_seat", "keyed")],
     "copy_records.db": [("copy_records", "autoinc",

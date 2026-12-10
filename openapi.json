@@ -223,6 +223,95 @@
         }
       }
     },
+    "/api/backtest/strategy-config/{strategy_id}": {
+      "get": {
+        "operationId": "get_backtest_get_strategy_config",
+        "summary": "某策略已入库的「参数设置」。options 为按策略声明校验补全后的完整取值（没保存过 = 默认值），",
+        "tags": [
+          "backtest"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestStrategyConfig"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "put_backtest_put_strategy_config",
+        "summary": "保存某策略的「参数设置」（覆盖）。body {options}；按策略声明校验，不合法返回 400，不落库。",
+        "tags": [
+          "backtest"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestStrategyConfig"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_backtest_delete_strategy_config",
+        "summary": "清除某策略已保存的参数设置（恢复为默认值）。",
+        "tags": [
+          "backtest"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestStrategyConfig"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "失败：success=false + message（HTTP 4xx/5xx）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/backup/download": {
       "get": {
         "operationId": "get_backup_backup_download",
@@ -3659,6 +3748,83 @@
           "data"
         ],
         "title": "BacktestStrategies",
+        "type": "object"
+      },
+      "BacktestStrategyConfig": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expired"
+          },
+          "exists": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exists"
+          },
+          "fileMissing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filemissing"
+          },
+          "strategy": {
+            "title": "Strategy",
+            "type": "string"
+          },
+          "saved": {
+            "title": "Saved",
+            "type": "boolean"
+          },
+          "options": {
+            "additionalProperties": true,
+            "title": "Options",
+            "type": "object"
+          }
+        },
+        "required": [
+          "success",
+          "strategy",
+          "saved",
+          "options"
+        ],
+        "title": "BacktestStrategyConfig",
         "type": "object"
       },
       "BrokerGroup": {

@@ -153,6 +153,7 @@
  * @property {number} [days]
  * @property {number} [lots]
  * @property {string} [strategy] 仅 runBacktest
+ * @property {Record<string, any>} [options] 仅 runBacktest：策略「参数设置」里的取值（如 { min_score: 2 }）
  * @property {string} [period]   仅 getBacktestKline：'1'|'5'|'15'|'30'|'60'
  */
 

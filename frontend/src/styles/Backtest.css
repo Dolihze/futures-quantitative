@@ -169,6 +169,11 @@
   width: 190px;
 }
 
+/* 相邻的 el-button 自带 12px 左边距，和 gap 叠加后间距过大，统一交给 gap 控制 */
+.toolbar-controls .el-button + .el-button {
+  margin-left: 0;
+}
+
 /* 页面顶部的提示条（数据范围说明 / 错误）：el-alert 默认 width: 100% 会铺满容器，
    这里让宽度只包住内容、靠左；内容很长时最宽不超过容器，文字换行。 */
 .overview-alert {

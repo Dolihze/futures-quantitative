@@ -190,3 +190,64 @@ def test_czce_ignores_other_year_and_other_month_contracts():
               czce_row("2026-09-17", HS, 100, 50, 100, 0, contract="MA2801"))    # 别的年份
     bars = day_bars("2026-09-17", 3000, 3000) + day_bars("2026-09-18", 3010, 3030)
     assert run(bars, symbol="MA2701")["stats"]["tradeCount"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 参数设置：开仓所需的最低总分（min_score = 1 / 2 / 3，默认 1）
+# ---------------------------------------------------------------------------
+def run_with(min_score, bars=BARS):
+    return be.run_backtest(bars, "lhb_short_retail_day", SYMBOL, lots=5, options={"min_score": min_score})
+
+
+def test_options_schema_declared_on_both_retail_strategies():
+    for sid in ("lhb_short_retail", "lhb_short_retail_day"):
+        schema = be.STRATEGIES[sid].options_schema
+        assert [o["key"] for o in schema] == ["min_score"]
+        assert schema[0]["default"] == 1 and [c["value"] for c in schema[0]["choices"]] == [1, 2, 3]
+    assert be.STRATEGIES["lhb_eastmoney_day"].options_schema is None
+    listed = {s["id"]: s for s in be.list_strategies()}
+    assert listed["lhb_short_retail_day"]["optionsSchema"][0]["key"] == "min_score"
+    assert listed["lhb_eastmoney_day"]["optionsSchema"] == []
+
+
+def test_default_threshold_is_one_point():
+    lhb("2026-10-19", pa=-10, hs=10, df=-1)                       # +1 -1 +1 = +1
+    assert run()["stats"]["tradeCount"] == 1                      # 不传 options = 1 分开仓（原有行为）
+    assert run_with(1)["stats"]["tradeCount"] == 1
+
+
+def test_threshold_two_skips_one_point_signal_both_sides():
+    lhb("2026-10-19", pa=-10, hs=10, df=-1)                       # 总分 +1
+    assert run_with(2)["stats"]["tradeCount"] == 0
+    lhb("2026-10-19", pa=10, hs=-10, df=1)                        # 总分 -1
+    assert run_with(2)["stats"]["tradeCount"] == 0
+
+
+def test_threshold_two_trades_two_point_signal():
+    lhb("2026-10-19", pa=-10, hs=-5, df=None)                     # +1 +1 = +2 -> 做多
+    t = run_with(2)["trades"][0]
+    assert t["side"] == "long" and "+2" in t["signal"]
+    lhb("2026-10-19", pa=10, hs=5, df=None)                       # -2 -> 做空
+    assert run_with(2)["trades"][0]["side"] == "short"
+
+
+def test_threshold_three_needs_all_seats_same_direction():
+    lhb("2026-10-19", pa=-10, hs=-5, df=None)                     # +2
+    assert run_with(3)["stats"]["tradeCount"] == 0
+    lhb("2026-10-19", pa=-10, hs=-5, df=-1)                       # +3
+    assert run_with(3)["trades"][0]["side"] == "long"
+    lhb("2026-10-19", pa=10, hs=5, df=1)                          # -3
+    assert run_with(3)["trades"][0]["side"] == "short"
+
+
+def test_normalize_options_defaults_and_validation():
+    sid = "lhb_short_retail_day"
+    assert be.normalize_options(sid, None) == {"min_score": 1}
+    assert be.normalize_options(sid, {"min_score": 3}) == {"min_score": 3}
+    for bad in (0, 4, "2", 1.5):
+        try:
+            be.normalize_options(sid, {"min_score": bad})
+        except ValueError:
+            continue
+        raise AssertionError(f"min_score={bad!r} 应该被拒绝")
+    assert be.normalize_options("lhb_eastmoney_day", {"min_score": 3}) == {}   # 没声明参数的策略忽略传入值

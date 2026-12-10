@@ -115,11 +115,12 @@ def test_only_days_with_both_sides_trade_in_a_mixed_series():
     assert [(t["side"], t["entryTime"][:10]) for t in r["trades"]] == [("long", "2026-10-19"), ("short", "2026-10-21")]
 
 
-def test_zero_position_on_a_side_still_counts_as_on_the_board():
-    # 持仓为 0 的一侧是「在榜、持仓 0」（值是 0 而不是 NULL），和「不在榜」不同，不能被当成缺失
+def test_zero_position_on_a_side_means_not_on_the_board():
+    # 导入的数据里未上榜的一侧被填成 0（不是 NULL）：持仓 0 = 该侧未上榜，算不出真实净持仓变化，不开仓
+    # （与龙虎榜页面 lhb_seat_store._mark_unlisted 同一口径）
     save_rows(seat_row("2026-10-19", long_position=0, long_change=-30, short_position=100, short_change=20))
     bars = day_bars("2026-10-19", 1000, 1000) + day_bars("2026-10-20", 1010, 1030)
-    assert run(bars)["stats"]["tradeCount"] == 1
+    assert run(bars)["stats"]["tradeCount"] == 0
 
 
 def test_only_this_contracts_contract_level_rows_are_used():

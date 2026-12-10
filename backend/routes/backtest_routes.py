@@ -3,10 +3,12 @@
 回测对象是「数据库管理 → 历史行情」里已导入的具体合约（如 fu2611），K 线由库内 tick 聚合而来，
 不再访问在线行情接口。合约没导入时返回 404 并提示去导入。
 """
+import json
+
 from flask import Blueprint, jsonify, request
 
-from backend.core import backtest_engine, recent_store
-from backend.errors import bad_request, not_found, wrap_errors
+from backend.core import backtest_config_store, backtest_engine, recent_store
+from backend.errors import ApiError, bad_request, not_found, wrap_errors
 from backend.services import backtest_service, kline_store
 
 bp = Blueprint('backtest', __name__)
@@ -29,6 +31,30 @@ def _backtest_params():
     except ValueError as e:
         raise bad_request(f'参数错误：{e}')
     return symbol, days, lots
+
+
+def _normalize(strategy_id, parsed):
+    try:
+        return backtest_engine.normalize_options(strategy_id, parsed)
+    except ValueError as e:
+        raise bad_request(f'参数错误：{e}')
+
+
+def _strategy_options(strategy_id):
+    """query 里的 options（JSON 对象字符串）-> 按策略声明校验补全后的参数 dict；不合法抛 400。
+    query 里没带 options 时用该策略已入库的配置（没有则用声明的默认值）。"""
+    raw = request.args.get('options')
+    parsed = None
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            raise bad_request('参数错误：options 不是合法的 JSON')
+        if not isinstance(parsed, dict):
+            raise bad_request('参数错误：options 必须是 JSON 对象')
+    else:
+        parsed = backtest_config_store.get(strategy_id)
+    return _normalize(strategy_id, parsed)
 
 
 def _recent_symbols(data):
@@ -91,6 +117,45 @@ def backtest_strategies():
     return jsonify({'success': True, 'data': backtest_engine.list_strategies()})
 
 
+@bp.route('/api/backtest/strategy-config/<strategy_id>', methods=['GET'])
+def get_strategy_config(strategy_id):
+    """某策略已入库的「参数设置」。options 为按策略声明校验补全后的完整取值（没保存过 = 默认值），
+    saved 表示库里是否有该策略的记录。已保存的值若不再合法（策略改了选项），退回默认值。"""
+    if strategy_id not in backtest_engine.STRATEGIES:
+        raise not_found(f'未知策略：{strategy_id}')
+    stored = backtest_config_store.get(strategy_id)
+    try:
+        options = backtest_engine.normalize_options(strategy_id, stored)
+    except ValueError:
+        options = backtest_engine.normalize_options(strategy_id, None)
+    return jsonify({'success': True, 'strategy': strategy_id, 'saved': stored is not None, 'options': options})
+
+
+@bp.route('/api/backtest/strategy-config/<strategy_id>', methods=['PUT'])
+def put_strategy_config(strategy_id):
+    """保存某策略的「参数设置」（覆盖）。body {options}；按策略声明校验，不合法返回 400，不落库。"""
+    if strategy_id not in backtest_engine.STRATEGIES:
+        raise not_found(f'未知策略：{strategy_id}')
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get('options'), dict):
+        raise bad_request('参数错误：options 必须是 JSON 对象')
+    options = _normalize(strategy_id, body['options'])
+    if not backtest_config_store.save(strategy_id, options):
+        raise ApiError('保存参数设置失败，请检查数据目录的磁盘空间和权限', 500)
+    return jsonify({'success': True, 'strategy': strategy_id, 'saved': True, 'options': options})
+
+
+@bp.route('/api/backtest/strategy-config/<strategy_id>', methods=['DELETE'])
+def delete_strategy_config(strategy_id):
+    """清除某策略已保存的参数设置（恢复为默认值）。"""
+    if strategy_id not in backtest_engine.STRATEGIES:
+        raise not_found(f'未知策略：{strategy_id}')
+    if not backtest_config_store.delete(strategy_id):
+        raise ApiError('清除参数设置失败，请检查数据目录的磁盘空间和权限', 500)
+    return jsonify({'success': True, 'strategy': strategy_id, 'saved': False,
+                    'options': backtest_engine.normalize_options(strategy_id, None)})
+
+
 @bp.route('/api/backtest/overview')
 def backtest_overview():
     """首页：对所有策略在最近 days 天内回测，返回每个策略的胜率、盈亏比、总盈亏和缩略净值曲线。
@@ -132,19 +197,20 @@ def backtest_overview():
 def backtest_run():
     """详情页：回测单个策略，返回 K 线、成交明细（含买卖点）、净值曲线和完整统计。
 
-    参数：strategy（策略 id）、symbol、days、lots。
+    参数：strategy（策略 id）、symbol、days、lots、options（可选，JSON 对象字符串，策略「参数设置」里的取值，如 {"min_score":2}）。
     """
     strategy = request.args.get('strategy', '').strip()
     if strategy not in backtest_engine.STRATEGIES:
         raise not_found(f'未知策略：{strategy}')
     symbol, days, lots = _backtest_params()
+    options = _strategy_options(strategy)
     sdef = backtest_engine.STRATEGIES[strategy]
     all_bars = backtest_service.fetch_backtest_bars(symbol, sdef.period)
     bars = backtest_engine.slice_recent_days(all_bars, days)
     if not bars:
         raise not_found('未获取到K线数据')
-    result = backtest_engine.run_backtest(bars, strategy, symbol, lots)
-    result.update(success=True, days=days, period=sdef.period, kline=bars,
+    result = backtest_engine.run_backtest(bars, strategy, symbol, lots, options=options)
+    result.update(success=True, days=days, period=sdef.period, kline=bars, options=options,
                   symbolName=backtest_engine.contract_name(symbol),
                   coverage=backtest_engine.data_coverage(all_bars, days))
     if sdef.score_series is not None:

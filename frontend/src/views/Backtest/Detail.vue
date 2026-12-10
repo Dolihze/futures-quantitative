@@ -21,8 +21,7 @@
       <div class="overview-toolbar">
         <div class="toolbar-title">
           <span class="toolbar-sub">
-            {{ result?.symbolName || params.symbol }} · {{ strategyInfo?.period || '-' }}分钟线 · {{ result?.stats.timeSpan || '--' }} ·
-            {{ strategyInfo?.managed ? '首单及每次加仓各 1 手' : `每笔 ${params.lots} 手` }} · 不含手续费与滑点
+            {{ result?.symbolName || params.symbol }} · {{ strategyInfo?.period || '-' }}分钟线 · {{ result?.stats.timeSpan || '--' }}
           </span>
         </div>
         <div class="toolbar-controls">
@@ -52,9 +51,34 @@
           <el-radio-group v-model="params.days" :disabled="loading">
             <el-radio-button v-for="o in dayOptions" :key="o.value" :value="o.value">{{ o.label }}</el-radio-button>
           </el-radio-group>
+          <el-button v-if="optionsSchema.length" :disabled="loading" :title="optionsSummary" @click="openOptionsDialog">参数设置</el-button>
           <el-button type="primary" :loading="loading" :disabled="!params.symbol" @click="load">{{ result ? '重新回测' : '开始回测' }}</el-button>
         </div>
       </div>
+
+      <!-- 策略参数设置：由后端 optionsSchema 声明（如龙虎榜·做空散户的开仓所需总分）。
+           弹窗里改的是草稿，点「保存」才生效；保存后不会自动回测，需点「重新回测」 -->
+      <el-dialog
+        v-model="optionsVisible"
+        title="参数设置"
+        width="420px"
+        align-center
+        append-to-body
+        class="backtest-options-dialog"
+      >
+        <div v-for="opt in optionsSchema" :key="opt.key" class="options-item">
+          <div class="options-label">{{ opt.label }}</div>
+          <el-radio-group v-model="optionsDraft[opt.key]" class="options-choices">
+            <el-radio v-for="c in opt.choices" :key="String(c.value)" :value="c.value">{{ c.label }}</el-radio>
+          </el-radio-group>
+          <div v-if="opt.help" class="options-help">{{ opt.help }}</div>
+        </div>
+        <template #footer>
+          <el-button @click="resetOptionsDraft">恢复默认</el-button>
+          <el-button @click="optionsVisible = false">取消</el-button>
+          <el-button type="primary" @click="confirmOptions">保存</el-button>
+        </template>
+      </el-dialog>
 
       <!-- 数据范围说明：本地行情库里的 tick 只覆盖有限的交易日，数据不够所选天数时必须明说。
            宽度按内容自适应；可以手动关闭，下一次加载时重新出现 -->
@@ -226,7 +250,15 @@ import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { notify } from '@/utils/notify'
 import * as echarts from 'echarts'
-import { runBacktest, getBacktestKline, getBacktestStrategies, getBacktestContracts, recordBacktestSymbol } from '@/api'
+import {
+  runBacktest,
+  getBacktestKline,
+  getBacktestStrategies,
+  getBacktestContracts,
+  recordBacktestSymbol,
+  getBacktestStrategyConfig,
+  saveBacktestStrategyConfig
+} from '@/api'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
 import { fmtMoney, fmtRatio, pnlClass, sideText } from './format'
 import { buildDayOptions, clampDays } from './range'
@@ -261,6 +293,73 @@ const params = reactive({
   lots: Number(route.query.lots) || 5
 })
 const backTo = { path: '/backtest' }
+
+// ---------- 策略参数设置 ----------
+// 可调参数由后端策略声明（strategyInfo.optionsSchema）；没有声明的策略不显示「参数设置」按钮。
+// options = 已生效的取值（回测时带上）；optionsDraft = 弹窗里正在改的草稿，点「确定」才写回 options
+const optionsSchema = computed(() => strategyInfo.value?.optionsSchema || [])
+const options = reactive({})
+const optionsDraft = reactive({})
+const optionsVisible = ref(false)
+// 当前生效的参数摘要（显示在工具条副标题）：取选中项的 label
+const optionsSummary = computed(() =>
+  optionsSchema.value
+    .map((o) => o.choices.find((c) => c.value === options[o.key])?.label)
+    .filter(Boolean)
+    .join('、')
+)
+const defaultOptions = () => Object.fromEntries(optionsSchema.value.map((o) => [o.key, o.default]))
+
+// 只给还没有取值的参数补默认值；已选的值不能被默认值覆盖
+// （不要写成 Object.assign(options, defaultOptions(), options)：目标和来源是同一个对象，默认值会先把已选的值冲掉）
+function initOptions() {
+  for (const [k, v] of Object.entries(defaultOptions())) {
+    if (options[k] === undefined) options[k] = v
+  }
+}
+
+function openOptionsDialog() {
+  initOptions()
+  Object.assign(optionsDraft, options)
+  optionsVisible.value = true
+}
+
+function resetOptionsDraft() {
+  Object.assign(optionsDraft, defaultOptions())
+}
+
+async function confirmOptions() {
+  const changed = optionsSchema.value.some((o) => options[o.key] !== optionsDraft[o.key])
+  Object.assign(options, optionsDraft)
+  optionsVisible.value = false
+  // 已有报告时，参数变了说明报告已过期，提示用户重新回测
+  if (changed && result.value) notify.info('参数已修改，点击「重新回测」生效')
+  if (changed) await persistOptions()
+}
+
+// 把当前生效的参数设置入库（按策略 id 保存，下次打开自动带出）。失败只提示，不影响本次回测
+async function persistOptions() {
+  try {
+    const res = await saveBacktestStrategyConfig(String(route.params.strategyId), { ...options })
+    if (!res?.success) throw new Error(res?.message || '保存失败')
+  } catch (e) {
+    notify.warning(`参数设置未能保存：${e?.response?.data?.message || e?.message || '保存失败'}`)
+  }
+}
+
+// 读取该策略已入库的参数设置，作为 options 的初始值；读不到（没保存过 / 失败）就用声明的默认值
+async function loadSavedOptions() {
+  try {
+    const res = await getBacktestStrategyConfig(String(route.params.strategyId))
+    if (res?.success && res.saved) {
+      for (const o of optionsSchema.value) {
+        if (res.options[o.key] !== undefined) options[o.key] = res.options[o.key]
+      }
+    }
+  } catch (e) {
+    console.warn('读取已保存的参数设置失败', e)
+  }
+}
 
 const contracts = ref([])
 const contractsLoaded = ref(false)
@@ -363,7 +462,8 @@ async function load() {
   loading.value = true
   noticeClosed.value = false
   try {
-    const res = await runBacktest({ strategy: String(route.params.strategyId), ...params })
+    initOptions()
+    const res = await runBacktest({ strategy: String(route.params.strategyId), ...params, options: { ...options } })
     if (my !== seq) return
     if (!res.success) {
       notify.error(res.message || '回测失败')
@@ -758,6 +858,10 @@ async function loadStrategyInfo() {
     if (res.success) {
       strategyInfo.value = res.data.find((s) => s.id === String(route.params.strategyId)) || null
       if (!strategyInfo.value) notify.error(`未知策略：${route.params.strategyId}`)
+      else {
+        if (optionsSchema.value.length) await loadSavedOptions()
+        initOptions()
+      }
     }
   } catch (e) {
     notify.error(e?.response?.data?.message || e?.message || '加载策略信息失败')
@@ -827,4 +931,30 @@ onUnmounted(() => {
 
 <style scoped>
 @import '@/styles/Backtest.css';
+</style>
+
+<!-- 参数设置弹窗通过 teleport 挂到 body，scoped 样式够不到，用非 scoped 并以 .backtest-options-dialog 限定范围 -->
+<style>
+.backtest-options-dialog .options-item + .options-item {
+  margin-top: 16px;
+}
+
+.backtest-options-dialog .options-label {
+  font-size: 14px;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+}
+
+.backtest-options-dialog .options-choices {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.backtest-options-dialog .options-help {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted2);
+}
 </style>

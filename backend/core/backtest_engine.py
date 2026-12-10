@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 # ---------------------------------------------------------------------------
@@ -264,6 +264,7 @@ class StrategyContext:
     tick_size: float
     multiplier: float
     margin_rate: float = DEFAULT_MARGIN_RATE   # 交易保证金率；杠杆 = 1 / margin_rate
+    options: dict = field(default_factory=dict)   # 详情页「参数设置」里用户选的策略参数（如 min_score）；没填 = 策略默认值
 
 
 @dataclass
@@ -284,6 +285,9 @@ class StrategyDef:
     # 可选：每日打分序列 score_series(symbol) -> {"title", "seats", "points": [{date, total, parts}]}，
     # 详情页在 K 线下方画「总分」图（如龙虎榜·做空散户）；None 表示该策略没有打分图
     score_series: Optional[Callable[[str], dict]] = None
+    # 可选：用户可调参数的声明 [{"key", "label", "default", "choices": [{"value", "label"}], "help"}]，
+    # 详情页据此显示「参数设置」按钮和弹窗；回测时取值放进 StrategyContext.options。None = 没有可调参数
+    options_schema: Optional[list] = None
 
 
 STRATEGIES: dict[str, StrategyDef] = {}
@@ -291,7 +295,8 @@ STRATEGIES: dict[str, StrategyDef] = {}
 
 def register(id: str, name: str, description: str, category: str = "趋势", period: str = "5",
              params: Optional[dict] = None, managed: bool = False, created: str = "",
-             score_series: Optional[Callable[[str], dict]] = None):
+             score_series: Optional[Callable[[str], dict]] = None,
+             options_schema: Optional[list] = None):
     """策略注册装饰器。
 
     created 必填（'YYYY-MM-DD HH:MM'，写新策略时的当前时间）：总览页和策略列表按它由新到旧排，
@@ -302,10 +307,28 @@ def register(id: str, name: str, description: str, category: str = "趋势", per
 
     def deco(fn):
         STRATEGIES[id] = StrategyDef(id, name, description, category, fn, period, params, managed, created,
-                                     score_series)
+                                     score_series, options_schema)
         return fn
 
     return deco
+
+
+def normalize_options(strategy_id: str, raw: Optional[dict]) -> dict:
+    """按策略声明的 options_schema 校验并补全用户参数：缺省用 default，不在 choices 里的值抛 ValueError。
+    策略没声明可调参数时返回空 dict（忽略传入的任何值）。"""
+    schema = STRATEGIES[strategy_id].options_schema or []
+    raw = raw or {}
+    out: dict = {}
+    for opt in schema:
+        key = opt["key"]
+        value = raw.get(key)
+        if value is None or value == "":
+            value = opt["default"]
+        allowed = [c["value"] for c in opt["choices"]]
+        if value not in allowed:
+            raise ValueError(f"参数「{opt['label']}」取值不合法：{value}，可选 {allowed}")
+        out[key] = value
+    return out
 
 
 def sorted_strategies() -> list[StrategyDef]:
@@ -941,8 +964,10 @@ def _lhb_net_change_by_day(symbol: str, member: str = LHB_MEMBER) -> dict[str, f
     （is_total = 0，合约代码与回测合约一致，如 FU2611；品种级汇总行不是这个合约的数据，不用）。
     净持仓变化 = 多头变动 − 空头变动。
 
-    只收「多单榜和空单榜都在榜」的日子：交易所只公布每侧前 20 名，席位不在某一侧榜单时那一侧的持仓和变动都没有公布
-    （库里是 NULL，不是 0），算出来的变化只反映另一侧，不是真正的净持仓变化，这样的日子不产生信号。
+    只收「多单榜和空单榜都在榜」的日子：交易所只公布每侧前 20 名，席位不在某一侧榜单时那一侧的持仓和变动都没有公布，
+    算出来的变化只反映另一侧，不是真正的净持仓变化，这样的日子不产生信号。
+    注意导入的数据里「未上榜」的一侧被填成 0 而不是 NULL，所以「持仓为 0 或 NULL」都视为未上榜
+    （与龙虎榜页面 lhb_seat_store._mark_unlisted 同一口径，回测与页面显示一致）。
     库不可用 / 没导入过 / 那天席位缺任何一侧，都不会有对应的键。"""
     from backend.core import lhb_seat_store   # 延迟导入：本模块其余部分不依赖它
     contract = str(symbol or "").strip().split(".")[-1].upper()
@@ -953,6 +978,8 @@ def _lhb_net_change_by_day(symbol: str, member: str = LHB_MEMBER) -> dict[str, f
     # 所以直接按合约代码等值查
     for r in lhb_seat_store.query(contract=contract, seat=member, is_total=False):
         if any(r.get(k) is None for k in ("long_position", "long_change", "short_position", "short_change")):
+            continue
+        if not r["long_position"] or not r["short_position"]:   # 持仓 0 = 该侧未上榜（库里填的 0）
             continue
         out[r["trade_date"]] = r["long_change"] - r["short_change"]
     return out
@@ -1199,6 +1226,27 @@ def _lhb_retail_score_by_day(symbol: str) -> dict[str, tuple[int, dict[str, int]
     return out
 
 
+# 「参数设置」弹窗：开仓所需的最低总分。总分绝对值 >= 该值才开仓（> 0 做多，< 0 做空），默认 1 = 原有行为
+LHB_RETAIL_OPTIONS_SCHEMA = [
+    {
+        "key": "min_score",
+        "label": "开仓条件",
+        "default": 1,
+        "choices": [
+            {"value": 1, "label": "龙虎榜总分绝对值 ≥ 1 分开仓"},
+            {"value": 2, "label": "龙虎榜总分绝对值 ≥ 2 分开仓"},
+            {"value": 3, "label": "龙虎榜总分绝对值 ≥ 3 分开仓"},
+        ],
+        "help": "龙虎榜总分的绝对值必须达到 N 分才开仓：总分 ≥ N 做多，总分 ≤ −N 做空，其余不操作。",
+    }
+]
+
+
+def _min_score(ctx: "StrategyContext") -> int:
+    """开仓所需的最低总分（绝对值），来自参数设置，默认 1。"""
+    return int(ctx.options.get("min_score", 1))
+
+
 def _lhb_retail_score_series(symbol: str) -> dict:
     """详情页「总分」图的数据：该合约每个有龙虎榜数据的交易日三家散户席位的总分和各家得分。
 
@@ -1243,6 +1291,7 @@ def _lhb_retail_score_series(symbol: str) -> dict:
     },
     managed=True,
     score_series=_lhb_retail_score_series,
+    options_schema=LHB_RETAIL_OPTIONS_SCHEMA,
 )
 def strategy_lhb_short_retail(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
     """龙虎榜·做空散户：按信号日 D 三家散户席位的总分定方向。lots 参数不参与。
@@ -1253,11 +1302,12 @@ def strategy_lhb_short_retail(bars: list[dict], ctx: StrategyContext, lots: int 
     if not scores:
         return []
     tick = ctx.tick_size
+    threshold = _min_score(ctx)
     fills: list[dict] = []
     for p in _lhb_entry_plans(bars, ctx.symbol):
         day = p["signal_day"]
         got = scores.get(day)
-        if not got or got[0] == 0:
+        if not got or abs(got[0]) < threshold:
             continue
         total, parts = got
         entry, exit_ = bars[p["entry"]]["open"], bars[p["exit"]]["close"]
@@ -1399,16 +1449,18 @@ def strategy_lhb_eastmoney_day(bars: list[dict], ctx: StrategyContext, lots: int
     },
     managed=True,
     score_series=_lhb_retail_score_series,
+    options_schema=LHB_RETAIL_OPTIONS_SCHEMA,
 )
 def strategy_lhb_short_retail_day(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
     """龙虎榜·做空散户（不做夜盘版）：按昨天三家散户席位总分定方向，今天日盘开盘进、日盘收盘出。lots 参数不参与。"""
     scores = _lhb_retail_score_by_day(ctx.symbol)
     if not scores:
         return []
+    threshold = _min_score(ctx)
 
     def signal_of(prev_day: str):
         got = scores.get(prev_day)
-        if not got or got[0] == 0:
+        if not got or abs(got[0]) < threshold:
             return None
         total, parts = got
         detail = "、".join(f"{n[:2]}{v:+d}" for n, v in parts.items())
@@ -1441,14 +1493,16 @@ def run_backtest(
     symbol: str,
     lots: int = DEFAULT_LOTS,
     initial_capital: float = INITIAL_CAPITAL,
+    options: Optional[dict] = None,
 ) -> dict:
-    """在 bars 上回测一个策略，返回统计、成交明细、净值曲线。"""
+    """在 bars 上回测一个策略，返回统计、成交明细、净值曲线。options = 详情页「参数设置」里的策略参数。"""
     if strategy_id not in STRATEGIES:
         raise KeyError(f"未知策略: {strategy_id}")
     sdef = STRATEGIES[strategy_id]
     cfg = get_instrument_config(symbol)
     tick_size, multiplier = cfg["tickSize"], cfg["multiplier"]
-    ctx = StrategyContext(symbol, tick_size, multiplier, cfg.get("marginRate", DEFAULT_MARGIN_RATE))
+    ctx = StrategyContext(symbol, tick_size, multiplier, cfg.get("marginRate", DEFAULT_MARGIN_RATE),
+                          normalize_options(strategy_id, options))
 
     if not bars:
         return _build_result(sdef, symbol, lots, initial_capital, [], [], bars)
@@ -1727,6 +1781,7 @@ def list_strategies() -> list[dict]:
             "params": s.params or {},
             "managed": s.managed,
             "created": s.created,
+            "optionsSchema": s.options_schema or [],
         }
         for s in sorted_strategies()
     ]
