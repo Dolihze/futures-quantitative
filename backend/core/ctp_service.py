@@ -74,6 +74,14 @@ _QUERY_FINISH_TIMEOUT = 45
 _HISTORY_QUERY_TRIES = 20
 _HISTORY_QUERY_WAIT = 6
 _HISTORY_QUERY_INTERVAL = 1.5
+# 按需补查单个合约（回报 / 持仓里出现了合约表里没有的合约，通常是整体合约查询被流控丢了）：
+# 每次发出后等应答的最长秒数、最多尝试次数、两次尝试的间隔秒数
+_CONTRACT_QUERY_WAIT = 5
+_CONTRACT_QUERY_TRIES = 12
+_CONTRACT_QUERY_INTERVAL = 1.0
+# 整体合约查询兜底放行后，对仍未应答的查询后台重发：最多重发几轮、每轮间隔秒数
+_QUERY_REDO_ROUNDS = 3
+_QUERY_REDO_INTERVAL = 20
 
 
 def _product_cache_path():
@@ -373,6 +381,114 @@ def _build_gateway_class():
             self._hist_trades = []      # 当日历史成交查询的应答（原始 dict）
             self._hist_done = {}        # "order" / "trade" -> 应答已收完（last）
             self._hist_rid = {}         # "order" / "trade" -> 当前这次查询的 reqid（丢弃过期应答）
+            self._sym_rid = {}          # reqid -> InstrumentID（按需单查合约的请求）
+            self._sym_done = {}         # InstrumentID -> 应答已收完（last）
+            self._deferred = []         # [("order" / "trade", data)] 合约未就绪而暂存的实时回报
+            self._deferred_lock = threading.Lock()
+            self._deferred_running = False   # 已有补查线程在处理暂存回报
+            self._pos_missing = set()   # 当前这轮持仓应答里合约表缺失的合约
+
+        # ---- 按需补查合约 ----
+
+        @staticmethod
+        def _known(symbol):
+            return symbol in g.symbol_contract_map
+
+        def missing_symbols(self, rows):
+            """rows 里（委托 / 成交 / 持仓原始 dict）用到、但合约表里还没有的合约代码。"""
+            return {r["InstrumentID"] for r in rows if r.get("InstrumentID") and not self._known(r["InstrumentID"])}
+
+        def _query_one_contract(self, gen, symbol):
+            """单查一个合约，等应答完（last）；流控（非 0）时间隔重试。批次作废返回 False。"""
+            for _ in range(_CONTRACT_QUERY_TRIES):
+                with self._q_lock:     # 检查批次 + 发请求同锁，原因同 _query_history
+                    if gen != self._q_gen:
+                        return False
+                    self.reqid += 1
+                    rid = self.reqid
+                    self._sym_rid[rid] = symbol
+                    self._sym_done[symbol] = False
+                    n = self.reqQryInstrument({"InstrumentID": symbol}, rid)
+                    if n != 0:
+                        self._sym_rid.pop(rid, None)
+                if n == 0:
+                    deadline = time.time() + _CONTRACT_QUERY_WAIT
+                    while time.time() < deadline and not self._sym_done.get(symbol):
+                        if gen != self._q_gen:
+                            return False
+                        time.sleep(0.1)
+                    if self._known(symbol):
+                        return True
+                    if self._sym_done.get(symbol):
+                        return False    # 柜台明确应答了但没有这个合约（已下市 / 代码不对），不再重试
+                time.sleep(_CONTRACT_QUERY_INTERVAL)
+            return False
+
+        def ensure_contracts(self, gen, symbols):
+            """保证 symbols 里的合约都在合约表里（缺的逐个单查）。返回仍然缺失的合约集合。"""
+            left = set()
+            for symbol in sorted(symbols):
+                if self._known(symbol):
+                    continue
+                if gen != self._q_gen:
+                    return set(symbols)
+                self.gateway.write_log(f"合约 {symbol} 不在合约表中，按需补查")
+                if not self._query_one_contract(gen, symbol):
+                    left.add(symbol)
+            return left
+
+        def _replay(self, rows, handler):
+            """逐条回放；合约仍缺失的跳过（并记入日志），其余照常处理。"""
+            for data in rows:
+                if not self._known(data.get("InstrumentID", "")):
+                    continue
+                self._safe(handler, data)
+
+        def _defer(self, kind, data):
+            """实时回报遇到未知合约：暂存，并起后台线程补查合约后再重放（不丢回报）。"""
+            with self._deferred_lock:
+                self._deferred.append((kind, data))
+                if self._deferred_running:
+                    return
+                self._deferred_running = True
+            threading.Thread(target=self._drain_deferred, args=(self._q_gen,), daemon=True).start()
+
+        def _drain_deferred(self, gen):
+            try:
+                while True:
+                    with self._deferred_lock:
+                        batch, self._deferred = self._deferred, []
+                        if not batch:
+                            self._deferred_running = False
+                            return
+                    symbols = {d["InstrumentID"] for _, d in batch}
+                    left = self.ensure_contracts(gen, symbols)
+                    if gen != self._q_gen:
+                        with self._deferred_lock:
+                            self._deferred_running = False
+                        return
+                    if left:
+                        self.gateway.write_log(f"合约 {'、'.join(sorted(left))} 补查失败，相关回报已丢弃")
+                    for kind, data in batch:
+                        if not self._known(data["InstrumentID"]):
+                            continue
+                        self._safe(self.onRtnOrder if kind == "order" else self.onRtnTrade, data)
+            except Exception as e:  # noqa: BLE001
+                _safe_print(f"[CTP] 补查合约重放回报出错：{type(e).__name__}: {e}")
+                with self._deferred_lock:
+                    self._deferred_running = False
+
+        def onRtnOrder(self, data):
+            if self.contract_inited and not self._known(data.get("InstrumentID", "")):
+                self._defer("order", data)
+                return
+            super().onRtnOrder(data)
+
+        def onRtnTrade(self, data):
+            if self.contract_inited and not self._known(data.get("InstrumentID", "")):
+                self._defer("trade", data)
+                return
+            super().onRtnTrade(data)
 
         # ---- 收尾 ----
 
@@ -398,6 +514,8 @@ def _build_gateway_class():
             _save_product_cache(self._q_products)
             self.gateway.write_log("合约信息查询成功")
 
+            # 登录期间缓存的回报：合约不在表里的（整体查询被流控丢了）交给 onRtnOrder / onRtnTrade 的暂存逻辑，
+            # 补查到合约后再重放，不会 KeyError 丢掉
             orders, self.order_data = self.order_data, []
             for data in orders:
                 self._safe(self.onRtnOrder, data)
@@ -447,13 +565,20 @@ def _build_gateway_class():
                 if gen != self._q_gen:
                     return
                 orders, trades = list(self._hist_orders), list(self._hist_trades)
-                for data in orders:
-                    self._safe(self.onRtnOrder, data)
-                for data in trades:
-                    self._safe(self.onRtnTrade, data)
+                # 回放前先把历史里用到、但合约表里没有的合约单查补齐（整体合约查询被流控丢了的情况），
+                # 否则这些委托 / 成交会因 KeyError 被丢掉，监控账号的当日成交就缺了
+                left = self.ensure_contracts(gen, self.missing_symbols(orders + trades))
+                if gen != self._q_gen:
+                    return
+                if left:
+                    self.gateway.write_log(f"合约 {'、'.join(sorted(left))} 补查失败，相关委托 / 成交已跳过")
+                # 先委托后成交：成交要靠委托回报登记的 OrderSysID -> 委托号 映射
+                self._replay(orders, self.onRtnOrder)
+                self._replay(trades, self.onRtnTrade)
                 self.gateway.write_log(
                     f"当日委托 / 成交加载完成：委托 {len(orders)} 条{'' if ok_o else '（查询未完成）'}，"
-                    f"成交 {len(trades)} 笔{'' if ok_t else '（查询未完成）'}")
+                    f"成交 {len(trades)} 笔{'' if ok_t else '（查询未完成）'}"
+                    f"{'，部分合约缺失' if left else ''}")
             except Exception as e:  # noqa: BLE001
                 _safe_print(f"[CTP] 加载当日委托 / 成交出错：{type(e).__name__}: {e}")
                 if gen == self._q_gen:
@@ -496,6 +621,38 @@ def _build_gateway_class():
                     left = list(self._q_pending.values())
                 _safe_print(f"[CTP] 合约查询超时，仍有 {len(left)} 条未应答，按已收到的合约继续：{left[:5]}")
                 self._finish_instruments()
+                if left:
+                    # 放行后仍低频重发没应答的查询，合约表尽量补全（缺的合约另有按需单查兜底）
+                    threading.Thread(target=self._redo_queries, args=(gen, left), daemon=True).start()
+
+        def _redo_queries(self, gen, params_list):
+            """兜底放行后，对未应答（或发送超时）的合约查询每隔一段时间重发一轮，最多 _QUERY_REDO_ROUNDS 轮。
+            应答照常经 onRspQryInstrument 登记合约；已登记的合约不会重复处理。"""
+            try:
+                pending = list(params_list)
+                for _ in range(_QUERY_REDO_ROUNDS):
+                    deadline = time.time() + _QUERY_REDO_INTERVAL
+                    while time.time() < deadline:
+                        if gen != self._q_gen:
+                            return
+                        time.sleep(0.5)
+                    failed = []     # 本轮没能发出去的（持续被流控）
+                    for params in pending:
+                        if not self._send_query(gen, params):
+                            if gen != self._q_gen:
+                                return
+                            failed.append(params)
+                    # 下一轮只重发：本轮没发出去的 + 发出后下一轮开始前仍没应答的
+                    time.sleep(_QUERY_REDO_INTERVAL)
+                    if gen != self._q_gen:
+                        return
+                    with self._q_lock:
+                        outstanding = list(self._q_pending.values())
+                    pending = failed + [p for p in pending if p in outstanding and p not in failed]
+                    if not pending:
+                        return
+            except Exception as e:  # noqa: BLE001
+                _safe_print(f"[CTP] 重发合约查询出错：{type(e).__name__}: {e}")
 
         # ---- 合约查询 ----
 
@@ -567,6 +724,11 @@ def _build_gateway_class():
             # 期权 / 组合：直接丢弃
 
             if last:
+                symbol = self._sym_rid.pop(reqid, None)
+                if symbol is not None:
+                    # 按需单查的应答：只标记这个合约查完了，不参与整体合约加载的收尾
+                    self._sym_done[symbol] = True
+                    return
                 with self._q_lock:
                     self._q_pending.pop(reqid, None)
                 self._maybe_finish()
@@ -576,9 +738,31 @@ def _build_gateway_class():
 
             vnpy 的持仓只在应答收完（last）时整批推送，登录后到首次应答之间 get_all_positions() 恒为空——
             空仓检查若不等这个标志，会把「还没查到」误判成「空仓」放行。柜台没有任何持仓时 last 也会到达。"""
+            if data and data.get("InstrumentID") and not self._known(data["InstrumentID"]):
+                # vnpy 对合约表里没有的合约静默丢弃持仓，再标记「已同步」会把有持仓误判成空仓（空仓检查放行）。
+                # 记下来，应答收完后补查合约并重新查一次持仓
+                self._pos_missing.add(data["InstrumentID"])
             super().onRspQryInvestorPosition(data, error, reqid, last)
             if last:
-                self.gateway.position_synced = True
+                if self._pos_missing:
+                    missing, self._pos_missing = set(self._pos_missing), set()
+                    self.gateway.position_synced = False
+                    threading.Thread(target=self._requery_position, args=(self._q_gen, missing),
+                                     daemon=True).start()
+                else:
+                    self.gateway.position_synced = True
+
+        def _requery_position(self, gen, symbols):
+            """持仓里出现了合约表里没有的合约：补查合约。网关会定时轮询持仓，补齐后下一轮应答就完整了
+            （届时 position_synced 才置位）；补查失败则保持「未同步」，空仓检查据此拒绝，而不是把缺失的持仓当空仓。"""
+            try:
+                left = self.ensure_contracts(gen, symbols)
+                if gen != self._q_gen:
+                    return
+                if left:
+                    self.gateway.write_log(f"持仓合约 {'、'.join(sorted(left))} 补查失败，持仓数据可能不完整")
+            except Exception as e:  # noqa: BLE001
+                _safe_print(f"[CTP] 补查持仓合约出错：{type(e).__name__}: {e}")
 
         def onRspQryTradingAccount(self, data, error, reqid, last):
             """资金回报：vnpy 的 AccountData 只保留权益 / 冻结 / 可用，把算「今日盈亏」要用的字段另存一份。
@@ -1044,6 +1228,16 @@ def monitor_balance():
     return acc["balance"] if acc else None
 
 
+def _backfilling(s):
+    """会话是否还有按需补查合约后才能处理的回报（实时回报暂存中）。读取失败按「没有」处理。"""
+    try:
+        td = s.engine.get_gateway(GATEWAY_NAME).td_api
+        with td._deferred_lock:
+            return bool(td._deferred) or td._deferred_running
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def monitor_ready():
     """监控账号数据是否已加载完：权益已到、合约已就绪、当日历史委托 / 成交已回放完。
 
@@ -1057,6 +1251,8 @@ def monitor_ready():
         return False, "被监控账号合约信息加载中，请稍候再试"
     if not s.history_ready:
         return False, "监控账号当日成交记录加载中，请稍后再试"
+    if _backfilling(s):
+        return False, "被监控账号合约信息补查中，请稍候再试"
     return True, ""
 
 
