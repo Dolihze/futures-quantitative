@@ -15,6 +15,7 @@ bp = Blueprint('settings', __name__)
 
 MAX_WATCHLIST = 2000          # 自选合约上限（远大于实际使用量，只防异常数据）
 MAX_SYMBOL_LEN = 64
+MAX_BACKTEST_FAVORITES = 10   # 策略回测最多收藏（置顶）的策略数；前端同值，改这里要同步改 Backtest/index.vue
 GUARD_MAX_TICKS = 100000      # 与前端 Trading 页的上限一致
 CONFIRM_KEYS = ('order', 'cancel', 'reverse')
 
@@ -71,9 +72,30 @@ def _clean_trading_settings(value):
     }
 
 
+def _clean_backtest_favorites(value):
+    """策略回测收藏：策略 id 字符串列表，去重并保留先后顺序，最多 MAX_BACKTEST_FAVORITES 个。
+    不校验策略是否仍存在：策略被下线后留在列表里无害（前端只展示存在的），重新上线后收藏自动恢复。"""
+    if not isinstance(value, list):
+        raise bad_request('参数错误：收藏的策略必须是列表')
+    out, seen = [], set()
+    for s in value:
+        if not isinstance(s, str):
+            raise bad_request('参数错误：收藏的策略里只能是策略 id 字符串')
+        s = s.strip()
+        if not s or len(s) > MAX_SYMBOL_LEN:
+            raise bad_request('参数错误：策略 id 为空或过长')
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    if len(out) > MAX_BACKTEST_FAVORITES:
+        raise bad_request(f'参数错误：最多收藏 {MAX_BACKTEST_FAVORITES} 个策略')
+    return out
+
+
 CLEANERS = {
     settings_store.KEY_DEPTH_WATCHLIST: _clean_watchlist,
     settings_store.KEY_TRADING_SETTINGS: _clean_trading_settings,
+    settings_store.KEY_BACKTEST_FAVORITES: _clean_backtest_favorites,
 }
 
 

@@ -179,7 +179,7 @@ npm run backend:build
 | `/api/backup/inspect` | POST | 数据导入第 1 步：上传导出包并预检（multipart，字段 `file`），只校验、**不改任何数据**，返回 `uploadId` 和包内容概况；包不合法返回 400 和原因 |
 | `/api/backup/import` | POST | 数据导入第 2 步：用预检过的包正式导入（JSON `uploadId`、`mode` = `merge` 合并 / `replace` 覆盖），后台执行，返回 `taskId`；一个预检只能导入一次 |
 | `/api/backup/upload` | DELETE | 预检后取消：删除服务器暂存的导出包（`?id=uploadId`） |
-| `/api/settings/<key>` | GET / PUT | 用户设置（自选合约 `depth.watchlist`、交易设置 `trading.settings`），存数据库；GET 返回 `exists` 区分「从未保存」和「保存成了空」 |
+| `/api/settings/<key>` | GET / PUT | 用户设置（自选合约 `depth.watchlist`、交易设置 `trading.settings`、策略回测收藏 `backtest.favorites`，最多 10 个），存数据库；GET 返回 `exists` 区分「从未保存」和「保存成了空」 |
 > 前端所有请求路径都必须以 `/api` 开头，否则不会被 Vite 代理转发。
 
 ## 交易复盘

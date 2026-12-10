@@ -21,8 +21,9 @@ DB_FILENAME = "settings.db"
 # 允许通过接口读写的键（白名单）：避免这个接口变成任意写入口，新增设置时在这里登记
 KEY_DEPTH_WATCHLIST = "depth.watchlist"        # 深度行情：自选合约代码列表 list[str]
 KEY_TRADING_SETTINGS = "trading.settings"      # 下单交易：委托确认 / 开仓自动止损止盈 dict
+KEY_BACKTEST_FAVORITES = "backtest.favorites"  # 策略回测：收藏（置顶）的策略 id 列表 list[str]，顺序 = 收藏先后
 KEY_COPY_CONFIG = "copy.config"                # 量化监控：跟单策略参数 dict（引擎内部读写，不开放给前端接口）
-API_KEYS = (KEY_DEPTH_WATCHLIST, KEY_TRADING_SETTINGS)
+API_KEYS = (KEY_DEPTH_WATCHLIST, KEY_TRADING_SETTINGS, KEY_BACKTEST_FAVORITES)
 
 # 单个值序列化后的最大长度，防止异常数据撑大数据库
 MAX_VALUE_BYTES = 256 * 1024

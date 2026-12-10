@@ -7,6 +7,7 @@ import { http } from '@/utils/request'
 
 export const SETTING_DEPTH_WATCHLIST = 'depth.watchlist'
 export const SETTING_TRADING = 'trading.settings'
+export const SETTING_BACKTEST_FAVORITES = 'backtest.favorites'
 
 // 读取一个设置。从未保存过：exists=false、value=null（调用方据此决定是否迁移旧版 localStorage 里的值）
 /**

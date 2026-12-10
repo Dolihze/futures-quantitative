@@ -251,8 +251,10 @@
   display: none;
 }
 
+/* 双击进入详情：快速双击时不要选中文字 */
 .strategy-table :deep(.strategy-row) {
   cursor: pointer;
+  user-select: none;
 }
 
 /* 表格下方的分页条：右对齐，固定高度不参与伸缩（表格占满其余高度） */
@@ -266,6 +268,15 @@
 .strategy-name {
   font-weight: bold;
   color: var(--text-primary);
+}
+
+/* 已收藏策略：名称后的小星星 */
+.strategy-star {
+  width: 16px;
+  height: 16px;
+  margin-left: 6px;
+  vertical-align: -3px;
+  filter: drop-shadow(0 0 3px rgba(245, 166, 35, 0.55));
 }
 
 /* ==================== 详情：尚未回测的提示 ==================== */

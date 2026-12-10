@@ -11,6 +11,7 @@ from backend.core import settings_store  # noqa: E402
 
 WATCH = "/api/settings/depth.watchlist"
 TRADING = "/api/settings/trading.settings"
+FAV = "/api/settings/backtest.favorites"
 
 GOOD_TRADING = {
     "confirm": {"order": True, "cancel": False, "reverse": True},
@@ -83,6 +84,37 @@ def test_watchlist_rejects_bad_shapes(client, bad):
 def test_watchlist_rejects_too_many(client):
     r = put(client, WATCH, [f"c{i}" for i in range(2001)])
     assert r.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# 策略回测收藏
+# ---------------------------------------------------------------------------
+def test_backtest_favorites_roundtrip_keeps_order_and_dedups(client):
+    assert client.get(FAV).get_json() == {"success": True, "exists": False, "value": None}
+    r = put(client, FAV, ["b", " a ", "b", "c"])
+    assert r.status_code == 200 and r.get_json()["value"] == ["b", "a", "c"]   # 去重、去空白、保留收藏先后
+    assert client.get(FAV).get_json()["value"] == ["b", "a", "c"]
+
+
+def test_backtest_favorites_can_be_emptied(client):
+    put(client, FAV, ["a"])
+    assert put(client, FAV, []).status_code == 200
+    assert client.get(FAV).get_json() == {"success": True, "exists": True, "value": []}
+
+
+def test_backtest_favorites_limit_is_ten(client):
+    assert put(client, FAV, [f"s{i}" for i in range(10)]).status_code == 200
+    r = put(client, FAV, [f"s{i}" for i in range(11)])
+    assert r.status_code == 400
+    assert client.get(FAV).get_json()["value"] == [f"s{i}" for i in range(10)]   # 旧值没被破坏
+
+
+@pytest.mark.parametrize("bad", ["a", {"a": 1}, None, [1], ["ok", None], [""], ["x" * 65]])
+def test_backtest_favorites_rejects_bad_shapes(client, bad):
+    put(client, FAV, ["KEEP"])
+    r = put(client, FAV, bad)
+    assert r.status_code == 400 and r.get_json()["success"] is False
+    assert client.get(FAV).get_json()["value"] == ["KEEP"]
 
 
 # ---------------------------------------------------------------------------
