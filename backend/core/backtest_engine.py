@@ -1191,6 +1191,92 @@ strategy_lhb_huishang = register(
 
 
 # ---------------------------------------------------------------------------
+# 龙虎榜·跟随主力：看信号日 D 国泰君安期货的净持仓量方向（多头持仓 − 空头持仓），为正做多、为负做空（顺势，不反向）。
+# 买卖点与上面的龙虎榜策略完全一致（见 _lhb_entry_plans）。
+# ---------------------------------------------------------------------------
+# 国泰君安期货在龙虎榜里的席位写法（交易所写法不统一），精确匹配；带「（代客）」等后缀的是另一个席位，不算
+LHB_GUOTAI_SEATS: tuple[str, ...] = ("国泰君安期货", "国泰君安")
+
+
+def _lhb_net_position_by_day(symbol: str, seats: tuple[str, ...]) -> dict[str, float]:
+    """该合约龙虎榜里 seats（同一家公司的几种席位写法，靠前的优先）每个交易日的净持仓量 -> {trade_date: 多头持仓 − 空头持仓}。
+
+    只取合约级、非汇总行；只收「多单榜和空单榜都在榜」的日子（任一侧持仓为 NULL 或 0 = 未上榜，口径同
+    _lhb_net_change_by_day / lhb_seat_store._mark_unlisted），一侧未上榜时算不出真实净持仓，那天不产生信号。"""
+    from backend.core import lhb_seat_store   # 延迟导入：本模块其余部分不依赖它
+    contract = str(symbol or "").strip().split(".")[-1].upper()
+    if not contract:
+        return {}
+    out: dict[str, float] = {}
+    for seat in seats:
+        for r in lhb_seat_store.query(contract=contract, seat=seat, is_total=False):
+            lp, sp = r.get("long_position"), r.get("short_position")
+            if lp is None or sp is None or not lp or not sp:
+                continue
+            out.setdefault(r["trade_date"], lp - sp)
+    return out
+
+
+@register(
+    id="lhb_guotai_follow",
+    created="2026-12-11 09:00",
+    name="龙虎榜·跟随主力（国泰君安期货）",
+    description=(
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        "把国泰君安期货视为主力，每天看该合约当天龙虎榜里国泰君安期货的净持仓量（净持仓 = 多头持仓 − 空头持仓）的方向："
+        "净持仓为正 → 做多；净持仓为负 → 做空（顺着主力，不反向）。"
+        "买卖点：有夜盘的品种，龙虎榜当天收盘后出榜，就在同一天的夜盘开盘买入（卖出），一直拿到第二天午盘（日盘最后一根）收盘平仓；"
+        "没有夜盘的品种，第二天早盘开盘开仓，当天午盘（日盘最后一根）收盘平仓。每个信号日只做一次。"
+        "持仓跨过夜盘收盘（23:00 / 01:00 / 02:30）不平仓，夜盘收盘时点与出场无关。"
+        "国泰君安期货当天没有同时上多头榜和空头榜（任一侧不在前 20 名）则不开仓；没有龙虎榜数据或净持仓为 0 同样不开仓。"
+    ),
+    category="龙虎榜",
+    period="1",
+    params={
+        "席位": "国泰君安期货（龙虎榜里「国泰君安期货」或「国泰君安」写法均认；不含带「（代客）」后缀的席位）",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "信号": "龙虎榜当天（信号日 D）净持仓量 = 多头持仓 − 空头持仓",
+        "做多": "D 日净持仓为正 → 买入 1 手",
+        "做空": "D 日净持仓为负 → 卖出 1 手",
+        "不交易": "国泰君安期货多单榜或空单榜任一侧不在前 20 名 / 净持仓为 0 / D 日与下一个交易日之间缺行情 / 有夜盘品种缺 D 日夜盘数据",
+        "开仓价（有夜盘品种）": "D 日夜盘第一根 1 分钟线（21:01）的开盘价，与榜单同一天",
+        "开仓价（无夜盘品种）": "D+1 日早盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
+        "平仓价": "D+1 日午盘（日盘最后一根 1 分钟线）收盘价（多数品种 15:00，国债 15:15）",
+        "止盈止损": "无",
+        "手数": "固定 1 手（不使用页面的「每笔手数」）",
+    },
+    managed=True,
+)
+def strategy_lhb_guotai_follow(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """龙虎榜·跟随主力：按信号日 D 国泰君安期货净持仓量（多头持仓 − 空头持仓）的正负顺势开仓。lots 参数不参与。
+
+    买卖点见 _lhb_entry_plans；D 日国泰君安期货多单榜、空单榜必须都在榜才有信号（见 _lhb_net_position_by_day）。
+    """
+    net = _lhb_net_position_by_day(ctx.symbol, LHB_GUOTAI_SEATS)
+    if not net:
+        return []
+    tick = ctx.tick_size
+    fills: list[dict] = []
+    for p in _lhb_entry_plans(bars, ctx.symbol):
+        day = p["signal_day"]
+        pos = net.get(day)
+        if not pos:                                    # 没数据 / 一侧未上榜 / 净持仓为 0
+            continue
+        entry, exit_ = bars[p["entry"]]["open"], bars[p["exit"]]["close"]
+        if not entry or entry <= 0 or not exit_ or exit_ <= 0:
+            continue
+        side = "long" if pos > 0 else "short"
+        word = "净多→做多" if pos > 0 else "净空→做空"
+        fills.append({
+            "side": side, "entryIndex": p["entry"], "entryPrice": _snap(entry, tick),
+            "exitIndex": p["exit"], "exitPrice": _snap(exit_, tick), "lots": 1,
+            "reason": "收盘平仓" if _hhmm(bars[p["exit"]]["time"]) == p["close_hhmm"] else "强制平仓",
+            "signal": f"龙虎榜·国泰君安期货{day[5:]}净持仓{pos:+g}（{word}）{'夜盘' if p['night'] else '早盘'}开盘入",
+        })
+    return fills
+
+
+# ---------------------------------------------------------------------------
 # 龙虎榜·做空散户：平安期货 / 徽商期货 / 东方财富期货三家席位净持仓变化打分，按总分次日开盘做多/做空、收盘平仓
 # ---------------------------------------------------------------------------
 # 每家一个组：组内是龙虎榜里这家公司可能出现的席位写法（交易所写法不统一，如「东方财富」「东方财富期货」），精确匹配；
