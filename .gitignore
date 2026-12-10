@@ -41,3 +41,7 @@ npm-debug.log*
 
 # Editor
 .vscode/
+
+# 项目本地 Python 虚拟环境（scripts/python-path.mjs 会优先使用）
+.venv/
+venv/

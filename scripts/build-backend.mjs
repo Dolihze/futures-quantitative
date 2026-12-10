@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, rmSync, renameSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolvePython } from './python-path.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const spec = join(root, 'packaging', 'python-backend.spec')
@@ -31,11 +32,18 @@ function cleanKeepingPlaceholder(dir) {
 for (const dir of [workDir, distTmp]) rmSync(dir, { recursive: true, force: true })
 cleanKeepingPlaceholder(out)
 
+const py = resolvePython(root)
+console.log(`[backend:build] 使用 Python：${py.exe}（来源：${py.source}）`)
+
 const r = spawnSync(
-  'python',
+  py.exe,
   ['-m', 'PyInstaller', '--noconfirm', '--workpath', workDir, '--distpath', distTmp, spec],
   { cwd: root, stdio: 'inherit' }
 )
+if (r.error) {
+  console.error(`[backend:build] 无法启动 Python：${py.exe}（${r.error.message}）`)
+  process.exit(1)
+}
 if (r.status !== 0) {
   console.error(`[backend:build] PyInstaller 失败（退出码 ${r.status}）`)
   process.exit(r.status ?? 1)
