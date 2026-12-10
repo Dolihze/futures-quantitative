@@ -57,7 +57,11 @@
         <span v-if="products.length" class="db-total">
           共 {{ totalRows.toLocaleString() }} 行席位数据 · 占用 {{ formatSize(size) }}
         </span>
-        <el-button size="small" type="primary" plain @click="importVisible = true">导入龙虎榜</el-button>
+        <!-- 不用 :loading（会禁用点击）：导入中关掉弹窗后仍能点开继续看进度 -->
+        <el-button size="small" type="primary" plain class="db-import-btn" @click="importVisible = true">
+          <el-icon v-if="imp.runningCount" class="is-loading db-import-btn-icon"><Loading /></el-icon>
+          <span>{{ imp.runningCount ? `导入中（${imp.runningCount}）` : '导入龙虎榜' }}</span>
+        </el-button>
       </div>
       <div v-if="products.length" class="db-ledger-tip">
         这里是龙虎榜库的台账：导入的 CSV 解析后存进数据库，原始 CSV 不再保留。展开品种可以看到每个合约的数据范围；
@@ -131,9 +135,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import { Loading } from '@element-plus/icons-vue'
 import { notify } from '@/utils/notify'
+import { useLhbImportStore } from '@/stores/uploadQueue'
 import {
   uploadLhbSeatFile, getLhbSeatSummary, getLhbSeatContracts, deleteLhbSeatProduct
 } from '@/api/lhb'
@@ -239,14 +245,16 @@ async function removeProduct(p) {
 
 // ---------- 导入：先选文件加入待导入列表 -> 点「开始导入」逐个上传 ----------
 // 任务状态：pending 待导入 / running 导入中 / ok / skip / error
+// 导入队列和导入循环放在 store（stores/uploadQueue.js），不随弹窗 / 标签页销毁：
+// 导入中途关掉弹窗或切到别的标签再回来，进度还在
 const importVisible = ref(false)
-const importing = ref(false)
 const uploadRef = ref(null)
-const tasks = ref([])
-let taskSeq = 0
+const imp = useLhbImportStore()
+const tasks = computed(() => imp.tasks)
+const importing = computed(() => imp.importing)
 
-const pendingCount = computed(() => tasks.value.filter((t) => t.status === 'pending').length)
-const doneCount = computed(() => tasks.value.filter((t) => ['ok', 'skip', 'error'].includes(t.status)).length)
+const pendingCount = computed(() => imp.pendingCount)
+const doneCount = computed(() => imp.doneCount)
 const summaryText = computed(() => {
   const n = (s) => tasks.value.filter((t) => t.status === s).length
   const parts = [`共 ${tasks.value.length} 个`]
@@ -267,32 +275,27 @@ function handleFileChange(uploadFile) {
   uploadRef.value?.clearFiles()
   const nativeInput = /** @type {HTMLInputElement | null} */ (document.querySelector('.lhb-single .db-upload input[type=file]'))
   if (nativeInput) nativeInput.value = ''
-  if (tasks.value.some((t) => t.status === 'pending' && t.file?.name === file.name && t.file?.size === file.size)) return
-  tasks.value = [...tasks.value, { id: ++taskSeq, name: file.name, size: file.size, file, status: 'pending', percent: 0, message: '待导入' }]
+  imp.add(file)
 }
 
-const removeTask = (id) => { tasks.value = tasks.value.filter((t) => t.id !== id) }
-const clearDone = () => { tasks.value = tasks.value.filter((t) => t.status === 'pending' || t.status === 'running') }
+const removeTask = (id) => imp.remove(id)
 
 function onDialogClosed() {
-  clearDone()
+  imp.clearDone()
   load()
 }
 
-async function startImport() {
-  if (importing.value) return
-  importing.value = true
-  try {
-    for (const task of tasks.value.filter((t) => t.status === 'pending')) {
-      if (!tasks.value.includes(task)) continue
-      await importOne(task.file, task)
-    }
-  } finally {
-    importing.value = false
-    await load()
-    emit('changed')
-  }
+// 不 await：循环在 store 里跑，关闭弹窗 / 切标签不影响执行
+function startImport() {
+  imp.start(importOne)
 }
+
+// 导入结束（无论成败）：刷新台账并通知宿主。放在 watch 里而不是循环的 finally：
+// 切标签后本组件被销毁重建，循环仍在 store 里跑，回来的新实例靠这个 watch 收到结果
+watch(() => imp.changedSeq, async () => {
+  await load()
+  emit('changed')
+})
 
 async function importOne(file, task) {
   const upd = (status, message) => { task.status = status; task.message = message }

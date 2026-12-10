@@ -2,11 +2,19 @@
   <div class="db-content backup-panel">
     <!-- ============ 导入对话框：选包 -> 检查 -> 选模式 -> 导入（与另外两个 Tab 的导入对话框一致） ============ -->
     <el-dialog v-model="importVisible" title="导入备份" width="520px" class="db-import-dialog"
-               append-to-body :show-close="!importBusy && !inspectBusy"
-               :close-on-click-modal="!importBusy && !inspectBusy" :close-on-press-escape="!importBusy && !inspectBusy"
-               @closed="onDialogClosed">
+               append-to-body @closed="onDialogClosed">
+      <!-- 导入进行中（对话框可随时关闭，进度在 store 里，重新打开直接显示）：只显示进度 -->
+      <template v-if="importBusy">
+        <div class="bk-banner">正在导入，可以关闭此窗口，导入会在后台继续；再次打开可查看进度。</div>
+        <div class="db-bulk-status bk-status">
+          <el-progress :percentage="importPercent" :stroke-width="14" :format="() => `${importPercent}%`"
+                       :indeterminate="importPercent >= 100" :duration="2" />
+          <div class="db-bulk-progress-text">{{ importText }}</div>
+        </div>
+      </template>
+
       <!-- 第 1 步：选择导出包 -->
-      <template v-if="!inspected">
+      <template v-else-if="!inspected">
         <el-upload
           drag
           :auto-upload="false"
@@ -72,17 +80,17 @@
       </template>
 
       <template #footer>
-        <el-button :disabled="importBusy" @click="onCancelClick">{{ inspected ? '返回重选' : '取消' }}</el-button>
-        <el-button v-if="inspected" type="primary" :loading="importBusy"
+        <el-button @click="onCancelClick">{{ importBusy ? '关闭' : (inspected ? '返回重选' : '取消') }}</el-button>
+        <el-button v-if="inspected && !importBusy" type="primary"
                    :disabled="inspected.running || exportBusy" @click="confirmImport">
-          {{ importBusy ? '导入中...' : (mode === 'replace' ? '覆盖导入' : '合并导入') }}
+          {{ mode === 'replace' ? '覆盖导入' : '合并导入' }}
         </el-button>
       </template>
     </el-dialog>
 
     <!-- ============ 导出对话框：选择导出内容 -> 开始导出 ============ -->
     <el-dialog v-model="exportVisible" title="导出备份" width="560px" class="db-import-dialog"
-               append-to-body :show-close="!exportBusy" :close-on-click-modal="!exportBusy" :close-on-press-escape="!exportBusy">
+               append-to-body>
       <p class="bk-dialog-intro">
         把本机的复盘记录、跟单记录、自选合约、各项设置打成一个压缩包。换了电脑后，在新电脑的「导入备份」里导入即可恢复。
       </p>
@@ -138,8 +146,8 @@
 
       <template #footer>
         <span v-if="estimate" class="db-dialog-hint">共 {{ exportCount }} 项 · 预计 {{ formatSize(exportSize) }}</span>
-        <el-button :disabled="exportBusy" @click="exportVisible = false">取消</el-button>
-        <el-button type="primary" :loading="exportBusy" :disabled="!estimate || importBusy" @click="startExport">
+        <el-button @click="exportVisible = false">{{ exportBusy ? '关闭' : '取消' }}</el-button>
+        <el-button type="primary" :loading="exportBusy" :disabled="!estimate || importBusy || exportBusy" @click="startExport">
           {{ exportBusy ? '导出中...' : '开始导出' }}
         </el-button>
       </template>
@@ -152,23 +160,19 @@
         <span class="db-total" v-if="records.length">
           成功 {{ recordOkCount }} 次<template v-if="recordErrCount"> · 失败 {{ recordErrCount }} 次</template>
         </span>
-        <el-button :class="{ 'bk-head-btn': !records.length }" size="small" type="primary" plain
-                   :loading="exportBusy" :disabled="importBusy" @click="openExport">
-          {{ exportBusy ? '导出中…' : '导出备份' }}
+        <!-- 不用 :loading（会禁用按钮）：任务进行中按钮仍可点击，重新打开对话框直接显示 store 里的最新进度 -->
+        <el-button class="db-import-btn" :class="{ 'bk-head-btn': !records.length }" size="small" type="primary" plain
+                   :disabled="importBusy" @click="openExport">
+          <el-icon v-if="exportBusy" class="is-loading db-import-btn-icon"><Loading /></el-icon>
+          <span>{{ exportBusy ? `导出中 ${exportPercent}%` : '导出备份' }}</span>
         </el-button>
-        <el-button size="small" type="primary" plain :loading="importBusy" :disabled="exportBusy" @click="openImport">
-          {{ importBusy ? '导入中…' : '导入备份' }}
+        <el-button class="db-import-btn" size="small" type="primary" plain :disabled="exportBusy" @click="openImport">
+          <el-icon v-if="importBusy" class="is-loading db-import-btn-icon"><Loading /></el-icon>
+          <span>{{ importBusy ? `导入中 ${importPercent}%` : '导入备份' }}</span>
         </el-button>
         <el-button size="small" type="danger" plain
                    :disabled="!selectedRecords.length || recordDeleting" :loading="recordDeleting"
                    @click="removeSelectedRecords">批量删除{{ selectedRecords.length ? `（${selectedRecords.length}）` : '' }}</el-button>
-      </div>
-
-      <!-- 导入进行中（对话框已关闭）：在记录表上方显示进度，结束后自动消失 -->
-      <div v-if="importBusy" class="db-bulk-status bk-status bk-progress">
-        <el-progress :percentage="importPercent" :stroke-width="14" :format="() => `${importPercent}%`"
-                     :indeterminate="importPercent >= 100" :duration="2" />
-        <div class="db-bulk-progress-text">{{ importText }}</div>
       </div>
 
       <!-- 导入记录表：每次导入（成功 / 失败）一行，持久化在本机 -->
@@ -253,17 +257,27 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import { Loading } from '@element-plus/icons-vue'
 import { notify } from '@/utils/notify'
-import { saveUrlAs } from '@/utils/saveFile'
 import { usePager, PAGE_SIZES } from '@/utils/usePager'
+import { useBackupTaskStore } from '@/stores/backupTask'
 import {
-  getBackupEstimate, startBackupExport, getBackupTask,
-  inspectBackup, startBackupImport, cancelBackupUpload, getImportRecords, deleteImportRecords
+  getBackupEstimate, inspectBackup, cancelBackupUpload, getImportRecords, deleteImportRecords
 } from '@/api/backup'
 
 const emit = defineEmits(['imported'])
+
+// 导出 / 导入的任务状态和轮询放在 store（stores/backupTask.js），不随对话框 / 页面销毁：
+// 任务进行中可以随时关闭对话框，再次打开直接显示最新进度
+const task = useBackupTaskStore()
+const exportBusy = computed(() => task.exporting)
+const importBusy = computed(() => task.importing)
+const exportPercent = computed(() => (task.exporting ? task.percent : 0))
+const exportText = computed(() => (task.exporting ? task.text : ''))
+const importPercent = computed(() => (task.importing ? task.percent : 0))
+const importText = computed(() => (task.importing ? task.text : ''))
 
 const pad = (n) => String(n).padStart(2, '0')
 const formatDateTime = (sec, withSeconds = false) => {
@@ -370,9 +384,6 @@ const exportVisible = ref(false)
 const estimate = ref(null)
 const estimateError = ref('')
 const includeDepth = ref(false)
-const exportBusy = ref(false)
-const exportPercent = ref(0)
-const exportText = ref('')
 // 各小数据库的总大小（行情和复盘文件单独列）
 const smallDbSize = computed(() => (estimate.value?.databases || []).reduce((s, d) => s + d.size, 0))
 // 本次将导出的项目数 / 预计大小（随「历史行情数据」勾选变化）
@@ -402,55 +413,9 @@ const loadEstimate = async () => {
   }
 }
 
-let pollTimer = 0
-let disposed = false
-const sleep = (ms) => new Promise((r) => { pollTimer = setTimeout(r, ms) })
-
-// 轮询一个任务直到结束；onTick 每次拿到进度时回调。页面卸载时放弃（任务在后端继续跑，不受影响）
-const waitTask = async (id, onTick) => {
-  for (;;) {
-    if (disposed) return null
-    const res = await getBackupTask(id)
-    const t = res.task
-    onTick(t)
-    if (t.status !== 'running') return t
-    await sleep(500)
-  }
-}
-
-const startExport = async () => {
-  exportBusy.value = true
-  exportPercent.value = 0
-  exportText.value = '正在打包...'
-  try {
-    const started = await startBackupExport(includeDepth.value)
-    const task = await waitTask(started.taskId, (t) => {
-      exportPercent.value = t.total ? Math.min(99, Math.round((t.done / t.total) * 100)) : 0
-      exportText.value = t.current ? `正在打包：${t.current}` : '正在打包...'
-    })
-    if (!task) return
-    if (task.status !== 'done') throw new Error(task.message || '导出失败')
-
-    exportText.value = '正在保存文件...'
-    exportPercent.value = 100
-    // 导出包可能有几个 GB：不能先下载成 Blob 再转数组交给桌面端写盘（会报 Invalid array length），
-    // 改为由桌面端直接从后端流式下载到所选路径
-    const saved = await saveUrlAs(
-      `/api/backup/download?id=${encodeURIComponent(started.taskId)}`,
-      started.fileName,
-      { name: '数据导出包', extensions: ['zip'] }
-    )
-    if (saved) {
-      notify.success(`已导出，保存到：${saved}`, { title: '导出完成', duration: 6000 })
-      exportVisible.value = false      // 导出完成：关闭对话框，结果用右上角通知提示
-    } else {
-      notify.info('已取消保存')        // 取消保存：留在对话框里，可以改选内容或重新导出
-    }
-  } catch (e) {
-    notify.error(errText(e, '导出失败'))
-  } finally {
-    exportBusy.value = false
-  }
+// 不 await：任务在 store 里跑，关闭对话框 / 离开页面不影响执行
+const startExport = () => {
+  task.startExport(includeDepth.value)
 }
 
 const openExport = () => {
@@ -466,9 +431,6 @@ const inspectPercent = ref(0)
 const inspectError = ref('')
 /** @type {import('vue').Ref<'merge' | 'replace'>} */
 const mode = ref('merge')
-const importBusy = ref(false)
-const importPercent = ref(0)
-const importText = ref('')
 
 const openImport = () => {
   inspectError.value = ''
@@ -481,9 +443,10 @@ const onDialogClosed = () => {
   if (inspected.value && !importBusy.value) cancelInspect()
 }
 
-// 第一步点「取消 / 关闭」直接关对话框；第二步点「返回重选」回到选文件
+// 导入进行中点「关闭」只关对话框（任务在后台继续）；第一步点「取消」直接关对话框；第二步点「返回重选」回到选文件
 const onCancelClick = () => {
-  if (inspected.value) cancelInspect()
+  if (importBusy.value) importVisible.value = false
+  else if (inspected.value) cancelInspect()
   else importVisible.value = false
 }
 
@@ -496,6 +459,11 @@ const onPickFile = async (uploadFile) => {
   try {
     const res = await inspectBackup(file, (p) => { inspectPercent.value = p })
     if (!res?.success) throw new Error(res?.message || '检查失败')
+    if (!importVisible.value) {
+      // 检查期间用户已关闭对话框：不再需要这个包，通知后端删掉暂存文件
+      if (res.uploadId) cancelBackupUpload(res.uploadId).catch(() => {})
+      return
+    }
     inspected.value = res
     mode.value = 'merge'
   } catch (e) {
@@ -526,77 +494,31 @@ const confirmImport = async () => {
       return
     }
   }
-  importBusy.value = true
-  importPercent.value = 0
-  importText.value = '正在导入...'
-  try {
-    const started = await startBackupImport(info.uploadId, mode.value)
-    inspected.value = null          // 后端已取走这个包：不能再用同一个 uploadId
-    importVisible.value = false     // 任务已被接受：立即关闭对话框，进度显示在记录面板上方，结果用右上角通知
-    const task = await waitTask(started.taskId, (t) => {
-      importPercent.value = t.total ? Math.min(99, Math.round((t.done / t.total) * 100)) : 0
-      importText.value = t.current ? `正在导入：${t.current}` : '正在导入...'
-    })
-    if (!task) return
-    if (task.status !== 'done') throw new Error(task.message || '导入失败')
-    const r = task.result
-    notify.success(r.summary, { title: '导入完成', duration: 6000 })
-    emit('imported')
-    loadEstimate()
-  } catch (e) {
-    // 失败：后端已取走（或已作废）这个包，需要重新选择；失败原因用通知提示，也记在恢复记录里
-    notify.error(errText(e, '导入失败'))
-    inspected.value = null
-    importVisible.value = false
-  } finally {
-    importBusy.value = false
-    loadRecords()     // 后端在任务结束时已记下这次导入（成功或失败），刷新记录表
-  }
+  // 任务在 store 里跑：对话框保持打开并显示进度，用户可以随时关闭，再次打开继续显示进度
+  await task.startImport(info.uploadId, mode.value)
+  // 无论后端是否接受：这个包已被取走或作废，不能再用同一个 uploadId（失败原因已由 store 用通知提示），需要重新选择
+  inspected.value = null
 }
 
-onMounted(async () => {
+// 任务结束（成功或失败）：刷新记录表（后端在任务结束时已记下这次导入）和数据量统计
+watch(() => task.finishedSeq, () => {
+  loadRecords()
+  loadEstimate()
+})
+// 导入成功：通知宿主刷新复盘文件 / 行情列表
+watch(() => task.importedSeq, () => emit('imported'))
+// 导出保存成功：关闭导出对话框
+watch(() => task.exportSavedSeq, () => { exportVisible.value = false })
+
+onMounted(() => {
   loadEstimate()
   loadRecords()
-  // 页面重新进入时若有任务仍在后台运行（切走又切回来），恢复它的进度显示
-  try {
-    const res = await getBackupTask()
-    const t = res?.task
-    if (t?.status === 'running') {
-      if (t.kind === 'export') {
-        exportBusy.value = true
-        exportText.value = '后台仍在导出，请稍候...'
-      } else {
-        importBusy.value = true
-        importText.value = '后台仍在导入，请稍候...'
-      }
-      const done = await waitTask(t.id, (x) => {
-        const pct = x.total ? Math.min(99, Math.round((x.done / x.total) * 100)) : 0
-        if (x.kind === 'export') exportPercent.value = pct
-        else importPercent.value = pct
-      })
-      if (done) {
-        exportBusy.value = false
-        importBusy.value = false
-        if (done.kind === 'export') {
-          if (done.status === 'done') notify.success('后台导出已完成，请重新点「导出备份」保存文件')
-          else notify.error(done.message || '导出失败')
-        } else if (done.status === 'done') {
-          notify.success(done.result?.summary || '后台导入已完成', { title: '导入完成', duration: 6000 })
-          emit('imported')
-        } else {
-          notify.error(done.message || '导入失败')
-        }
-        loadRecords()
-      }
-    }
-  } catch {
-    // 没有任务（404）或后端暂时不可用：忽略
-  }
+  // 页面重新进入时若有任务仍在后台运行（应用被刷新）：接管它，继续显示进度；
+  // store 里本来就有进行中的任务（切走又切回来）时 restore 什么也不做，进度直接显示
+  task.restore()
 })
 
 onBeforeUnmount(() => {
-  disposed = true
-  clearTimeout(pollTimer)
   // 用户预检后没确认就离开：删掉后端暂存的包，不留垃圾
   const id = inspected.value?.uploadId
   if (id) cancelBackupUpload(id).catch(() => {})

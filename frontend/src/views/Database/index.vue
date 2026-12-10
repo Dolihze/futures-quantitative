@@ -499,6 +499,7 @@ import {
 } from '@/api'
 import { FUTURES_PRODUCTS } from '@/constants/futuresProducts'
 import { useDepthImportStore } from '@/stores/depthImport'
+import { useReviewImportStore } from '@/stores/uploadQueue'
 import BackupPanel from './BackupPanel.vue'
 import LhbPanel from './LhbPanel.vue'
 import { usePager, PAGE_SIZES } from '@/utils/usePager'
@@ -984,15 +985,17 @@ const reviewImportVisible = ref(false)   // 「导入交易记录」弹窗
 const reviewLoading = ref(false)
 const reviewDir = ref('review_files')
 const reviewFiles = ref([])
-const reviewTasks = ref([])
+// 导入队列和导入循环放在 store（stores/uploadQueue.js），不随弹窗 / 页面销毁：导入中途关掉弹窗再打开，进度还在
+const reviewImp = useReviewImportStore()
+const reviewTasks = computed(() => reviewImp.tasks)
 // 弹窗里的文件列表按导入顺序倒序显示（最后导入的在第一行）。
-// 只在显示层反转：reviewTasks 本身保持添加顺序，导入循环依赖它按顺序逐个处理
+// 只在显示层反转：队列本身保持添加顺序，导入循环依赖它按顺序逐个处理
 const reviewTasksDesc = computed(() => [...reviewTasks.value].reverse())
 // 导入中的文件数（弹窗关掉后，按钮上仍能看到进度）
-const reviewImporting = ref(false)
-const reviewRunning = computed(() => reviewTasks.value.filter((t) => t.status === 'running').length)
-const reviewPendingCount = computed(() => reviewTasks.value.filter((t) => t.status === 'pending').length)
-const reviewDoneCount = computed(() => reviewTasks.value.filter((t) => ['ok', 'skip', 'error'].includes(t.status)).length)
+const reviewImporting = computed(() => reviewImp.importing)
+const reviewRunning = computed(() => reviewImp.runningCount)
+const reviewPendingCount = computed(() => reviewImp.pendingCount)
+const reviewDoneCount = computed(() => reviewImp.doneCount)
 const reviewSummary = computed(() => importSummary(reviewTasks.value))
 
 const reviewTradeTotal = computed(() => reviewFiles.value.reduce((s, f) => s + (f.tradeCount || 0), 0))
@@ -1048,8 +1051,6 @@ async function loadReviewFiles() {
   }
 }
 
-let reviewTaskSeq = 0
-
 /** 选文件：只加入待导入列表，不上传 */
 function handleReviewFileChange(uploadFile) {
   const file = uploadFile.raw
@@ -1058,36 +1059,25 @@ function handleReviewFileChange(uploadFile) {
   const nativeInput = /** @type {HTMLInputElement | null} */ (document.querySelector('.review-db-upload input[type=file]'))
   if (nativeInput) nativeInput.value = ''
 
-  if (reviewTasks.value.some((t) => t.status === 'pending' && t.file?.name === file.name && t.file?.size === file.size)) return
-  reviewTasks.value = [...reviewTasks.value, { id: ++reviewTaskSeq, name: file.name, size: file.size, file, status: 'pending', percent: 0, message: '待导入' }]
+  reviewImp.add(file)
 }
 
 function removeReviewTask(id) {
-  reviewTasks.value = reviewTasks.value.filter((t) => t.id !== id)
+  reviewImp.remove(id)
 }
 
 // 弹窗关闭（动画结束后）：清空文件列表，下次打开是干净的；导入进行中不清
 function resetReviewImport() {
-  if (reviewImporting.value) return
-  reviewTasks.value = []
+  reviewImp.reset()
 }
 
 function clearReviewTasks() {
-  reviewTasks.value = reviewTasks.value.filter((t) => t.status === 'pending' || t.status === 'running')
+  reviewImp.clearDone()
 }
 
-/** 点「开始导入」：待导入的文件按顺序逐个上传 + 解析入库；重复文件逐个询问是否替换 */
-async function startReviewImport() {
-  if (reviewImporting.value) return
-  reviewImporting.value = true
-  try {
-    for (const task of reviewTasks.value.filter((t) => t.status === 'pending')) {
-      if (!reviewTasks.value.includes(task)) continue
-      await importReviewOne(task.file, task)
-    }
-  } finally {
-    reviewImporting.value = false
-  }
+/** 点「开始导入」：待导入的文件按顺序逐个上传 + 解析入库；重复文件逐个询问是否替换。不 await：循环在 store 里跑 */
+function startReviewImport() {
+  reviewImp.start(importReviewOne)
 }
 async function importReviewOne(file, task) {
   const upd = (status, message) => { task.status = status; task.message = message }

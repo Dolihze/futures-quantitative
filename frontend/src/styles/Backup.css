@@ -119,12 +119,6 @@
   word-break: break-all;
 }
 
-/* 导入进行中的进度条：位于记录表上方，不抢占表格的滚动空间 */
-.bk-progress {
-  flex: none;
-  margin-bottom: 12px;
-}
-
 /* 没有记录时没有右对齐的统计文字，按钮组自己靠右 */
 .db-panel-head .bk-head-btn {
   margin-left: auto;
