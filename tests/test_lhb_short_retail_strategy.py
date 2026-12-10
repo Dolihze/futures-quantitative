@@ -1,6 +1,6 @@
 """龙虎榜·做空散户策略（backtest_engine.strategy_lhb_short_retail）：python -m pytest tests/test_lhb_short_retail_strategy.py -q
 
-规则：当天（信号日 D）平安期货 / 徽商期货 / 东方财富期货三家净持仓变化，正 +1、负 -1，没有同时上多空榜 0 分；
+规则：当天（信号日 D）平安期货 / 徽商期货 / 东方财富期货三家净持仓变化，正 -1、负 +1，没有同时上多空榜 0 分；
 总分 > 0 做多、< 0 做空、= 0 不操作。买卖点：有夜盘品种 D 日夜盘开盘买、D+1 日午盘收盘卖；无夜盘品种 D+1 日早盘开盘买、午盘收盘卖。
 """
 import os
@@ -74,8 +74,8 @@ def test_registered_as_managed_one_minute_strategy():
         assert key in text, key
 
 
-def test_all_three_positive_goes_long_at_night_open_and_closes_next_day_close():
-    lhb("2026-10-19", pa=10, hs=5, df=1)
+def test_all_three_decrease_goes_long_at_night_open_and_closes_next_day_close():
+    lhb("2026-10-19", pa=-10, hs=-5, df=-1)                       # 三家都减仓 -> 各 +1 -> 总分 +3
     r = run()
     assert r["stats"]["tradeCount"] == 1
     t = r["trades"][0]
@@ -87,7 +87,7 @@ def test_all_three_positive_goes_long_at_night_open_and_closes_next_day_close():
 
 
 def test_no_night_product_enters_next_day_morning_open():
-    lhb("2026-10-19", pa=10, hs=5, df=1, contract="JD2701")
+    lhb("2026-10-19", pa=-10, hs=-5, df=-1, contract="JD2701")
     r = run(DAY_BARS, symbol=NO_NIGHT)
     assert r["stats"]["tradeCount"] == 1
     t = r["trades"][0]
@@ -96,47 +96,47 @@ def test_no_night_product_enters_next_day_morning_open():
 
 
 def test_night_product_without_night_bars_no_trade():
-    lhb("2026-10-19", pa=10, hs=5, df=1)
+    lhb("2026-10-19", pa=-10, hs=-5, df=-1)
     assert run(DAY_BARS)["stats"]["tradeCount"] == 0
 
 
 def test_negative_total_goes_short():
-    lhb("2026-10-19", pa=-10, hs=-5, df=-1)
+    lhb("2026-10-19", pa=10, hs=5, df=1)                          # 三家都加仓 -> 各 -1 -> 总分 -3
     t = run()["trades"][0]
     assert (t["side"], t["entryPrice"], t["exitPrice"]) == ("short", 1005.0, 1030.0)
     assert t["profit"] == (1005 - 1030) * 10
 
 
 def test_zero_total_no_trade():
-    lhb("2026-10-19", pa=10, hs=-5, df=None)                      # +1 -1 +0 = 0
+    lhb("2026-10-19", pa=10, hs=-5, df=None)                      # -1 +1 +0 = 0
     assert run()["stats"]["tradeCount"] == 0
 
 
 def test_mixed_scores_sum():
-    lhb("2026-10-19", pa=10, hs=5, df=-100)                       # +1 +1 -1 = +1 -> 做多
+    lhb("2026-10-19", pa=-10, hs=-5, df=100)                      # +1 +1 -1 = +1 -> 做多
     assert run()["trades"][0]["side"] == "long"
-    lhb("2026-10-19", pa=-10, hs=5, df=-100)                      # 覆盖：-1 +1 -1 = -1 -> 做空
+    lhb("2026-10-19", pa=10, hs=-5, df=100)                       # 覆盖：-1 +1 -1 = -1 -> 做空
     assert run()["trades"][0]["side"] == "short"
 
 
 def test_zero_change_scores_zero():
-    lhb("2026-10-19", pa=10, hs=0, df=0)                          # +1 +0 +0 = +1
+    lhb("2026-10-19", pa=-10, hs=0, df=0)                         # +1 +0 +0 = +1
     assert run()["trades"][0]["side"] == "long"
 
 
 def test_seat_not_on_both_sides_scores_zero():
-    # 平安期货只在空单榜（变动 -500 若被算入会让总分变负）；其余两家 +1 +1 -> 总分 +2
+    # 平安期货只在空单榜（变动 -500 若被算入会记 +1 让总分变大）；其余两家 +1 +1 -> 总分 +2
     only_short = seat_row("2026-10-19", PA, None, -500, long_position=None, short_position=100)
-    save_rows(only_short, seat_row("2026-10-19", HS, 5, 0), seat_row("2026-10-19", DF, 5, 0))
+    save_rows(only_short, seat_row("2026-10-19", HS, -5, 0), seat_row("2026-10-19", DF, -5, 0))
     t = run()["trades"][0]
     assert t["side"] == "long" and "+2" in t["signal"]
 
 
 def test_only_one_seat_on_both_sides_others_missing():
     only_long = seat_row("2026-10-19", HS, 50, None, long_position=100, short_position=None)
-    save_rows(only_long, seat_row("2026-10-19", PA, -5, 0))
+    save_rows(only_long, seat_row("2026-10-19", PA, 5, 0))
     t = run()["trades"][0]
-    assert t["side"] == "short" and "-1" in t["signal"]           # 只有平安期货算分
+    assert t["side"] == "short" and "-1" in t["signal"]           # 只有平安期货算分（加仓 -1）
 
 
 def test_all_seats_missing_no_trade():
@@ -146,27 +146,27 @@ def test_all_seats_missing_no_trade():
 
 
 def test_dongfang_caifu_short_name_also_counts_but_not_dai_ke():
-    lhb("2026-10-19", df=10, df_name="东方财富")
+    lhb("2026-10-19", df=-10, df_name="东方财富")
     assert run()["trades"][0]["side"] == "long"
-    save_rows(seat_row("2026-10-19", "东方财富（代客）", -50, 0))
+    save_rows(seat_row("2026-10-19", "东方财富（代客）", 50, 0))
     assert run()["trades"][0]["side"] == "long"                   # 代客席位不参与
 
 
 def test_net_change_is_long_change_minus_short_change():
-    save_rows(seat_row("2026-10-19", PA, 10, 30),                 # -20 -> -1
-              seat_row("2026-10-19", HS, -10, -30),               # +20 -> +1
-              seat_row("2026-10-19", DF, 5, 40))                  # -35 -> -1
+    save_rows(seat_row("2026-10-19", PA, 10, 30),                 # -20 -> +1
+              seat_row("2026-10-19", HS, -10, -30),               # +20 -> -1
+              seat_row("2026-10-19", DF, 5, 40))                  # -35 -> +1
     t = run()["trades"][0]
-    assert t["side"] == "short" and "-1" in t["signal"]
+    assert t["side"] == "long" and "+1" in t["signal"]
 
 
 def test_next_days_lhb_not_used_for_this_nights_entry():
-    lhb("2026-10-20", pa=10, hs=10, df=10)                        # 10-20 的榜单只管 10-20 当晚
+    lhb("2026-10-20", pa=-10, hs=-10, df=-10)                     # 10-20 的榜单只管 10-20 当晚
     assert run()["stats"]["tradeCount"] == 0
 
 
 def test_uses_same_day_lhb_not_older_signal():
-    lhb("2026-10-16", pa=10, hs=10, df=10)
+    lhb("2026-10-16", pa=-10, hs=-10, df=-10)
     bars = (session("2026-10-16", 1000, 1000, night_open=1001) + session("2026-10-19", 1000, 1000, night_open=1001)
             + day_bars("2026-10-20", 1010, 1030))
     assert [t["entryTime"][:10] for t in run(bars)["trades"]] == ["2026-10-16"]   # 10-19 没榜单，不交易
@@ -182,7 +182,7 @@ def test_only_this_contracts_contract_level_rows_are_used():
 
 
 def test_friday_signal_enters_friday_night_and_exits_monday_close():
-    lhb("2026-10-16", pa=-1, hs=-1, df=-1)
+    lhb("2026-10-16", pa=1, hs=1, df=1)
     bars = (day_bars("2026-10-16", 1000, 1000) + night_bars("2026-10-16", 999, 990)
             + day_bars("2026-10-19", 1010, 1030))
     t = run(bars)["trades"][0]
@@ -191,7 +191,7 @@ def test_friday_signal_enters_friday_night_and_exits_monday_close():
 
 
 def test_no_night_product_friday_signal_enters_monday_open():
-    lhb("2026-10-16", pa=-1, hs=-1, df=-1, contract="JD2701")
+    lhb("2026-10-16", pa=1, hs=1, df=1, contract="JD2701")
     bars = day_bars("2026-10-16", 1000, 1000) + day_bars("2026-10-19", 1010, 1030)
     t = run(bars, symbol=NO_NIGHT)["trades"][0]
     assert (t["side"], t["entryTime"], t["entryPrice"], t["exitTime"], t["exitPrice"]) == (
@@ -210,8 +210,8 @@ def czce_row(day, seat, long_position, long_change, short_position, short_change
 
 
 def test_czce_four_digit_contract_matches_lhb_db():
-    # 行情库和龙虎榜库的郑商所合约都是 4 位（MA2701）：9-17 徽商 +891/-638（净 +1529 记 +1），
-    # 平安期货只在空单榜记 0，东方财富没上榜记 0 -> 总分 +1 -> 9-17 当晚夜盘开盘做多，9-18 午盘收盘平仓
+    # 行情库和龙虎榜库的郑商所合约都是 4 位（MA2701）：9-17 徽商 +891/-638（净 +1529 记 -1），
+    # 平安期货只在空单榜记 0，东方财富没上榜记 0 -> 总分 -1 -> 9-17 当晚夜盘开盘做空，9-18 午盘收盘平仓
     save_rows(czce_row("2026-09-17", HS, 6991, 891, 16332, -638),
               czce_row("2026-09-17", PA, None, None, 6972, 78))
     bars = session("2026-09-17", 3000, 3000, night_open=3005) + day_bars("2026-09-18", 3010, 3030)
@@ -219,7 +219,7 @@ def test_czce_four_digit_contract_matches_lhb_db():
     assert r["stats"]["tradeCount"] == 1
     t = r["trades"][0]
     assert (t["side"], t["entryTime"], t["entryPrice"], t["exitTime"], t["exitPrice"]) == (
-        "long", "2026-09-17 21:01:00", 3005.0, "2026-09-18 15:00:00", 3030.0)
+        "short", "2026-09-17 21:01:00", 3005.0, "2026-09-18 15:00:00", 3030.0)
 
 
 def test_czce_ignores_other_year_and_other_month_contracts():
