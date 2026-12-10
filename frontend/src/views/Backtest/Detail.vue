@@ -21,7 +21,7 @@
       <div class="overview-toolbar">
         <div class="toolbar-title">
           <span class="toolbar-sub">
-            {{ result?.symbolName || params.symbol }} · {{ strategyInfo?.period || '-' }}分钟线 · {{ result?.stats.timeSpan || '--' }}
+            {{ result?.symbolName || params.symbol }} · {{ strategyInfo?.period || '-' }}分钟线 · {{ result?.stats.timeSpan || '--' }}{{ allDaysLabel ? ` · ${allDaysLabel}` : '' }}
           </span>
         </div>
         <div class="toolbar-controls">
@@ -48,9 +48,6 @@
               <el-option v-for="c in contracts" :key="c.symbol" :label="c.label" :value="c.symbol" />
             </template>
           </el-select>
-          <el-radio-group v-model="params.days" :disabled="loading">
-            <el-radio-button v-for="o in dayOptions" :key="o.value" :value="o.value">{{ o.label }}</el-radio-button>
-          </el-radio-group>
           <el-button v-if="optionsSchema.length" :disabled="loading" :title="optionsSummary" @click="openOptionsDialog">参数设置</el-button>
           <el-button type="primary" :loading="loading" :disabled="!params.symbol" @click="load">{{ result ? '重新回测' : '开始回测' }}</el-button>
         </div>
@@ -80,23 +77,12 @@
         </template>
       </el-dialog>
 
-      <!-- 数据范围说明：本地行情库里的 tick 只覆盖有限的交易日，数据不够所选天数时必须明说。
-           宽度按内容自适应；可以手动关闭，下一次加载时重新出现 -->
-      <el-alert
-        v-if="coverageNotice && !noticeClosed"
-        class="overview-alert"
-        type="info"
-        :title="coverageNotice"
-        show-icon
-        @close="noticeClosed = true"
-      />
-
       <!-- 还没回测：只展示策略信息，点「开始回测」才生成报告 -->
       <div v-if="!result && !loading" class="detail-body">
         <p v-if="strategyInfo" class="detail-desc">{{ strategyInfo.description }}</p>
         <div class="detail-start">
           <div class="detail-start-text">
-            {{ params.symbol ? '尚未回测。选择合约和时间范围后，点击「开始回测」生成报告。' : contractsLoaded && !contracts.length ? '本地历史行情库为空，请先到「数据库管理 → 历史行情」导入 tick 数据。' : '请先选择合约。' }}
+            {{ params.symbol ? '尚未回测。选择合约后，点击「开始回测」生成报告。' : contractsLoaded && !contracts.length ? '本地历史行情库为空，请先到「数据库管理 → 历史行情」导入 tick 数据。' : '请先选择合约。' }}
           </div>
           <el-button type="primary" size="large" :disabled="!params.symbol" @click="load">开始回测</el-button>
         </div>
@@ -261,7 +247,6 @@ import {
 } from '@/api'
 import { chartColors, onThemeChange } from '@/utils/chartTheme'
 import { fmtMoney, fmtRatio, pnlClass, sideText } from './format'
-import { buildDayOptions, clampDays } from './range'
 import { mapTrades } from './klineMap'
 
 // K 线图可切换的显示周期（分钟），与后端 BACKTEST_PERIODS 一致
@@ -286,10 +271,12 @@ const loading = ref(false)
 const result = ref(null)
 const strategyInfo = ref(null) // 策略元数据：进页面就有，不依赖回测结果
 // 回测对象是「数据库管理」里已导入的具体合约（如 fu2611），在本页下拉框选择。
-// URL 的 symbol / days 可选（旧链接兼容），没有时用后端给的默认合约
+// URL 的 symbol 可选（旧链接兼容），没有时用后端给的默认合约。
+// 回测不再支持切换时间范围：days 固定取一个足够大的值，后端会按本地库里可得的全部数据回测
+const ALL_DAYS = 3650
 const params = reactive({
   symbol: String(route.query.symbol || ''),
-  days: Number(route.query.days) || 30,
+  days: ALL_DAYS,
   lots: Number(route.query.lots) || 5
 })
 const backTo = { path: '/backtest' }
@@ -374,16 +361,9 @@ const otherContracts = computed(() => {
   return contracts.value.filter((c) => !recent.has(c.symbol))
 })
 
-// 时间范围选项按该策略周期实际可得的数据天数收敛（0 = 还没请求过）
+// 该合约（按该策略周期）实际可得的数据天数（0 = 还没请求过），用于副标题的「全部(N天)」
 const availableDays = ref(0)
-const requestedDays = ref(0) // 最近一次请求时用户选的天数（收敛到「全部」之前）
-const dayOptions = computed(() => buildDayOptions(availableDays.value))
-const noticeClosed = ref(false) // 数据范围提示被手动关闭；每次重新加载数据时复位
-const coverageNotice = computed(() => {
-  const c = result.value?.coverage
-  if (!c || !c.truncated) return ''
-  return `所选 ${requestedDays.value} 天超出了可获取的数据范围，已使用全部可得数据（${c.dataFrom.slice(0, 10)} ~ ${c.dataTo.slice(0, 10)}，共 ${c.availableDays} 天，${result.value.strategy.period} 分钟线）。需要更长区间请到「数据库管理」导入更多交易日的 tick 数据。`
-})
+const allDaysLabel = computed(() => (availableDays.value ? `全部(${availableDays.value}天)` : ''))
 
 // 成交明细按时间倒序（最新的在最上面），再分页取当前页的 10 条。
 // 序号 # 仍是回测里的第几笔（按时间正序编号），倒序只影响显示顺序。
@@ -460,7 +440,6 @@ let seq = 0
 async function load() {
   const my = ++seq
   loading.value = true
-  noticeClosed.value = false
   try {
     initOptions()
     const res = await runBacktest({ strategy: String(route.params.strategyId), ...params, options: { ...options } })
@@ -478,9 +457,6 @@ async function load() {
       viewBars.value = res.kline
       klineNotice.value = ''
       availableDays.value = res.coverage?.availableDays || 0
-      // 所选天数超出可得数据时，选中项落到「全部」（结果本来就是全部数据，不必重新请求）
-      requestedDays.value = params.days
-      params.days = clampDays(params.days, availableDays.value)
     }
   } catch (e) {
     if (my !== seq) return
@@ -868,13 +844,12 @@ async function loadStrategyInfo() {
   }
 }
 
-// 合约列表自带数据覆盖的自然日数 spanDays（不用回测就能拿到），据此把时间范围选项和选中值收敛好，
-// 否则单选按钮组里选中值不在选项中就一个都不会高亮；回测后再按该策略周期实际可得的天数收敛一次（见 load）。
-// 必须用自然日数 spanDays，不能用交易日数 dayCount：回测的「最近 N 天」是自然日，和回测返回的
-// coverage.availableDays 同一口径，两处不一致会出现「全部(100天)」回测后又变成「全部(151天)」、选中项跳档
+// 合约列表自带数据覆盖的自然日数 spanDays（不用回测就能拿到），先用它显示副标题里的「全部(N天)」；
+// 回测后再按该策略周期实际可得的天数更新一次（见 load）。
+// 必须用自然日数 spanDays，不能用交易日数 dayCount：和回测返回的 coverage.availableDays 同一口径，
+// 否则会出现「全部(100天)」回测后又变成「全部(151天)」
 function syncAvailableDays() {
   availableDays.value = contracts.value.find((c) => c.symbol === params.symbol)?.spanDays || 0
-  params.days = clampDays(params.days, availableDays.value)
 }
 
 // 读取本地行情库里已导入的合约和「最近使用」。
