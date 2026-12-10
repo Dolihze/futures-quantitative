@@ -82,7 +82,7 @@ class BacktestContract(_Model):
 
 class BacktestContracts(ApiResult):
     default: str                 # 进页面默认加载的合约：最近使用的第一个，没有记录时是库里第一个
-    recent: list[str] = []       # 最近手动选过的合约，最新在前，最多 3 个
+    recent: list[str] = []       # 最近手动选过的合约，最新在前，最多 5 个
     data: list[BacktestContract]
 
 

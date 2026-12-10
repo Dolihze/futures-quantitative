@@ -33,7 +33,7 @@
             :disabled="loading || !contracts.length"
             @change="onSymbolChange"
           >
-            <!-- 有最近记录：「最近使用」（最多 3 个，最新在上）+「全部合约」；没有记录时直接平铺，
+            <!-- 有最近记录：「最近使用」（最多 5 个，最新在上）+「全部合约」；没有记录时直接平铺，
                  不能用空标题的分组（el-option-group 无论 label 是否为空都会渲染一行标题）。
                  最近使用里的合约不在「全部合约」里重复出现：同一个 value 出现两次会让选中态 / 键盘导航错乱 -->
             <template v-if="recentContracts.length">
@@ -363,7 +363,7 @@ async function loadSavedOptions() {
 
 const contracts = ref([])
 const contractsLoaded = ref(false)
-// 最近手动选过的合约代码（最新在前，最多 3 个，入库保存）；下拉框顶部据此展示「最近使用」
+// 最近手动选过的合约代码（最新在前，最多 5 个，入库保存）；下拉框顶部据此展示「最近使用」
 const recentSymbols = ref([])
 const recentContracts = computed(() =>
   recentSymbols.value.map((s) => contracts.value.find((c) => c.symbol === s)).filter(Boolean)

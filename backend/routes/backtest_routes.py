@@ -58,7 +58,7 @@ def _strategy_options(strategy_id):
 
 
 def _recent_symbols(data):
-    """最近手动选过的合约（最新在前，最多 3 个），只保留现在库里还在的：合约被删后不能再出现在下拉里。"""
+    """最近手动选过的合约（最新在前，最多 5 个），只保留现在库里还在的：合约被删后不能再出现在下拉里。"""
     existing = {c['symbol'] for c in data}
     return [s for s in recent_store.recent(recent_store.KIND_BACKTEST_SYMBOL) if s in existing]
 
@@ -67,7 +67,7 @@ def _recent_symbols(data):
 def backtest_contracts():
     """可回测的合约：本地历史行情库里已导入的合约，附带数据覆盖的交易日范围。
 
-    recent：最近手动选过的合约（最新在前，最多 3 个，入库保存）。
+    recent：最近手动选过的合约（最新在前，最多 5 个，入库保存）。
     default：进页面时默认加载的合约 = 最近使用的第一个；没有使用记录（或都已被删除）时退回库里的第一个。
     """
     data = kline_store.list_contracts()

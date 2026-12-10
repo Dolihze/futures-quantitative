@@ -1,6 +1,6 @@
 """「最近使用」存储与策略总览合约下拉的接口测试：python -m pytest tests/test_recent_store.py -q
 
-覆盖：最多 3 个且最新在前、重复选择只刷新位置、重启（新连接）后仍在、数据库故障不外抛，
+覆盖：最多 5 个且最新在前、重复选择只刷新位置、重启（新连接）后仍在、数据库故障不外抛，
 以及 /api/backtest/contracts 的 recent / default、/api/backtest/recent-symbol 的校验。
 """
 import io
@@ -20,12 +20,12 @@ KIND = recent_store.KIND_BACKTEST_SYMBOL
 # 存储层
 # ----------------------------------------------------------------------------
 
-def test_touch_puts_latest_first_and_keeps_only_three():
-    for s in ("a", "b", "c"):
+def test_touch_puts_latest_first_and_keeps_only_five():
+    for s in ("a", "b", "c", "d", "e"):
         recent_store.touch(KIND, s)
-    assert recent_store.recent(KIND) == ["c", "b", "a"]
-    recent_store.touch(KIND, "d")                      # 第 4 个：最旧的 a 被挤掉
-    assert recent_store.recent(KIND) == ["d", "c", "b"]
+    assert recent_store.recent(KIND) == ["e", "d", "c", "b", "a"]
+    recent_store.touch(KIND, "f")                      # 第 6 个：最旧的 a 被挤掉
+    assert recent_store.recent(KIND) == ["f", "e", "d", "c", "b"]
 
 
 def test_touching_existing_value_moves_it_to_front_without_duplicates():
@@ -139,14 +139,16 @@ def test_default_is_most_recently_selected_contract():
     assert [c["symbol"] for c in j["data"]] == ["FU2611", "HC2610", "RB2610"]  # 全部合约列表不受影响
 
 
-def test_record_returns_latest_list_and_caps_at_three():
-    for s in ("fu2611", "rb2610", "hc2610", "ag2612"):
+def test_record_returns_latest_list_and_caps_at_five():
+    symbols = ("fu2611", "rb2610", "hc2610", "ag2612", "ma2701", "bu2701")
+    for s in symbols:
         _import(s)
     last = None
-    for s in ("fu2611", "rb2610", "hc2610", "ag2612"):
+    for s in symbols:
         last = _record(s).get_json()
-    assert last["recent"] == ["AG2612", "HC2610", "RB2610"]   # 4 个只留最近 3 个，fu2611 被挤掉
-    assert _contracts()["recent"] == ["AG2612", "HC2610", "RB2610"]
+    expected = ["BU2701", "MA2701", "AG2612", "HC2610", "RB2610"]
+    assert last["recent"] == expected                          # 6 个只留最近 5 个，fu2611 被挤掉
+    assert _contracts()["recent"] == expected
 
 
 def test_record_matches_symbol_case_insensitively_and_stores_library_spelling():

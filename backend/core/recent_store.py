@@ -13,7 +13,7 @@ import time
 from backend.core import db
 
 DB_FILENAME = "recent.db"
-MAX_RECENT = 3
+MAX_RECENT = 5
 KIND_BACKTEST_SYMBOL = "backtest_symbol"
 
 _lock = threading.Lock()
