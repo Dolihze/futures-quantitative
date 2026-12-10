@@ -348,76 +348,163 @@ def _count_queries(monkeypatch):
     return counter
 
 
-def test_ranking_options_cached_until_data_changes(monkeypatch):
-    """筛选项（交易日 / 品种）全表扫描很贵，缓存到数据变化为止：命中缓存不再查库；导入 / 删除 / 备份导入后失效。"""
+def _derived_matches_base():
+    """派生小表必须与 lhb_seat 全表聚合的结果完全一致（这是方案的正确性底线）。"""
+    conn = lhb_seat_store._connect()
+    base_c = conn.execute(
+        "SELECT product, exchange, contract, COUNT(DISTINCT trade_date), MIN(trade_date), MAX(trade_date), COUNT(*)"
+        " FROM lhb_seat GROUP BY product, exchange, contract ORDER BY 1, 2, 3").fetchall()
+    der_c = conn.execute(
+        "SELECT product, exchange, contract, days, start_date, end_date, rows FROM lhb_seat_contract"
+        " ORDER BY 1, 2, 3").fetchall()
+    base_d = conn.execute("SELECT DISTINCT product, exchange, trade_date FROM lhb_seat ORDER BY 1, 2, 3").fetchall()
+    der_d = conn.execute("SELECT product, exchange, trade_date FROM lhb_seat_day ORDER BY 1, 2, 3").fetchall()
+    base_m = conn.execute("SELECT DISTINCT product, exchange, seat FROM lhb_seat ORDER BY 1, 2, 3").fetchall()
+    der_m = conn.execute("SELECT product, exchange, seat FROM lhb_seat_member ORDER BY 1, 2, 3").fetchall()
+    return base_c == der_c and base_d == der_d and base_m == der_m
+
+
+def test_summary_reads_only_derived_tables(monkeypatch):
+    """页面汇总 / 合约明细 / 筛选项只读派生小表，不能再对 lhb_seat 大表做全表聚合（那是几秒的操作）。"""
+    import re
+
     upload(SAMPLE, name="a.csv")
     counter = _count_queries(monkeypatch)
+    seen = []
+    real_execute = counter.execute
 
-    first = lhb_seat_store.ranking_options()
-    assert first["dates"] == ["2020-03-19", "2020-03-18"]
-    assert counter.calls == 2                       # 日期 + 品种两条 SQL
+    def spy(sql, *a, **kw):
+        seen.append(sql)
+        return real_execute(sql, *a, **kw)
 
-    for _ in range(3):                              # 命中缓存：一条 SQL 都不再执行
-        assert lhb_seat_store.ranking_options() == first
-    assert counter.calls == 2
+    counter.execute = spy
 
-    # 接口层也走缓存：只多执行取当天明细的那一条
-    before = counter.calls
-    assert client.get("/api/lhb-seat/ranking").status_code == 200
-    assert counter.calls == before + 1
-
-    # 返回值是拷贝，调用方改了不污染缓存
-    first["dates"].append("1999-01-01")
-    first["products"][0]["product"] = "ZZ"
-    again = lhb_seat_store.ranking_options()
-    assert again["dates"] == ["2020-03-19", "2020-03-18"] and again["products"][0]["product"] == "MA"
-
-
-def test_summary_and_contracts_cached_until_data_changes(monkeypatch):
-    """数据库管理页的品种汇总 / 合约明细同样是全表聚合：命中缓存不再查库；导入 / 删除 / 备份导入后失效。"""
-    upload(SAMPLE, name="a.csv")
-    counter = _count_queries(monkeypatch)
-
-    first = lhb_seat_store.summary()
-    assert counter.calls == 1
-    for _ in range(3):
-        assert lhb_seat_store.summary() == first
+    s = lhb_seat_store.summary()
+    c = lhb_seat_store.contracts_of("MA", "CZCE")
+    o = lhb_seat_store.ranking_options()
     assert client.get("/api/lhb-seat/summary").status_code == 200
-    assert counter.calls == 1                       # 接口层也命中缓存
+    assert s[0]["rows"] == 6 and c and o["dates"] == ["2020-03-19", "2020-03-18"]
+    assert seen
+    for sql in seen:
+        assert not re.search(r"\blhb_seat\b", sql), sql          # 只允许 lhb_seat_contract / _day / _member
 
-    c1 = lhb_seat_store.contracts_of("MA", "CZCE")
-    assert counter.calls == 2
-    assert lhb_seat_store.contracts_of("MA", "CZCE") == c1 and counter.calls == 2
-    lhb_seat_store.contracts_of("MA")               # 另一个键（不限交易所）单独缓存
-    assert counter.calls == 3
+    # 接口层的 ranking 只多取当天明细那一条（走主键索引，毫秒级）
+    seen.clear()
+    assert client.get("/api/lhb-seat/ranking").status_code == 200
+    assert sum(1 for q in seen if re.search(r"\bFROM lhb_seat WHERE\b", q)) == 1
 
-    # 返回的是拷贝，调用方改了不污染缓存
-    first[0]["rows"] = -1
-    c1[0]["rows"] = -1
-    assert lhb_seat_store.summary()[0]["rows"] == 6
-    assert lhb_seat_store.contracts_of("MA", "CZCE")[0]["rows"] != -1
 
-    # 写库需要真实连接（包装器不支持 with）：只还原 _connect，不能 monkeypatch.undo()（会连夹具设的 LOCALAPPDATA 一起撤销）
-    monkeypatch.setattr(lhb_seat_store, "_connect", counter._conn_factory)
+def test_derived_tables_follow_import_overwrite_and_delete():
+    """导入 / 覆盖导入 / 删除之后，汇总、合约明细、筛选项都立刻是最新的，且与大表聚合完全一致。"""
+    upload(SAMPLE, name="a.csv")
+    assert _derived_matches_base()
+    assert lhb_seat_store.ranking_options()["dates"] == ["2020-03-19", "2020-03-18"]
+    first = lhb_seat_store.summary()[0]
+    assert (first["rows"], first["days"]) == (6, 2)
 
-    # 导入 -> 失效：汇总和合约明细都要看到新数据
+    # 追加导入：新交易日、新合约
     more = HEAD + "\n20200401,CZCE,MA.CZCE,MA006.CZCE,一德期货,0,合约级,1,0,0,0,1\n"
     assert upload(more, name="b.csv").status_code == 200
-    assert lhb_seat_store.summary()[0]["rows"] == 7
+    s = lhb_seat_store.summary()[0]
+    assert s["rows"] == 7 and s["days"] == 3 and s["end"] == "2020-04-01"
+    assert s["contractCount"] == first["contractCount"] + 1
     assert [x["contract"] for x in lhb_seat_store.contracts_of("MA", "CZCE")][0] == "MA2006"
+    assert _derived_matches_base()
 
-    # 删除 -> 失效
+    # 覆盖导入：把 MA2004 在 03-18 的席位换掉，被换掉的席位别处没有就要从席位数里消失
+    new = HEAD + "\n20200318,CZCE,MA.CZCE,MA004.CZCE,东方汇金期货,0,合约级,5,1,0,0,5\n"
+    assert upload(new, name="new.csv", overwrite=True).status_code == 200
+    assert _derived_matches_base()
+    assert lhb_seat_store.summary()[0]["rows"] == 5
+
+    # 新日子出现在筛选项里（覆盖只替换文件里出现的「合约 x 交易日」，其它日子不动）
+    moved = HEAD + "\n20200320,CZCE,MA.CZCE,MA005.CZCE,东海期货,0,合约级,1,0,1,0,0\n"
+    assert upload(moved, name="c.csv", overwrite=True).status_code == 200
+    assert _derived_matches_base()
+    dates = lhb_seat_store.ranking_options()["dates"]
+    assert dates == ["2020-04-01", "2020-03-20", "2020-03-19", "2020-03-18"]
+
+    # 覆盖导入让某个交易日的数据彻底消失：这一天只有 MA2005 一个合约、一个席位，
+    # 覆盖后同合约同日期只剩另一个席位，原席位若别处没有就要从席位数里去掉
+    seats_before = lhb_seat_store.summary()[0]["seatCount"]
+    swap = HEAD + "\n20200319,CZCE,MA.CZCE,MA005.CZCE,全新席位,0,合约级,3,0,0,0,3\n"
+    assert upload(swap, name="e.csv", overwrite=True).status_code == 200
+    assert _derived_matches_base()
+    members = {r[0] for r in lhb_seat_store._connect().execute("SELECT seat FROM lhb_seat_member WHERE product='MA'")}
+    assert "全新席位" in members and "东海期货" in members        # 东海期货 03-20 还在
+    assert lhb_seat_store.summary()[0]["seatCount"] >= seats_before
+
+    # 删除：别的品种不受影响，派生表里该品种的行一起没了
+    other = HEAD + "\n20200401,SHFE,AG.SHFE,AG2006.SHFE,国泰君安,0,合约级,10,1,5,1,5\n"
+    assert upload(other, name="d.csv").status_code == 200
     assert client.delete("/api/lhb-seat/products", json={"product": "MA"}).status_code == 200
-    assert lhb_seat_store.summary() == [] and lhb_seat_store.contracts_of("MA", "CZCE") == []
+    assert _derived_matches_base()
+    assert [p["product"] for p in lhb_seat_store.summary()] == ["AG"]
+    assert lhb_seat_store.contracts_of("MA", "CZCE") == []
+    assert lhb_seat_store.ranking_options()["dates"] == ["2020-04-01"]
 
 
-def test_summary_cache_invalidated_by_backup_import(tmp_path):
+def test_overwrite_removes_vanished_day_and_seat_from_derived_tables():
+    """覆盖导入把某合约某日的席位换掉：该日若因此只剩别的数据，被换掉的席位别处没有就要从席位表里消失。"""
+    first = HEAD + "\n20200318,CZCE,MA.CZCE,MA004.CZCE,只在这里,0,合约级,1,0,0,0,1\n"
+    assert upload(first, name="a.csv").status_code == 200
+    assert lhb_seat_store.summary()[0]["seatCount"] == 1
+
+    swap = HEAD + "\n20200318,CZCE,MA.CZCE,MA004.CZCE,替换席位,0,合约级,2,0,0,0,2\n"
+    assert upload(swap, name="b.csv", overwrite=True).status_code == 200
+    assert _derived_matches_base()
+    members = {r[0] for r in lhb_seat_store._connect().execute("SELECT seat FROM lhb_seat_member")}
+    assert members == {"替换席位"}                                   # 「只在这里」已被覆盖掉，不能残留
+    assert lhb_seat_store.summary()[0]["seatCount"] == 1
+
+
+def test_import_failure_rolls_back_derived_tables(monkeypatch):
+    """导入中途出错：大表和派生表一起回滚，不会出现两边对不上。"""
+    import sqlite3
+
+    upload(SAMPLE, name="a.csv")
+    before = lhb_seat_store.summary()
+
+    def boom(*a, **kw):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(lhb_seat_store, "refresh_derived", boom)
+    more = HEAD + "\n20200401,CZCE,MA.CZCE,MA006.CZCE,一德期货,0,合约级,1,0,0,0,1\n"
+    assert upload(more, name="b.csv").status_code == 400
+    assert lhb_seat_store.summary() == before
+    assert len(lhb_seat_store.query(product="MA")) == 6                 # 新行没有留下
+    assert _derived_matches_base()
+
+
+def test_migration_v4_backfills_derived_tables(tmp_path):
+    """旧库（v3，没有派生表）升级后自动回填：汇总与大表聚合一致。"""
+    import sqlite3
+    from backend.core import db
+
+    c = sqlite3.connect(tmp_path / "old.db")
+    lhb_seat_store._v1(c)
+    c.execute("INSERT INTO lhb_seat VALUES ('2020-03-18','CZCE','MA','MA2004','甲',0,'合约级',1,0,0,0,1)")
+    c.execute("INSERT INTO lhb_seat VALUES ('2020-03-19','CZCE','MA','MA2004','乙',0,'合约级',2,0,0,0,2)")
+    c.execute("INSERT INTO lhb_seat VALUES ('2020-03-19','CZCE','MA','','甲',1,'品种级',9,0,0,0,9)")
+    c.execute("PRAGMA user_version = 3")
+    c.commit()
+    db._migrate_with_explicit_tx(c, lhb_seat_store.MIGRATIONS)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == len(lhb_seat_store.MIGRATIONS)
+    assert c.execute("SELECT contract, days, start_date, end_date, rows FROM lhb_seat_contract ORDER BY contract"
+                     ).fetchall() == [("", 1, "2020-03-19", "2020-03-19", 1),
+                                      ("MA2004", 2, "2020-03-18", "2020-03-19", 2)]
+    assert c.execute("SELECT COUNT(*) FROM lhb_seat_day").fetchone()[0] == 2
+    assert c.execute("SELECT COUNT(*) FROM lhb_seat_member").fetchone()[0] == 2
+    c.close()
+
+
+def test_derived_tables_rebuilt_by_backup_import(tmp_path):
+    """备份导入绕过 store 直接写 lhb_seat，导入后派生表必须重建，页面才能看到新数据。"""
     import sqlite3
     from backend.services import backup_service as bs
 
     upload(SAMPLE, name="a.csv")
-    assert [p["product"] for p in lhb_seat_store.summary()] == ["MA"]       # 填充缓存
-    lhb_seat_store.contracts_of("MA")
+    assert [p["product"] for p in lhb_seat_store.summary()] == ["MA"]
 
     snap = str(tmp_path / "snap.db")
     c = sqlite3.connect(snap)
@@ -428,6 +515,9 @@ def test_summary_cache_invalidated_by_backup_import(tmp_path):
     c.close()
     bs._import_one_db("lhb_seat.db", snap, bs.MERGE)
     assert [p["product"] for p in lhb_seat_store.summary()] == ["AG", "MA"]
+    opts = lhb_seat_store.ranking_options()
+    assert opts["dates"][0] == "2020-05-06" and {p["product"] for p in opts["products"]} == {"MA", "AG"}
+    assert _derived_matches_base()
 
 
 def test_wal_truncated_after_large_write(monkeypatch):
@@ -439,57 +529,6 @@ def test_wal_truncated_after_large_write(monkeypatch):
     wal = lhb_seat_store.db_path() + "-wal"
     assert not os.path.exists(wal) or os.path.getsize(wal) == 0
     assert lhb_seat_store.summary()[0]["rows"] == 6
-
-
-def test_ranking_options_invalidated_by_import_and_delete():
-    upload(SAMPLE, name="a.csv")
-    assert lhb_seat_store.ranking_options()["dates"] == ["2020-03-19", "2020-03-18"]       # 填充缓存
-
-    other = HEAD + "\n20200401,SHFE,AG.SHFE,AG2006.SHFE,国泰君安,0,合约级,10,1,5,1,5\n"
-    assert upload(other, name="b.csv").status_code == 200                                 # 导入 -> 失效
-    d = client.get("/api/lhb-seat/ranking").get_json()
-    assert d["dates"] == ["2020-04-01", "2020-03-19", "2020-03-18"]
-    assert [p["product"] for p in d["products"]] == ["AG", "MA"]
-    assert d["date"] == "2020-04-01"
-
-    assert client.delete("/api/lhb-seat/products", json={"product": "AG"}).status_code == 200   # 删除 -> 失效
-    d = client.get("/api/lhb-seat/ranking").get_json()
-    assert d["dates"] == ["2020-03-19", "2020-03-18"] and [p["product"] for p in d["products"]] == ["MA"]
-
-    # 覆盖导入走同一入口：把 MA 在 03-19 的数据换成 03-20 的，日期要跟着变
-    moved = HEAD + "\n20200320,CZCE,MA.CZCE,MA005.CZCE,东海期货,0,合约级,1,0,1,0,0\n"
-    assert upload(moved, name="c.csv").status_code == 200
-    assert client.get("/api/lhb-seat/ranking").get_json()["dates"][0] == "2020-03-20"
-
-
-def test_ranking_options_invalidated_by_backup_import(tmp_path):
-    """备份导入绕过 store 直接写表，也必须让缓存失效，否则导入后页面看不到新日期。"""
-    import sqlite3
-    from backend.services import backup_service as bs
-
-    upload(SAMPLE, name="a.csv")
-    assert lhb_seat_store.ranking_options()["dates"] == ["2020-03-19", "2020-03-18"]       # 填充缓存
-
-    snap = str(tmp_path / "snap.db")
-    c = sqlite3.connect(snap)
-    lhb_seat_store._v1(c)
-    c.execute("PRAGMA user_version = 1")
-    c.execute("INSERT INTO lhb_seat VALUES ('2020-05-06','SHFE','AG','AG2612','丙',0,'合约级',1,0,0,0,1)")
-    c.commit()
-    c.close()
-    bs._import_one_db("lhb_seat.db", snap, bs.MERGE)
-
-    opts = lhb_seat_store.ranking_options()
-    assert opts["dates"][0] == "2020-05-06"
-    assert {p["product"] for p in opts["products"]} == {"MA", "AG"}
-
-
-def test_ranking_options_cache_follows_db_path(tmp_path, monkeypatch):
-    """库路径变了（测试里改 LOCALAPPDATA）：旧库的缓存不能串到新库。"""
-    upload(SAMPLE, name="a.csv")
-    assert lhb_seat_store.ranking_options()["dates"]
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "other"))
-    assert lhb_seat_store.ranking_options() == {"dates": [], "products": []}
 
 
 def test_ranking_empty_db():
@@ -634,7 +673,7 @@ def test_migration_v3_drops_legacy_ledger(tmp_path):
     c.execute("PRAGMA user_version = 2")
     c.commit()
     db._migrate_with_explicit_tx(c, lhb_seat_store.MIGRATIONS)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert c.execute("PRAGMA user_version").fetchone()[0] == len(lhb_seat_store.MIGRATIONS)
     assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='lhb_seat_files'").fetchone()
     assert c.execute("SELECT COUNT(*) FROM lhb_seat").fetchone()[0] == 1
     c.close()

@@ -28,13 +28,11 @@ _lock = threading.RLock()
 _conn = None
 _conn_path = None
 
-# 读缓存：筛选项（有哪些交易日 / 品种）、数据库管理页的品种汇总、各品种的合约明细。它们都要全表聚合
-# （82 万行：汇总约 0.5s、筛选项约 0.35s），而数据只在导入 / 删除 / 备份导入时才变，所以缓存到数据变化为止。
-# 键含库文件路径（路径变了，如测试改了 LOCALAPPDATA，旧缓存自然作废）。凡是改动 lhb_seat 行的地方都必须在提交后
-# 调 invalidate_cache()：本模块的 import_rows / remove_product，以及绕过本模块直接写库的备份导入（backup_service）。
-_options_cache = None       # (db_path, {"dates": [...], "products": [...]}) | None
-_summary_cache = None       # (db_path, [品种汇总 dict, ...]) | None
-_contracts_cache = {}       # {(db_path, product, exchange): [合约明细 dict, ...]}
+# 派生小表（v4）：页面的品种汇总 / 合约明细 / 筛选项都要对 lhb_seat 全表聚合（500 万行级别要 2~4 秒），
+# 所以改成写入时维护：lhb_seat_contract（品种 x 合约的行数 / 起止 / 交易日数）、lhb_seat_day（品种有数据的交易日）、
+# lhb_seat_member（品种出现过的席位）。读取只查这几张小表，毫秒级且与数据量无关。
+# 凡是改动 lhb_seat 行的地方都必须在同一事务里维护它们：本模块的 import_rows / remove_product 已做；
+# 绕过本模块直接写库的备份导入（backup_service）事后调 rebuild_all_derived()。
 
 # 写入后 WAL 超过这个大小就做一次 TRUNCATE checkpoint：批量导入会写出几百 MB 的 WAL，
 # 自动 checkpoint 不会截断文件，WAL 比主库还大会拖慢之后所有读取。
@@ -151,7 +149,72 @@ def _v3(conn):
     conn.execute("DROP TABLE IF EXISTS lhb_seat_files")
 
 
-MIGRATIONS = [_v1, _v2, _v3]
+def _v4(conn):
+    """加三张派生小表，把「全表聚合」挪到写入时维护（见 rebuild_derived / refresh_scopes）：
+      * lhb_seat_contract  品种 x 交易所 x 合约 -> 交易日数 / 起止日期 / 行数（合约为空串 = 品种级汇总行）
+      * lhb_seat_day       品种 x 交易所 x 交易日（有数据的日子）
+      * lhb_seat_member    品种 x 交易所 x 席位（出现过的席位，用于「席位数」）
+    读取页面汇总 / 合约明细 / 筛选项只读这几张小表，不再扫 lhb_seat 全表。已有数据在这里一次性回填。"""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lhb_seat_contract ("
+        " product TEXT NOT NULL, exchange TEXT NOT NULL, contract TEXT NOT NULL,"
+        " days INTEGER NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL, rows INTEGER NOT NULL,"
+        " PRIMARY KEY (product, exchange, contract))")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lhb_seat_day ("
+        " product TEXT NOT NULL, exchange TEXT NOT NULL, trade_date TEXT NOT NULL,"
+        " PRIMARY KEY (product, exchange, trade_date))")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_lhb_seat_day_date ON lhb_seat_day(trade_date)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lhb_seat_member ("
+        " product TEXT NOT NULL, exchange TEXT NOT NULL, seat TEXT NOT NULL,"
+        " PRIMARY KEY (product, exchange, seat))")
+    rebuild_derived(conn)
+
+
+MIGRATIONS = [_v1, _v2, _v3, _v4]
+
+
+def rebuild_derived(conn):
+    """用 lhb_seat 全表重建三张派生小表（迁移回填、备份导入后调用）。调用方负责事务；表需已存在。
+
+    一次全表聚合要几秒（500 万行级别），只在这两个低频场景下做；日常导入 / 删除走增量（refresh_scopes）。"""
+    for t in ("lhb_seat_contract", "lhb_seat_day", "lhb_seat_member"):
+        conn.execute(f"DELETE FROM {t}")
+    conn.execute(
+        "INSERT INTO lhb_seat_contract (product, exchange, contract, days, start_date, end_date, rows)"
+        " SELECT product, exchange, contract, COUNT(DISTINCT trade_date), MIN(trade_date), MAX(trade_date), COUNT(*)"
+        " FROM lhb_seat GROUP BY product, exchange, contract")
+    conn.execute(
+        "INSERT INTO lhb_seat_day (product, exchange, trade_date)"
+        " SELECT DISTINCT product, exchange, trade_date FROM lhb_seat")
+    conn.execute(
+        "INSERT INTO lhb_seat_member (product, exchange, seat)"
+        " SELECT DISTINCT product, exchange, seat FROM lhb_seat")
+
+
+def refresh_derived(conn, contracts=(), products=()):
+    """数据写入 / 删除之后，在同一个事务内重算受影响范围的派生表。
+
+    contracts: 触及的 (品种, 合约) 集合：合约表只重算这几行（走 idx_lhb_seat_contract_day，每个合约毫秒级）；
+    products:  触及的品种集合：交易日表 / 席位表按品种重算（覆盖导入、删除都可能让某个日子 / 席位彻底消失，
+               增量加减不可靠；单品种几十万行，走 idx_lhb_seat_product_day，约 0.1~0.3 秒）。"""
+    for product, contract in sorted(contracts):
+        conn.execute("DELETE FROM lhb_seat_contract WHERE product = ? AND contract = ?", (product, contract))
+        conn.execute(
+            "INSERT INTO lhb_seat_contract (product, exchange, contract, days, start_date, end_date, rows)"
+            " SELECT product, exchange, contract, COUNT(DISTINCT trade_date), MIN(trade_date), MAX(trade_date),"
+            " COUNT(*) FROM lhb_seat WHERE product = ? AND contract = ? GROUP BY product, exchange, contract",
+            (product, contract))
+    for product in sorted(products):
+        conn.execute("DELETE FROM lhb_seat_day WHERE product = ?", (product,))
+        conn.execute(
+            "INSERT INTO lhb_seat_day (product, exchange, trade_date)"
+            " SELECT DISTINCT product, exchange, trade_date FROM lhb_seat WHERE product = ?", (product,))
+        conn.execute("DELETE FROM lhb_seat_member WHERE product = ?", (product,))
+        conn.execute(
+            "INSERT INTO lhb_seat_member (product, exchange, seat)"
+            " SELECT DISTINCT product, exchange, seat FROM lhb_seat WHERE product = ?", (product,))
 
 
 def _connect():
@@ -175,6 +238,7 @@ def import_rows(file_name, rows, replace=False):
     products = sorted({r["product"] for r in rows})
     days = sorted({r["trade_date"] for r in rows})
     scopes = sorted({(r["product"], r["contract"], r["trade_date"]) for r in rows})
+    contracts = {(r["product"], r["contract"]) for r in rows}
     out = [tuple(r.get(c) for c in COLUMNS) for r in rows]
     try:
         with _lock:
@@ -186,11 +250,10 @@ def import_rows(file_name, rows, replace=False):
                 conn.executemany(
                     "INSERT OR REPLACE INTO lhb_seat (" + ", ".join(COLUMNS) + ") VALUES ("
                     + ", ".join("?" * len(COLUMNS)) + ")", out)
+                refresh_derived(conn, contracts, products)      # 同一事务：行和派生表要么一起生效要么一起回滚
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 入库失败 {file_name}: {e}")
         raise SeatStoreError(f"写入龙虎榜库失败：{e}")
-    finally:
-        invalidate_cache()      # 成功固然要清；失败（回滚）时清一下也无害，只是多算一次
     _shrink_wal()
     return {"rows": len(out), "days": len(days), "start": days[0] if days else None,
             "end": days[-1] if days else None, "products": products}
@@ -238,25 +301,20 @@ def existing_scopes(product, days):
 def summary():
     """按品种汇总：[{product, exchange, contractCount, days, start, end, rows, seatCount}]，按品种排序。
 
-    contractCount 只数真合约（空合约 = 品种级汇总行不算）。库不可用返回 []（不缓存，恢复后下次能读到）。
+    contractCount 只数真合约（空合约 = 品种级汇总行不算）。库不可用返回 []。
     一个品种理论上只属于一个交易所，万一代码相同交易所不同（极少见）也分开成两行。
-    结果带缓存（见 _summary_cache），返回的是拷贝：调用方随便改不会污染缓存。
+    只读派生小表（lhb_seat_contract / _day / _member），不扫 lhb_seat 全表；这几张表由导入 / 删除 / 备份导入同事务维护。
     """
-    global _summary_cache
     try:
         with _lock:
             conn = _connect()
-            path = _conn_path
-            if _summary_cache is not None and _summary_cache[0] == path:
-                return [dict(p) for p in _summary_cache[1]]
             rows = conn.execute(
-                "SELECT product, exchange, COUNT(DISTINCT NULLIF(contract, '')), COUNT(DISTINCT trade_date),"
-                " MIN(trade_date), MAX(trade_date), COUNT(*), COUNT(DISTINCT seat)"
-                " FROM lhb_seat GROUP BY product, exchange ORDER BY product, exchange").fetchall()
-            result = [{"product": r[0], "exchange": r[1], "contractCount": r[2], "days": r[3], "start": r[4],
-                       "end": r[5], "rows": r[6], "seatCount": r[7]} for r in rows]
-            _summary_cache = (path, result)
-            return [dict(p) for p in result]
+                "SELECT c.product, c.exchange, SUM(c.contract <> ''), SUM(c.rows), MIN(c.start_date), MAX(c.end_date),"
+                " (SELECT COUNT(*) FROM lhb_seat_day d WHERE d.product = c.product AND d.exchange = c.exchange),"
+                " (SELECT COUNT(*) FROM lhb_seat_member m WHERE m.product = c.product AND m.exchange = c.exchange)"
+                " FROM lhb_seat_contract c GROUP BY c.product, c.exchange ORDER BY c.product, c.exchange").fetchall()
+        return [{"product": r[0], "exchange": r[1], "contractCount": r[2], "days": r[6], "start": r[4],
+                 "end": r[5], "rows": r[3], "seatCount": r[7]} for r in rows]
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 读取概况失败: {e}")
         return []
@@ -264,27 +322,18 @@ def summary():
 
 def contracts_of(product, exchange=None):
     """某品种名下的合约明细：[{contract, days, start, end, rows}]，合约由新到旧。合约为空串（品种级行）排最后。
-    带缓存（见 _contracts_cache），返回拷贝。"""
-    sql = ("SELECT contract, COUNT(DISTINCT trade_date), MIN(trade_date), MAX(trade_date), COUNT(*)"
-           " FROM lhb_seat WHERE product = ?")
+    读派生表 lhb_seat_contract，每个品种几十到上百行。"""
+    sql = "SELECT contract, days, start_date, end_date, rows FROM lhb_seat_contract WHERE product = ?"
     args = [product]
     if exchange:
         sql += " AND exchange = ?"
         args.append(exchange)
-    sql += " GROUP BY contract"
     try:
         with _lock:
-            conn = _connect()
-            key = (_conn_path, product, exchange or "")
-            hit = _contracts_cache.get(key)
-            if hit is not None:
-                return [dict(x) for x in hit]
-            rows = conn.execute(sql, args).fetchall()
-            out = [{"contract": r[0], "days": r[1], "start": r[2], "end": r[3], "rows": r[4]} for r in rows]
-            named = sorted((x for x in out if x["contract"]), key=lambda x: x["contract"], reverse=True)
-            result = named + [x for x in out if not x["contract"]]
-            _contracts_cache[key] = result
-            return [dict(x) for x in result]
+            rows = _connect().execute(sql, args).fetchall()
+        out = [{"contract": r[0], "days": r[1], "start": r[2], "end": r[3], "rows": r[4]} for r in rows]
+        named = sorted((x for x in out if x["contract"]), key=lambda x: x["contract"], reverse=True)
+        return named + [x for x in out if not x["contract"]]
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 读取合约明细失败 {product}: {e}")
         return []
@@ -331,44 +380,34 @@ def query(product=None, contract=None, start=None, end=None, seat=None, is_total
         return []
 
 
-def invalidate_cache():
-    """丢弃全部读缓存（筛选项 / 品种汇总 / 合约明细）。改动了 lhb_seat 的行（导入 / 删除 / 备份导入）之后调用，
-    下次读取时重新计算。"""
-    global _options_cache, _summary_cache
-    with _lock:
-        _options_cache = None
-        _summary_cache = None
-        _contracts_cache.clear()
+def rebuild_all_derived():
+    """备份导入这类绕过本模块直接写 lhb_seat 的操作之后调用：全量重建派生表（一个事务）。失败只打印。"""
+    try:
+        with _lock:
+            conn = _connect()
+            with conn:
+                rebuild_derived(conn)
+    except (sqlite3.Error, OSError) as e:
+        print(f"[LhbSeatStore] 重建派生表失败: {e}")
 
 
 def ranking_options():
     """龙虎榜页面的筛选项：{dates: [有数据的交易日，新到旧], products: [{product, exchange, start, end}]}。
 
-    products 按品种排序；库不可用返回空（不缓存，恢复后下次能读到）。
-    结果带缓存（见 _options_cache），返回的是深拷贝：调用方随便改不会污染缓存。"""
-    global _options_cache
+    products 按品种排序；库不可用返回空。只读派生表 lhb_seat_day / lhb_seat_contract，不扫 lhb_seat 全表。"""
     try:
         with _lock:
             conn = _connect()
-            path = _conn_path
-            if _options_cache is not None and _options_cache[0] == path:
-                return _copy_options(_options_cache[1])
             dates = [r[0] for r in conn.execute(
-                "SELECT DISTINCT trade_date FROM lhb_seat ORDER BY trade_date DESC").fetchall()]
+                "SELECT DISTINCT trade_date FROM lhb_seat_day ORDER BY trade_date DESC").fetchall()]
             prods = conn.execute(
-                "SELECT product, exchange, MIN(trade_date), MAX(trade_date) FROM lhb_seat"
+                "SELECT product, exchange, MIN(start_date), MAX(end_date) FROM lhb_seat_contract"
                 " GROUP BY product, exchange ORDER BY product, exchange").fetchall()
-            result = {"dates": dates,
-                      "products": [{"product": r[0], "exchange": r[1], "start": r[2], "end": r[3]} for r in prods]}
-            _options_cache = (path, result)
-            return _copy_options(result)
+        return {"dates": dates,
+                "products": [{"product": r[0], "exchange": r[1], "start": r[2], "end": r[3]} for r in prods]}
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 读取龙虎榜筛选项失败: {e}")
         return {"dates": [], "products": []}
-
-
-def _copy_options(opts):
-    return {"dates": list(opts["dates"]), "products": [dict(p) for p in opts["products"]]}
 
 
 def ranking(trade_date, product=None):
@@ -422,10 +461,11 @@ def remove_product(product, exchange=None):
             conn = _connect()
             with conn:
                 n = conn.execute(sql, args).rowcount
+                # 删的是整个品种（可能限定交易所）：派生表里该品种的行直接删，不用重算
+                for t in ("lhb_seat_contract", "lhb_seat_day", "lhb_seat_member"):
+                    conn.execute(f"DELETE FROM {t} WHERE product = ?" + (" AND exchange = ?" if exchange else ""), args)
     except (sqlite3.Error, OSError) as e:
         print(f"[LhbSeatStore] 删除失败 {product}: {e}")
         raise SeatStoreError(f"删除失败：{e}")
-    finally:
-        invalidate_cache()
     _shrink_wal()
     return n
