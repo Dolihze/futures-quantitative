@@ -42,6 +42,6 @@ npm-debug.log*
 # Editor
 .vscode/
 
-# ÏîÄ¿±¾µØ Python ĞéÄâ»·¾³£¨scripts/python-path.mjs »áÓÅÏÈÊ¹ÓÃ£©
+# æœ¬åœ° Python è™šæ‹Ÿç¯å¢ƒ(ç”± scripts/python-path.mjs ä¼˜å…ˆä½¿ç”¨)
 .venv/
 venv/
