@@ -413,7 +413,7 @@ def ranking(trade_date, product=None):
     """某个交易日的龙虎榜明细：一行 = 品种 x 合约 x 席位。
 
     product 为空 = 当天全部品种。排序：品种、汇总行（品种级）在前、合约，再按多头持仓降序、席位名。
-    返回 dict 列表（键同 COLUMNS，但去掉 net_position、另加 net_change）；库不可用返回 []。
+    返回 dict 列表（键同 COLUMNS，net_position 按展示口径重算，另加 net_change）；库不可用返回 []。
     「未上榜」口径见 _mark_unlisted。"""
     sql = "SELECT " + ", ".join(COLUMNS) + " FROM lhb_seat WHERE trade_date = ?"
     args = [trade_date]
@@ -436,15 +436,16 @@ def _mark_unlisted(row):
     导入的数据里被填成了 0，和「真的是 0」分不清。这里把「持仓 = 0」的一侧视为「未上榜」，该侧的
     持仓和变动一起置为 None（界面显示 --）；持仓不为 0 则持仓和变动都照常返回。
 
-    净持仓变动 = 多头变动 - 空头变动：任一侧未上榜就无法得出，为 None。
-    不再返回 net_position（净持仓）：它在任一侧未上榜时无意义，展示层也不需要。
+    净持仓 = 多头持仓 - 空头持仓、净持仓变动 = 多头变动 - 空头变动：任一侧未上榜就无法得出，为 None
+    （不直接用库里的 net_position：未上榜一侧被填成 0，算出来的净持仓不是真实值）。
     只改返回值，不动库里的数据（库里没有区分，也不需要重导 CSV）。"""
     for side in ("long", "short"):
         if not row[f"{side}_position"]:     # 0 或 None
             row[f"{side}_position"] = row[f"{side}_change"] = None
+    lp, sp = row["long_position"], row["short_position"]
     lc, sc = row["long_change"], row["short_change"]
+    row["net_position"] = None if lp is None or sp is None else lp - sp
     row["net_change"] = None if lc is None or sc is None else lc - sc
-    del row["net_position"]
     return row
 
 

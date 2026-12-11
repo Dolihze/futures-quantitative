@@ -102,6 +102,9 @@
       <el-table-column prop="short_change" label="空头变动" width="110" align="right" sortable="custom">
         <template #default="{ row }"><span :class="signClass(row.short_change)">{{ num(row.short_change, true) }}</span></template>
       </el-table-column>
+      <el-table-column prop="net_position" label="净持仓" width="110" align="right" sortable="custom">
+        <template #default="{ row }"><span :class="signClass(row.net_position)">{{ num(row.net_position) }}</span></template>
+      </el-table-column>
       <el-table-column prop="net_change" label="净持仓变动" width="130" align="right" sortable="custom">
         <template #default="{ row }"><span :class="signClass(row.net_change)">{{ num(row.net_change, true) }}</span></template>
       </el-table-column>
@@ -223,7 +226,7 @@ function recordRecentProducts(list) {
   try { localStorage.setItem(RECENT_PRODUCTS_KEY, JSON.stringify(recentProducts.value)) } catch { /* 存储不可用：本次会话内仍有效 */ }
 }
 
-// ---------- 排序：多头 / 空头持仓与变动、净持仓变动 ----------
+// ---------- 排序：多头 / 空头持仓与变动、净持仓、净持仓变动 ----------
 // 作用于全量再分页；null（--，未上榜）不参与比较，升序降序都排在最后
 const sortState = ref({ prop: '', order: '' })   // order: 'ascending' | 'descending' | ''
 function onSortChange({ prop, order }) {
