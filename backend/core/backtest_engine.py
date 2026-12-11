@@ -1040,7 +1040,7 @@ def _lhb_entry_plans(bars: list[dict], symbol: str) -> list[dict]:
 @register(
     id="lhb_eastmoney",
     created="2026-12-03 09:40",
-    name="龙虎榜·东方财富反向",
+    name="东方财富反向",
     description=(
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
         "看该合约当天龙虎榜里东方财富席位的净持仓量变化（净持仓变化 = 多头变动 − 空头变动）："
@@ -1169,7 +1169,7 @@ _pingan_desc, _pingan_params = _lhb_member_reverse_meta(LHB_PINGAN_MEMBER, "平�
 strategy_lhb_pingan = register(
     id="lhb_pingan",
     created="2026-12-09 14:00",
-    name="龙虎榜·平安期货反向",
+    name="平安期货反向",
     description=_pingan_desc,
     category="龙虎榜",
     period="1",
@@ -1181,7 +1181,7 @@ _huishang_desc, _huishang_params = _lhb_member_reverse_meta(LHB_HUISHANG_MEMBER,
 strategy_lhb_huishang = register(
     id="lhb_huishang",
     created="2026-12-09 14:01",
-    name="龙虎榜·徽商期货反向",
+    name="徽商期货反向",
     description=_huishang_desc,
     category="龙虎榜",
     period="1",
@@ -1191,11 +1191,22 @@ strategy_lhb_huishang = register(
 
 
 # ---------------------------------------------------------------------------
-# 龙虎榜·跟随主力：看信号日 D 国泰君安期货的净持仓量方向（多头持仓 − 空头持仓），为正做多、为负做空（顺势，不反向）。
-# 买卖点与上面的龙虎榜策略完全一致（见 _lhb_entry_plans）。
+# 龙虎榜·跟随主力（两个策略，注意区分）：
+#   lhb_guotai_follow —— 看信号日 D 国泰君安期货的「净持仓变化」（多头变动 − 空头变动），变化为正做多、为负做空（顺势，不反向）；
+#   lhb_guotai_net    —— 看信号日 D 国泰君安期货的「净持仓」（多头持仓 − 空头持仓），净持仓为正做多、为负做空。
+# 两者买卖点与上面的龙虎榜策略完全一致（见 _lhb_entry_plans），只有信号口径不同。
 # ---------------------------------------------------------------------------
 # 国泰君安期货在龙虎榜里的席位写法（交易所写法不统一），精确匹配；带「（代客）」等后缀的是另一个席位，不算
 LHB_GUOTAI_SEATS: tuple[str, ...] = ("国泰君安期货", "国泰君安")
+
+
+def _lhb_net_change_by_day_seats(symbol: str, seats: tuple[str, ...]) -> dict[str, float]:
+    """同 _lhb_net_change_by_day，但席位有多种写法：按 seats 顺序取，靠前的写法优先（同一天只取第一个有效值）。"""
+    out: dict[str, float] = {}
+    for seat in seats:
+        for day, chg in _lhb_net_change_by_day(symbol, seat).items():
+            out.setdefault(day, chg)
+    return out
 
 
 def _lhb_net_position_by_day(symbol: str, seats: tuple[str, ...]) -> dict[str, float]:
@@ -1217,18 +1228,90 @@ def _lhb_net_position_by_day(symbol: str, seats: tuple[str, ...]) -> dict[str, f
     return out
 
 
+_GUOTAI_COMMON_TAIL = {
+    "开仓价（有夜盘品种）": "D 日夜盘第一根 1 分钟线（21:01）的开盘价，与榜单同一天",
+    "开仓价（无夜盘品种）": "D+1 日早盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
+    "平仓价": "D+1 日午盘（日盘最后一根 1 分钟线）收盘价（多数品种 15:00，国债 15:15）",
+    "止盈止损": "无",
+    "手数": "固定 1 手（不使用页面的「每笔手数」）",
+}
+
+
+def _lhb_follow_fills(bars: list[dict], ctx: "StrategyContext", sig_by_day: dict[str, float], what: str) -> list[dict]:
+    """「跟随主力」两个策略共用的下单逻辑：sig_by_day[信号日 D] > 0 做多、< 0 做空（顺势），买卖点见 _lhb_entry_plans。
+    what 是信号名（「净持仓变化」/「净持仓」），写进 signal 文案。"""
+    tick = ctx.tick_size
+    fills: list[dict] = []
+    for p in _lhb_entry_plans(bars, ctx.symbol):
+        day = p["signal_day"]
+        v = sig_by_day.get(day)
+        if not v:                                      # 没数据 / 一侧未上榜 / 为 0
+            continue
+        entry, exit_ = bars[p["entry"]]["open"], bars[p["exit"]]["close"]
+        if not entry or entry <= 0 or not exit_ or exit_ <= 0:
+            continue
+        side = "long" if v > 0 else "short"
+        word = "为正→做多" if v > 0 else "为负→做空"
+        fills.append({
+            "side": side, "entryIndex": p["entry"], "entryPrice": _snap(entry, tick),
+            "exitIndex": p["exit"], "exitPrice": _snap(exit_, tick), "lots": 1,
+            "reason": "收盘平仓" if _hhmm(bars[p["exit"]]["time"]) == p["close_hhmm"] else "强制平仓",
+            "signal": f"龙虎榜·国泰君安期货{day[5:]}{what}{v:+g}（{word}）{'夜盘' if p['night'] else '早盘'}开盘入",
+        })
+    return fills
+
+
 @register(
     id="lhb_guotai_follow",
     created="2026-12-11 09:00",
-    name="龙虎榜·跟随主力（国泰君安期货）",
+    name="跟随主力净持仓变化",
     description=(
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
-        "把国泰君安期货视为主力，每天看该合约当天龙虎榜里国泰君安期货的净持仓量（净持仓 = 多头持仓 − 空头持仓）的方向："
+        "把国泰君安期货视为主力，每天看该合约当天龙虎榜里国泰君安期货的净持仓【变化】（净持仓变化 = 多头变动 − 空头变动）的方向："
+        "净持仓增加 → 做多；净持仓减少 → 做空（顺着主力，不反向）。"
+        "买卖点：有夜盘的品种，龙虎榜当天收盘后出榜，就在同一天的夜盘开盘买入（卖出），一直拿到第二天午盘（日盘最后一根）收盘平仓；"
+        "没有夜盘的品种，第二天早盘开盘开仓，当天午盘（日盘最后一根）收盘平仓。每个信号日只做一次。"
+        "持仓跨过夜盘收盘（23:00 / 01:00 / 02:30）不平仓，夜盘收盘时点与出场无关。"
+        "国泰君安期货当天没有同时上多头榜和空头榜（任一侧不在前 20 名）则不开仓；没有龙虎榜数据或净持仓变化为 0 同样不开仓。"
+        "与「跟随主力净持仓」的区别：本策略看的是净持仓的变化，那个策略看的是净持仓本身的正负。"
+    ),
+    category="龙虎榜",
+    period="1",
+    params={
+        "席位": "国泰君安期货（龙虎榜里「国泰君安期货」或「国泰君安」写法均认；不含带「（代客）」后缀的席位）",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "信号": "龙虎榜当天（信号日 D）净持仓变化 net_change = 多头变动 − 空头变动",
+        "做多": "D 日净持仓增加（net_change > 0）→ 买入 1 手",
+        "做空": "D 日净持仓减少（net_change < 0）→ 卖出 1 手",
+        "不交易": "国泰君安期货多单榜或空单榜任一侧不在前 20 名 / 净持仓变化为 0 / D 日与下一个交易日之间缺行情 / 有夜盘品种缺 D 日夜盘数据",
+        **_GUOTAI_COMMON_TAIL,
+    },
+    managed=True,
+)
+def strategy_lhb_guotai_follow(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """龙虎榜·跟随主力：按信号日 D 国泰君安期货净持仓变化（多头变动 − 空头变动）的正负顺势开仓。lots 参数不参与。
+
+    买卖点见 _lhb_entry_plans；D 日国泰君安期货多单榜、空单榜必须都在榜才有信号（见 _lhb_net_change_by_day）。
+    """
+    net = _lhb_net_change_by_day_seats(ctx.symbol, LHB_GUOTAI_SEATS)
+    if not net:
+        return []
+    return _lhb_follow_fills(bars, ctx, net, "净持仓变化")
+
+
+@register(
+    id="lhb_guotai_net",
+    created="2026-12-11 10:00",
+    name="跟随主力净持仓",
+    description=(
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        "把国泰君安期货视为主力，每天看该合约当天龙虎榜里国泰君安期货的【净持仓】（净持仓 = 多头持仓 − 空头持仓）的方向："
         "净持仓为正 → 做多；净持仓为负 → 做空（顺着主力，不反向）。"
         "买卖点：有夜盘的品种，龙虎榜当天收盘后出榜，就在同一天的夜盘开盘买入（卖出），一直拿到第二天午盘（日盘最后一根）收盘平仓；"
         "没有夜盘的品种，第二天早盘开盘开仓，当天午盘（日盘最后一根）收盘平仓。每个信号日只做一次。"
         "持仓跨过夜盘收盘（23:00 / 01:00 / 02:30）不平仓，夜盘收盘时点与出场无关。"
         "国泰君安期货当天没有同时上多头榜和空头榜（任一侧不在前 20 名）则不开仓；没有龙虎榜数据或净持仓为 0 同样不开仓。"
+        "与「跟随主力净持仓变化」的区别：本策略看的是净持仓本身的正负，那个策略看的是净持仓的变化。"
     ),
     category="龙虎榜",
     period="1",
@@ -1239,41 +1322,19 @@ def _lhb_net_position_by_day(symbol: str, seats: tuple[str, ...]) -> dict[str, f
         "做多": "D 日净持仓为正 → 买入 1 手",
         "做空": "D 日净持仓为负 → 卖出 1 手",
         "不交易": "国泰君安期货多单榜或空单榜任一侧不在前 20 名 / 净持仓为 0 / D 日与下一个交易日之间缺行情 / 有夜盘品种缺 D 日夜盘数据",
-        "开仓价（有夜盘品种）": "D 日夜盘第一根 1 分钟线（21:01）的开盘价，与榜单同一天",
-        "开仓价（无夜盘品种）": "D+1 日早盘第一根 1 分钟线（09:01，中金所 09:31）的开盘价",
-        "平仓价": "D+1 日午盘（日盘最后一根 1 分钟线）收盘价（多数品种 15:00，国债 15:15）",
-        "止盈止损": "无",
-        "手数": "固定 1 手（不使用页面的「每笔手数」）",
+        **_GUOTAI_COMMON_TAIL,
     },
     managed=True,
 )
-def strategy_lhb_guotai_follow(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
-    """龙虎榜·跟随主力：按信号日 D 国泰君安期货净持仓量（多头持仓 − 空头持仓）的正负顺势开仓。lots 参数不参与。
+def strategy_lhb_guotai_net(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """龙虎榜·跟随主力·净持仓：按信号日 D 国泰君安期货净持仓量（多头持仓 − 空头持仓）的正负顺势开仓。lots 参数不参与。
 
     买卖点见 _lhb_entry_plans；D 日国泰君安期货多单榜、空单榜必须都在榜才有信号（见 _lhb_net_position_by_day）。
     """
     net = _lhb_net_position_by_day(ctx.symbol, LHB_GUOTAI_SEATS)
     if not net:
         return []
-    tick = ctx.tick_size
-    fills: list[dict] = []
-    for p in _lhb_entry_plans(bars, ctx.symbol):
-        day = p["signal_day"]
-        pos = net.get(day)
-        if not pos:                                    # 没数据 / 一侧未上榜 / 净持仓为 0
-            continue
-        entry, exit_ = bars[p["entry"]]["open"], bars[p["exit"]]["close"]
-        if not entry or entry <= 0 or not exit_ or exit_ <= 0:
-            continue
-        side = "long" if pos > 0 else "short"
-        word = "净多→做多" if pos > 0 else "净空→做空"
-        fills.append({
-            "side": side, "entryIndex": p["entry"], "entryPrice": _snap(entry, tick),
-            "exitIndex": p["exit"], "exitPrice": _snap(exit_, tick), "lots": 1,
-            "reason": "收盘平仓" if _hhmm(bars[p["exit"]]["time"]) == p["close_hhmm"] else "强制平仓",
-            "signal": f"龙虎榜·国泰君安期货{day[5:]}净持仓{pos:+g}（{word}）{'夜盘' if p['night'] else '早盘'}开盘入",
-        })
-    return fills
+    return _lhb_follow_fills(bars, ctx, net, "净持仓")
 
 
 # ---------------------------------------------------------------------------
@@ -1348,7 +1409,7 @@ def _lhb_retail_score_series(symbol: str) -> dict:
 @register(
     id="lhb_short_retail",
     created="2026-12-09 10:00",
-    name="龙虎榜·做空散户",
+    name="做空散户",
     description=(
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
         "把平安期货、徽商期货、东方财富期货视为散户的代表，看这三家当天龙虎榜里的净持仓变化（净持仓变化 = 多头变动 − 空头变动）："
@@ -1461,9 +1522,9 @@ def _lhb_day_only_fills(bars: list[dict], symbol: str, signal_of, tick: float) -
 @register(
     id="lhb_eastmoney_day",
     created="2026-12-09 13:20",
-    name="龙虎榜·东方财富反向（不做夜盘）",
+    name="东方财富反向（不做夜盘）",
     description=(
-        "「龙虎榜·东方财富反向」改成夜盘买点之前的原始版本，只做日盘，用来和夜盘版对比。"
+        "「东方财富反向」改成夜盘买点之前的原始版本，只做日盘，用来和夜盘版对比。"
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
         "看该合约昨天龙虎榜里东方财富席位的净持仓量变化（净持仓变化 = 多头变动 − 空头变动）："
         "昨天东方财富净持仓减少 → 今天日盘开盘做多；昨天净持仓增加 → 今天日盘开盘做空；"
@@ -1507,9 +1568,9 @@ def strategy_lhb_eastmoney_day(bars: list[dict], ctx: StrategyContext, lots: int
 @register(
     id="lhb_short_retail_day",
     created="2026-12-09 13:21",
-    name="龙虎榜·做空散户（不做夜盘）",
+    name="做空散户（不做夜盘）",
     description=(
-        "「龙虎榜·做空散户」改成夜盘买点之前的原始版本，只做日盘，用来和夜盘版对比。"
+        "「做空散户」改成夜盘买点之前的原始版本，只做日盘，用来和夜盘版对比。"
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
         "把平安期货、徽商期货、东方财富期货视为散户的代表，看这三家昨天龙虎榜里的净持仓变化（净持仓变化 = 多头变动 − 空头变动）："
         "散户反向：每家净持仓变化为正（加仓）记 −1 分，为负（减仓）记 +1 分；某家那天没有同时上多头榜和空头榜（或变化为 0）记 0 分。"

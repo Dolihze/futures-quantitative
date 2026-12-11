@@ -524,7 +524,7 @@ def test_anti_grid_parameters_are_ticks_not_percent():
 
 def test_strategies_sorted_by_created_newest_first():
     ids = [s["id"] for s in be.list_strategies()]
-    assert ids[:12] == ["lhb_guotai_follow", "lhb_huishang", "lhb_pingan", "lhb_short_retail_day", "lhb_eastmoney_day",
+    assert ids[:13] == ["lhb_guotai_net", "lhb_guotai_follow", "lhb_huishang", "lhb_pingan", "lhb_short_retail_day", "lhb_eastmoney_day",
                         "lhb_short_retail",
                         "lhb_eastmoney", "open_chase_long", "judged_grid_mr", "judged_grid", "anti_grid_short",
                         "anti_martingale"]   # 最新的在最前

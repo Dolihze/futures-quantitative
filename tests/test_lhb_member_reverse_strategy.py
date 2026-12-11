@@ -18,8 +18,8 @@ from backend.core import lhb_seat_store  # noqa: E402
 SYMBOL = "FU2611"        # 有夜盘
 NO_NIGHT = "JD2701"      # 仅日盘
 
-CASES = [("lhb_pingan", "平安期货", "龙虎榜·平安期货反向"),
-         ("lhb_huishang", "徽商期货", "龙虎榜·徽商期货反向")]
+CASES = [("lhb_pingan", "平安期货", "平安期货反向"),
+         ("lhb_huishang", "徽商期货", "徽商期货反向")]
 ids = [c[0] for c in CASES]
 
 
