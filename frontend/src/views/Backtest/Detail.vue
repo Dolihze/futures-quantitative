@@ -366,10 +366,16 @@ const availableDays = ref(0)
 const allDaysLabel = computed(() => (availableDays.value ? `全部(${availableDays.value}天)` : ''))
 
 // 成交明细按时间倒序（最新的在最上面），再分页取当前页的 10 条。
-// 序号 # 仍是回测里的第几笔（按时间正序编号），倒序只影响显示顺序。
-// 回测结果本身按平仓时间升序产生，这里复制后反转，不改动原数组（K 线标记、盈利曲线都依赖原顺序）。
+// 回测结果本身按平仓时间升序产生（同一轮的多笔加仓共用同一个平仓时间，开仓时间顺序不一定递增），
+// 这里复制后按「平仓时间、开仓时间、笔号」整体倒序，不改动原数组（K 线标记、盈利曲线都依赖原顺序）。
 const page = ref(1)
-const sortedTrades = computed(() => [...(result.value?.trades || [])].reverse())
+const sortedTrades = computed(() =>
+  [...(result.value?.trades || [])].sort((a, b) => {
+    if (a.exitTime !== b.exitTime) return a.exitTime < b.exitTime ? 1 : -1
+    if (a.entryTime !== b.entryTime) return a.entryTime < b.entryTime ? 1 : -1
+    return b.no - a.no
+  })
+)
 const pagedTrades = computed(() => sortedTrades.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
 
 const klineRef = ref(null)
