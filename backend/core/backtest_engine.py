@@ -1191,7 +1191,7 @@ strategy_lhb_huishang = register(
 
 
 # ---------------------------------------------------------------------------
-# 龙虎榜·跟随主力（两个策略，注意区分）：
+# 龙虎榜·跟随国泰君安（两个策略，注意区分）：
 #   lhb_guotai_follow —— 看信号日 D 国泰君安期货的「净持仓变化」（多头变动 − 空头变动），变化为正做多、为负做空（顺势，不反向）；
 #   lhb_guotai_net    —— 看信号日 D 国泰君安期货的「净持仓」（多头持仓 − 空头持仓），净持仓为正做多、为负做空。
 # 两者买卖点与上面的龙虎榜策略完全一致（见 _lhb_entry_plans），只有信号口径不同。
@@ -1225,6 +1225,34 @@ def _lhb_net_position_by_day(symbol: str, seats: tuple[str, ...]) -> dict[str, f
             if lp is None or sp is None or not lp or not sp:
                 continue
             out.setdefault(r["trade_date"], lp - sp)
+    return out
+
+
+def _lhb_all_seats_sum_by_day(symbol: str, field: str) -> dict[str, float]:
+    """该合约龙虎榜里「当天同时上多头榜和空头榜」的所有席位（期货公司）的合计 -> {trade_date: 合计值}。
+
+    field = "net_position"：每家 多头持仓 − 空头持仓，再相加（净持仓总和）；
+    field = "net_change"：每家 多头变动 − 空头变动，再相加（净持仓变化总和）。
+    只取合约级、非汇总行；只算该席位当天两侧都在榜的行（任一侧持仓为 NULL 或 0 = 未上榜，口径同
+    _lhb_net_position_by_day / lhb_seat_store._mark_unlisted；净持仓变化还要求两侧的变动都不是 NULL）。
+    某天没有任何席位两侧都在榜则不出现在结果里；合计为 0 的日子保留（调用方按 0 不开仓处理）。"""
+    from backend.core import lhb_seat_store   # 延迟导入：本模块其余部分不依赖它
+    contract = str(symbol or "").strip().split(".")[-1].upper()
+    if not contract:
+        return {}
+    out: dict[str, float] = {}
+    for r in lhb_seat_store.query(contract=contract, is_total=False):
+        lp, sp = r.get("long_position"), r.get("short_position")
+        if lp is None or sp is None or not lp or not sp:             # 任一侧未上榜
+            continue
+        if field == "net_change":
+            lc, sc = r.get("long_change"), r.get("short_change")
+            if lc is None or sc is None:
+                continue
+            v = lc - sc
+        else:
+            v = lp - sp
+        out[r["trade_date"]] = out.get(r["trade_date"], 0) + v
     return out
 
 
@@ -1264,7 +1292,7 @@ def _lhb_follow_fills(bars: list[dict], ctx: "StrategyContext", sig_by_day: dict
 @register(
     id="lhb_guotai_follow",
     created="2026-12-11 09:00",
-    name="跟随主力净持仓变化",
+    name="跟随国泰君安净持仓变化",
     description=(
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
         "把国泰君安期货视为主力，每天看该合约当天龙虎榜里国泰君安期货的净持仓【变化】（净持仓变化 = 多头变动 − 空头变动）的方向："
@@ -1273,7 +1301,7 @@ def _lhb_follow_fills(bars: list[dict], ctx: "StrategyContext", sig_by_day: dict
         "没有夜盘的品种，第二天早盘开盘开仓，当天午盘（日盘最后一根）收盘平仓。每个信号日只做一次。"
         "持仓跨过夜盘收盘（23:00 / 01:00 / 02:30）不平仓，夜盘收盘时点与出场无关。"
         "国泰君安期货当天没有同时上多头榜和空头榜（任一侧不在前 20 名）则不开仓；没有龙虎榜数据或净持仓变化为 0 同样不开仓。"
-        "与「跟随主力净持仓」的区别：本策略看的是净持仓的变化，那个策略看的是净持仓本身的正负。"
+        "与「跟随国泰君安净持仓」的区别：本策略看的是净持仓的变化，那个策略看的是净持仓本身的正负。"
     ),
     category="龙虎榜",
     period="1",
@@ -1289,7 +1317,7 @@ def _lhb_follow_fills(bars: list[dict], ctx: "StrategyContext", sig_by_day: dict
     managed=True,
 )
 def strategy_lhb_guotai_follow(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
-    """龙虎榜·跟随主力：按信号日 D 国泰君安期货净持仓变化（多头变动 − 空头变动）的正负顺势开仓。lots 参数不参与。
+    """龙虎榜·跟随国泰君安净持仓变化：按信号日 D 国泰君安期货净持仓变化（多头变动 − 空头变动）的正负顺势开仓。lots 参数不参与。
 
     买卖点见 _lhb_entry_plans；D 日国泰君安期货多单榜、空单榜必须都在榜才有信号（见 _lhb_net_change_by_day）。
     """
@@ -1302,7 +1330,7 @@ def strategy_lhb_guotai_follow(bars: list[dict], ctx: StrategyContext, lots: int
 @register(
     id="lhb_guotai_net",
     created="2026-12-11 10:00",
-    name="跟随主力净持仓",
+    name="跟随国泰君安净持仓",
     description=(
         "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
         "把国泰君安期货视为主力，每天看该合约当天龙虎榜里国泰君安期货的【净持仓】（净持仓 = 多头持仓 − 空头持仓）的方向："
@@ -1311,7 +1339,7 @@ def strategy_lhb_guotai_follow(bars: list[dict], ctx: StrategyContext, lots: int
         "没有夜盘的品种，第二天早盘开盘开仓，当天午盘（日盘最后一根）收盘平仓。每个信号日只做一次。"
         "持仓跨过夜盘收盘（23:00 / 01:00 / 02:30）不平仓，夜盘收盘时点与出场无关。"
         "国泰君安期货当天没有同时上多头榜和空头榜（任一侧不在前 20 名）则不开仓；没有龙虎榜数据或净持仓为 0 同样不开仓。"
-        "与「跟随主力净持仓变化」的区别：本策略看的是净持仓本身的正负，那个策略看的是净持仓的变化。"
+        "与「跟随国泰君安净持仓变化」的区别：本策略看的是净持仓本身的正负，那个策略看的是净持仓的变化。"
     ),
     category="龙虎榜",
     period="1",
@@ -1327,7 +1355,7 @@ def strategy_lhb_guotai_follow(bars: list[dict], ctx: StrategyContext, lots: int
     managed=True,
 )
 def strategy_lhb_guotai_net(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
-    """龙虎榜·跟随主力·净持仓：按信号日 D 国泰君安期货净持仓量（多头持仓 − 空头持仓）的正负顺势开仓。lots 参数不参与。
+    """龙虎榜·跟随国泰君安净持仓：按信号日 D 国泰君安期货净持仓量（多头持仓 − 空头持仓）的正负顺势开仓。lots 参数不参与。
 
     买卖点见 _lhb_entry_plans；D 日国泰君安期货多单榜、空单榜必须都在榜才有信号（见 _lhb_net_position_by_day）。
     """
@@ -1335,6 +1363,175 @@ def strategy_lhb_guotai_net(bars: list[dict], ctx: StrategyContext, lots: int = 
     if not net:
         return []
     return _lhb_follow_fills(bars, ctx, net, "净持仓")
+
+
+# ---------------------------------------------------------------------------
+# 龙虎榜·跟随主力的反网格：方向由龙虎榜信号决定，开仓点 / 加仓 / 止损 / 收盘 = 反网格策略
+#   lhb_guotai_net_grid —— 国泰君安期货净持仓（多头持仓 − 空头持仓）的正负；
+#   lhb_main_net_grid   —— 当天同时上多、空两榜的所有期货公司净持仓之和的正负；
+#   lhb_main_follow_grid —— 当天同时上多、空两榜的所有期货公司净持仓变化之和的正负。
+# ---------------------------------------------------------------------------
+def _lhb_grid_side_fn(bars: list[dict], symbol: str, net_by_day: dict[str, float]):
+    """生成 _anti_grid 用的方向函数 side(bars, i, rnd)：每一轮在开仓时点按「这一轮对应的龙虎榜信号日」定方向。
+
+    龙虎榜在信号日 D 收盘后公布，D 日的榜单用于 D 日夜盘（21:05 轮，夜盘 K 线日历日 = D）和 D+1 日的日盘（09:05 / 13:35 轮），
+    口径与 _lhb_entry_plans 一致：
+      * 夜盘轮：信号日 = 该轮 K 线的日历日（周五夜盘即周五）；
+      * 日盘轮：信号日 = 行情里上一个有日盘数据的交易日（中间缺一天行情的，用的是更早的榜单，不能当昨天用，该轮不开仓——
+        这里只认「上一个有日盘成交的交易日」，与 _lhb_entry_plans 要求 D 与 D+1 相邻是同一个意思）。
+    净持仓 > 0 做多，< 0 做空；当天没有信号（没数据 / 一侧未上榜 / 净持仓为 0）则返回 None，本轮不开仓。
+    """
+    rounds = _Rounds(symbol).plan
+    day_rounds = [r for r in rounds if not r["night"]]
+    if not day_rounds or not net_by_day:
+        return lambda bars_, i, rnd: None
+    day_from, day_to = day_rounds[0]["first"], day_rounds[-1]["close"]
+
+    day_set: set[str] = set()                          # 有日盘成交的交易日
+    for b in bars:
+        hhmm = _hhmm(b["time"])
+        if b.get("volume") and day_from <= hhmm <= day_to:
+            day_set.add(_trading_day_of_bar(b["time"]))
+    order = sorted(day_set)
+    prev_of = {order[k]: order[k - 1] for k in range(1, len(order))}
+
+    def side(bars_: list[dict], i: int, rnd: dict) -> Optional[str]:
+        t = bars_[i]["time"]
+        if rnd["night"]:
+            day = t[:10]                               # 夜盘轮：信号日就是夜盘当天
+            if day not in day_set:                     # 当天没有日盘行情（缺数据），夜盘与榜单对不上
+                return None
+        else:
+            day = prev_of.get(_trading_day_of_bar(t))  # 日盘轮：上一个交易日的榜单；第一天没有「昨天」
+            if day is None:
+                return None
+        v = net_by_day.get(day)
+        if not v:
+            return None
+        return "long" if v > 0 else "short"
+
+    return side
+
+
+@register(
+    id="lhb_guotai_net_grid",
+    created="2026-12-11 11:00",
+    name="跟随国泰君安净持仓的反网格策略",
+    description=(
+        "「跟随国泰君安净持仓」与「反网格策略」的结合：每天的开仓点、加仓、止损、收盘平仓与反网格策略完全一致，"
+        "只是每一轮的开仓方向由国泰君安期货的龙虎榜净持仓决定。"
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        "把国泰君安期货视为主力，看该合约龙虎榜里国泰君安期货的净持仓（净持仓 = 多头持仓 − 空头持仓）："
+        "净持仓为正 → 当天各轮首单做多；净持仓为负 → 当天各轮首单做空（顺着主力，不反向）。"
+        "龙虎榜在信号日 D 收盘后公布：D 日的榜单用于 D 日夜盘（21:05 轮）和 D+1 日日盘（09:05、13:35 轮），同一个榜单决定这三轮的方向。"
+        f"开仓后越赚越加：首单 1 手，价格相对首单价每朝有利方向走 {GW_STEP_TICKS} 跳加 1 手（累计）；"
+        f"持仓均价朝不利方向走 {GW_STOP_TICKS} 跳全部平仓止损；未止损则分别在 11:30、15:00、夜盘收盘时点收盘全部平仓。"
+        "每轮只做一次，止损后本时段不再开仓；每笔加仓单独记一笔成交。"
+        "国泰君安期货当天没有同时上多头榜和空头榜（任一侧不在前 20 名）、没有龙虎榜数据或净持仓为 0，则对应的轮次不开仓。"
+        f"{ROUNDS_NOTE}"
+    ),
+    category="龙虎榜",
+    period="1",
+    params={
+        "席位": "国泰君安期货（龙虎榜里「国泰君安期货」或「国泰君安」写法均认；不含带「（代客）」后缀的席位）",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "方向": "信号日 D 的净持仓量 = 多头持仓 − 空头持仓：为正 → 做多，为负 → 做空",
+        "榜单对应": "D 日榜单用于 D 日夜盘（21:05 轮）和 D+1 日日盘（09:05、13:35 轮）",
+        "开仓时点": "09:05 / 13:35 / 21:05，各开 1 手首单，每轮仅一次（同反网格策略）",
+        "加仓规则": f"价格相对首单价每朝有利方向走 {GW_STEP_TICKS} 跳加 1 手（累计）：第 2 手 {GW_STEP_TICKS} 跳、第 3 手 {GW_STEP_TICKS * 2} 跳 …",
+        "止损": f"持仓均价朝不利方向走 {GW_STOP_TICKS} 跳，全部平仓（加仓后止损价随均价移动）",
+        "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
+        "收盘平仓": ROUNDS_CLOSE_TEXT,
+        "不交易": "国泰君安期货多单榜或空单榜任一侧不在前 20 名 / 净持仓为 0 / 没有龙虎榜数据 / 缺对应的上一个交易日行情",
+        "手数": "首单及每次加仓固定 1 手（不使用页面的「每笔手数」）",
+    },
+    managed=True,
+)
+def strategy_lhb_guotai_net_grid(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """跟随国泰君安净持仓的反网格：方向按国泰君安期货净持仓（多头持仓 − 空头持仓）的正负定，其余同反网格。lots 参数不参与（每次固定 1 手）。
+
+    方向函数见 _lhb_grid_side_fn；加仓 / 止损 / 收盘平仓见 _anti_grid。
+    """
+    net = _lhb_net_position_by_day(ctx.symbol, LHB_GUOTAI_SEATS)
+    if not net:
+        return []
+    return _anti_grid(bars, ctx, _lhb_grid_side_fn(bars, ctx.symbol, net), "主力网格")
+
+
+def _main_grid_meta(what: str, rule: str, sign_pos: str, sign_neg: str) -> tuple[str, dict]:
+    """「跟随主力（全体上榜期货公司合计）的反网格」两个策略共用的说明文案。
+    what = 「净持仓」/「净持仓变化」；rule = 合计口径的说明；sign_pos / sign_neg = 为正 / 为负时的方向描述。"""
+    description = (
+        f"「跟随主力{what}」与「反网格策略」的结合：每天的开仓点、加仓、止损、收盘平仓与反网格策略完全一致，"
+        f"只是每一轮的开仓方向由龙虎榜上主力的{what}合计决定。"
+        "龙虎榜数据读自「数据库管理 → 龙虎榜」导入的席位数据库（合约级数据，回测时不联网）。"
+        f"统计该合约当天同时上多头榜和空头榜的所有期货公司的{what}总和（{rule}）："
+        f"总和大于 0 → 当天各轮首单做多；总和小于 0 → 当天各轮首单做空（顺着主力，不反向）。"
+        "龙虎榜在信号日 D 收盘后公布：D 日的榜单用于 D 日夜盘（21:05 轮）和 D+1 日日盘（09:05、13:35 轮），同一个榜单决定这三轮的方向。"
+        f"开仓后越赚越加：首单 1 手，价格相对首单价每朝有利方向走 {GW_STEP_TICKS} 跳加 1 手（累计）；"
+        f"持仓均价朝不利方向走 {GW_STOP_TICKS} 跳全部平仓止损；未止损则分别在 11:30、15:00、夜盘收盘时点收盘全部平仓。"
+        "每轮只做一次，止损后本时段不再开仓；每笔加仓单独记一笔成交。"
+        f"当天没有任何期货公司同时上多头榜和空头榜、没有龙虎榜数据或{what}总和为 0，则对应的轮次不开仓。"
+        f"{ROUNDS_NOTE}"
+    )
+    params = {
+        "统计范围": "该合约当天同时上多头榜和空头榜的所有期货公司（只上一侧榜单的不计入）",
+        "数据源": "数据库管理「龙虎榜」导入的席位数据（lhb_seat.db，合约级、非汇总行），不联网",
+        "方向": f"信号日 D 的{what}总和（{rule}）：{sign_pos}；{sign_neg}",
+        "榜单对应": "D 日榜单用于 D 日夜盘（21:05 轮）和 D+1 日日盘（09:05、13:35 轮）",
+        "开仓时点": "09:05 / 13:35 / 21:05，各开 1 手首单，每轮仅一次（同反网格策略）",
+        "加仓规则": f"价格相对首单价每朝有利方向走 {GW_STEP_TICKS} 跳加 1 手（累计）：第 2 手 {GW_STEP_TICKS} 跳、第 3 手 {GW_STEP_TICKS * 2} 跳 …",
+        "止损": f"持仓均价朝不利方向走 {GW_STOP_TICKS} 跳，全部平仓（加仓后止损价随均价移动）",
+        "跳": "1 跳 = 该品种的最小变动价位（燃料油 1 元/吨）",
+        "收盘平仓": ROUNDS_CLOSE_TEXT,
+        "不交易": f"当天没有期货公司同时上多、空两榜 / {what}总和为 0 / 没有龙虎榜数据 / 缺对应的上一个交易日行情",
+        "手数": "首单及每次加仓固定 1 手（不使用页面的「每笔手数」）",
+    }
+    return description, params
+
+
+_main_net_grid_desc, _main_net_grid_params = _main_grid_meta(
+    "净持仓", "每家 多头持仓 − 空头持仓，再相加", "总和大于 0 → 做多", "总和小于 0 → 做空")
+_main_follow_grid_desc, _main_follow_grid_params = _main_grid_meta(
+    "净持仓变化", "每家 多头变动 − 空头变动，再相加", "总和大于 0 → 做多", "总和小于 0 → 做空")
+
+
+@register(
+    id="lhb_main_net_grid",
+    created="2026-12-11 11:30",
+    name="跟随主力净持仓的反网格策略",
+    description=_main_net_grid_desc,
+    category="龙虎榜",
+    period="1",
+    params=_main_net_grid_params,
+    managed=True,
+)
+def strategy_lhb_main_net_grid(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """跟随主力净持仓的反网格：方向按当天同时上多、空两榜的所有期货公司净持仓（多头持仓 − 空头持仓）之和的正负定，
+    其余同反网格。lots 参数不参与（每次固定 1 手）。"""
+    net = _lhb_all_seats_sum_by_day(ctx.symbol, "net_position")
+    if not net:
+        return []
+    return _anti_grid(bars, ctx, _lhb_grid_side_fn(bars, ctx.symbol, net), "主力网格")
+
+
+@register(
+    id="lhb_main_follow_grid",
+    created="2026-12-11 11:31",
+    name="跟随主力净持仓变化的反网格策略",
+    description=_main_follow_grid_desc,
+    category="龙虎榜",
+    period="1",
+    params=_main_follow_grid_params,
+    managed=True,
+)
+def strategy_lhb_main_follow_grid(bars: list[dict], ctx: StrategyContext, lots: int = 1) -> list[dict]:
+    """跟随主力净持仓变化的反网格：方向按当天同时上多、空两榜的所有期货公司净持仓变化（多头变动 − 空头变动）之和的正负定，
+    其余同反网格。lots 参数不参与（每次固定 1 手）。"""
+    net = _lhb_all_seats_sum_by_day(ctx.symbol, "net_change")
+    if not net:
+        return []
+    return _anti_grid(bars, ctx, _lhb_grid_side_fn(bars, ctx.symbol, net), "主力网格")
 
 
 # ---------------------------------------------------------------------------
